@@ -1031,12 +1031,18 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
     }
   });
 
+  // Windows keeps SQLite files locked until both background services finish.
+  let drained = Promise.resolve();
+  const closeHttp = server.close.bind(server);
+  server.close = function close(callback) {
+    return closeHttp(callback ? err => drained.then(() => callback.call(server, err)) : undefined);
+  };
   server.on('close', () => {
     let workerStopped;
     try { workerStopped = news ? news.stopWorker() : Promise.resolve(); } catch { workerStopped = Promise.resolve(); }
     let running;
     try { running = ops.stop(); } catch { running = Promise.resolve(); }
-    Promise.allSettled([workerStopped, running]).finally(closeDatabase);
+    drained = Promise.allSettled([workerStopped, running]).finally(closeDatabase);
   });
   return server;
 }
