@@ -1,0 +1,16 @@
+*
+!server.mjs
+!stages.mjs
+!documents.mjs
+!extra.mjs
+!ai-settings.mjs
+!v22-services.mjs
+!news.mjs
+!news-worker.mjs
+!connectors.mjs
+!http-adapters.mjs
+!operations.mjs
+!relay.mjs
+!migrate.mjs
+!public/
+!public/**

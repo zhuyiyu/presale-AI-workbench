@@ -1,0 +1,294 @@
+/* Project picker combobox: native select stays in the form, hidden but fully functional. */
+
+.pk-native {
+  position: absolute !important;
+  left: -9999px !important;
+  top: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+}
+
+.pk-picker {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.pk-picker .pk-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 30px 7px 9px;
+  border: 1px solid var(--border-strong, #d4d4d8);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--surface, #ffffff);
+  color: var(--text, #18181b);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  outline: none;
+  box-sizing: border-box;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.pk-picker .pk-input::placeholder {
+  color: var(--muted-light, #9a9aa3);
+}
+
+.pk-picker .pk-input:focus {
+  border-color: var(--ink, #18181b);
+  box-shadow: 0 0 0 2px rgba(255, 90, 0, 0.18);
+}
+
+.pk-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0 7px 7px 0;
+  background: transparent;
+  color: var(--muted, #6b7280);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pk-toggle::before {
+  content: "";
+  display: block;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  transform: translateY(1px);
+  transition: transform 0.15s ease;
+}
+
+.pk-toggle[aria-expanded="true"]::before {
+  transform: translateY(-1px) rotate(180deg);
+}
+
+.pk-toggle:hover {
+  background: var(--surface-soft, #f9fafb);
+}
+
+.pk-popup {
+  position: fixed;
+  left: var(--pk-left, 0px);
+  top: var(--pk-top, 0px);
+  width: var(--pk-width, 240px);
+  max-width: calc(100vw - 16px);
+  max-height: var(--pk-max-h, 300px);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--surface, #ffffff);
+  color: var(--text, #1f2937);
+  border: 1px solid var(--border-strong, #d5d9e0);
+  border-radius: 9px;
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(15, 23, 42, 0.14));
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.pk-popup[hidden],
+.pk-list[hidden],
+.pk-empty[hidden] {
+  display: none !important;
+}
+
+.pk-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: var(--pk-max-h, 300px);
+  margin: 0;
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
+}
+
+.pk-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  cursor: pointer;
+  box-sizing: border-box;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pk-option:hover,
+.pk-option.pk-option-active {
+  background: var(--accent-soft, #eef2ff);
+  color: var(--text-strong, #111827);
+}
+
+.pk-option.pk-option-selected {
+  color: var(--accent-strong, #4338ca);
+  font-weight: 600;
+}
+
+.pk-option.pk-option-selected::after {
+  content: "✓";
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pk-option.pk-option-empty {
+  color: var(--muted, #6b7280);
+}
+
+.pk-option.pk-option-empty::before {
+  content: "—";
+  flex: 0 0 auto;
+  margin-right: 6px;
+  opacity: 0.55;
+}
+
+.pk-option:disabled,
+.pk-option.pk-option-disabled {
+  color: var(--muted-light, #9ca3af);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pk-option:disabled:hover,
+.pk-option.pk-option-disabled:hover {
+  background: transparent;
+}
+
+.pk-empty {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--muted, #6b7280);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Context integration with the host dashboard layout. */
+.assistant-field .pk-picker .pk-input,
+.assistant-inbox-fields .pk-picker .pk-input {
+  min-height: 32px;
+  padding: 6px 28px 6px 8px;
+  font-size: 12px;
+}
+
+.assistant-reference .pk-picker {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+}
+
+.assistant-reference .pk-picker .pk-input {
+  padding: 6px 28px 6px 6px;
+  border-color: var(--border, #e5e7eb);
+  border-radius: 6px;
+}
+
+.toolbar .pk-picker {
+  width: auto;
+  min-width: 110px;
+  max-width: 180px;
+  flex: 0 1 auto;
+}
+
+.inline-form .pk-picker {
+  width: auto;
+  min-width: 150px;
+  flex: 1;
+}
+
+@media (max-width: 760px) {
+  .toolbar .pk-picker {
+    flex: 1 1 110px;
+    min-width: 110px;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .pk-picker .pk-input,
+  .assistant-field .pk-picker .pk-input,
+  .assistant-inbox-fields .pk-picker .pk-input,
+  .assistant-reference .pk-picker .pk-input {
+    min-height: 40px;
+    padding: 8px 34px 8px 10px;
+    font-size: 16px;
+  }
+
+  .pk-toggle {
+    width: 36px;
+  }
+
+  .pk-option {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 15px;
+  }
+
+  .pk-empty {
+    padding: 12px 14px;
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pk-picker .pk-input,
+  .pk-toggle::before {
+    transition: none;
+  }
+}
+
+.pk-popup.pk-legacy-geometry { left:5vw; width:min(90vw,420px);top:35vh;max-height:45vh; }

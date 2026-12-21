@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>个人工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/picker.css">
+  <link rel="stylesheet" href="/news.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <span class="brand-mark"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 13l5 5L21 5M3 6l4 4 6-6M14 17l2 2 5-5"/></svg></span>
+        <div>
+          <div class="brand-name">个人工作台</div>
+          <div class="brand-sub"></div>
+        </div>
+      </div>
+      <nav class="nav" aria-label="视图导航">
+        <button type="button" class="nav-item" data-action="nav" data-view="today">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18v15H3z M7 3v6M17 3v6M3 11h18 M8 16h3"/></svg></span><span>今日聚焦</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="news">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16v14H4z M8 9h8M8 13h8M8 17h5"/></svg></span><span>新闻</span><span id="news-nav-badge" class="news-nav-badge hidden" aria-label="新闻更新提示"></span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="tasks">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h10 M8 11l4 4L21 5"/></svg></span><span>全部任务</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="projects">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7V5h7l2 3h9v12H3z"/></svg></span><span>项目</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="board">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3z M9 4v16M15 4v16"/></svg></span><span>阶段看板</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="notes">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 4h10M4 4v17h16V11 M10 12l9-9 2 2-9 9-3 1z"/></svg></span><span>随手记</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="review">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 19V5M3 19h18M7 14l4-5 4 3 6-7"/></svg></span><span>周月复盘</span>
+        </button>
+        <button type="button" class="nav-item" data-action="nav" data-view="apps">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"/></svg></span><span>应用导航</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <button type="button" class="sidebar-toggle nav-item" data-action="nav" data-view="settings"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span>设置</span></button>
+        <button type="button" class="sidebar-toggle" data-action="logout">
+          <span>退出登录</span><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 4H4v16h6M10 12h11M17 8l4 4-4 4"/></svg>
+        </button>
+        <div id="sync-status" class="sync-status" data-status="loading">正在连接工作台…</div>
+        <div id="operations" class="muted small" role="status"></div>
+      </div>
+    </aside>
+
+    <div id="mobile-scrim" class="scrim" data-action="close-sidebar"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <button type="button" class="icon-btn mobile-menu" data-action="toggle-sidebar" aria-label="打开导航">☰</button>
+        <div class="topbar-title">
+          <h1 id="view-title">今日聚焦</h1>
+          <p id="view-sub" class="muted small"></p>
+        </div>
+        <span class="uat-tag">V2.3</span>
+        <div id="topbar-actions" class="topbar-actions"></div>
+      </header>
+      <div id="global-banner" class="banner hidden" role="alert"></div>
+      <div id="view-root" class="view-root" aria-live="polite"></div>
+    </main>
+
+    <aside id="assistant" class="assistant" aria-label="AI 助手">
+      <div class="assistant-head">
+        <div class="assistant-title">
+          <span class="assistant-dot" aria-hidden="true"></span>
+          <div>
+            <strong>AI 助手</strong>
+            <div class="muted small"></div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" data-action="toggle-assistant" aria-label="收起右侧栏">✕</button>
+      </div>
+      <div id="assistant-placeholder" class="assistant-body">
+        <p class="muted">正在连接助手…</p>
+      </div>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script src="/catalog.js" defer></script>
+  <script src="/apps.js" defer></script>
+  <script src="/markdown.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/extras.js" defer></script>
+  <script src="/picker.js" defer></script>
+  <script src="/settings.js" defer></script>
+  <script src="/news.js" defer></script>
+</body>
+</html>

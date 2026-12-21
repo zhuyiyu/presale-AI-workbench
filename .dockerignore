@@ -1,0 +1,17 @@
+**
+!app/
+!app/**
+!plugins/
+!plugins/news-reader/
+!plugins/news-reader/news*.mjs
+!cli/
+!cli/wb*
+!deploy/
+!deploy/docker-entrypoint.sh
+!LICENSE
+!NOTICE
+**/*.test.mjs
+**/*.sqlite*
+**/.env*
+**/*.log
+**/*.local.js

@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  test-matrix:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run core app unit tests
+        working-directory: app
+        run: node --test ./*.test.mjs
+      - name: Run CLI & A1/B1 integration tests
+        working-directory: cli
+        run: node --test ./wb.test.mjs
+      - name: Run optional plugin unit tests
+        run: |
+          node --test plugins/siyuan-sync/*.test.mjs
+          node --test plugins/news-reader/*.test.mjs
+      - name: Verify CLI and Skill copy are in sync
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('node:fs'), crypto = require('node:crypto');
+            const h = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+            const a = h('cli/wb.mjs'), b = h('skills/presale-ai-workbench/scripts/wb.mjs');
+            if (a !== b) { console.error('Hash mismatch:', a, b); process.exit(1); }
+            const skill = fs.readFileSync('skills/presale-ai-workbench/SKILL.md', 'utf8');
+            if (!/^---\r?\nname:\s*presale-ai-workbench\r?\n/.test(skill)) {
+              console.error('Invalid SKILL.md frontmatter'); process.exit(1);
+            }
+            console.log('CLI & Skill check passed:', a);
+          "
+
+      - name: Exercise Windows portable launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:WB_NO_BROWSER='1'
+          $env:PORT='18081'
+          $dir=Join-Path $env:RUNNER_TEMP '售前 test'
+          New-Item -Type Directory -Path "$dir\runtime" -Force | Out-Null
+          Copy-Item (Get-Command node).Source "$dir\runtime\node.exe"
+          Copy-Item app,cli,plugins $dir -Recurse
+          Copy-Item deploy/*.bat $dir
+          $proc=Start-Process "$dir\start.bat" -PassThru
+          try {
+            Start-Sleep -Seconds 4
+            if (!(Invoke-RestMethod http://127.0.0.1:18081/health).ok) {throw 'health'}
+            & "$dir\cli\wb.cmd" help
+            if ($LASTEXITCODE) {throw 'cli'}
+          } finally { & "$dir\stop.bat" }
+          if (!$proc.WaitForExit(10000)) {throw 'stop'}
+
+  sanitization-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tracked paths and private credentials
+        run: |
+          if git ls-files | grep -Ei '(^|/)(private|data|backups|auth|runtime|dist)/|\.(pem|sqlite|key|db)$|(^|/)\.env$'; then exit 1; fi
+          if git grep -IlE 'BEGIN [A-Z ]+PRIVATE KEY|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{35,}'; then exit 1; fi
+      - name: Collector regression
+        working-directory: plugins/news-reader
+        run: |
+          python3 -m pip install lxml pillow requests pyyaml
+          python3 -B -m unittest collect_test.py
+
+  docker-build:
+    name: Docker Build & Healthcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose build, health, authentication and restart
+        working-directory: deploy
+        run: |
+          trap 'docker compose down -v' EXIT
+          docker compose up --build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state)" = 401
+          docker compose exec -T workbench test -s /data/.wb-login
+          docker compose restart workbench
+          docker compose up --no-build --wait --wait-timeout 120

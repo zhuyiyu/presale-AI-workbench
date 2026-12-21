@@ -1,0 +1,5 @@
+name: workdashboard
+label: Work Dashboard
+kind: platform
+version: 1.1.0
+description: Work Dashboard relay platform adapter for Hermes Agent.

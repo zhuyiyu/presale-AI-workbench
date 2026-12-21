@@ -1,0 +1,39 @@
+name: presale-ai-workbench
+
+services:
+  workbench:
+    image: presale-ai-workbench:local
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      DATA_DIR: /data
+      WB_BACKUP_DIR: /snapshots
+      WB_MODE: production
+      WB_ENABLE_NEWS: "false"
+      # Comma-separated hostnames allowed to access the workbench (add your domain or LAN IP if needed)
+      WB_ALLOWED_HOSTS: ${WB_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      WB_HTTPS_ONLY_HOSTS: ${WB_HTTPS_ONLY_HOSTS:-}
+      WB_SECURE_HOSTS: ${WB_SECURE_HOSTS:-}
+      # Optional: set a custom >=24-char password instead of auto-generated first-run password
+      WB_PASSWORD: ${WB_PASSWORD:-}
+    volumes:
+      - workbench-data:/data
+      - workbench-backups:/snapshots
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+
+volumes:
+  workbench-data: {}
+  workbench-backups: {}

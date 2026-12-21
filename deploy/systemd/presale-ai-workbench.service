@@ -1,0 +1,18 @@
+[Unit]
+Description=Presale AI Workbench (local-first project workbench)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/presale-ai-workbench
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+Environment=DATA_DIR=%h/.local/share/presale-ai-workbench/data
+Environment=WB_BACKUP_DIR=%h/.local/share/presale-ai-workbench/backups
+Environment=WB_ENABLE_NEWS=false
+ExecStart=/usr/bin/env node %h/presale-ai-workbench/app/server.mjs
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
