@@ -1,88 +1,92 @@
-# Presale AI Workbench
+# Presale AI Workbench · 售前工作台
 
-[English](README.en.md) | 简体中文
+[English](README.en.md) · [下载 Windows 便携版](https://github.com/zhuyiyu/presale-AI-workbench/releases/download/v0.1.0/presale-ai-workbench-v0.1.0-win-x64-portable.zip) · [Linux 和 Docker](#linux-和-docker) · [全部版本](https://github.com/zhuyiyu/presale-AI-workbench/releases)
 
-面向 **ICT 售前、解决方案顾问与多项目并行工作者** 的本地优先 AI 工作台，基于 **Node.js 22 原生 HTTP + SQLite**（**无外部 npm 运行时依赖**），通过 Skill 和 CLI 接入能执行本地命令的个人 Agent。
+做 ICT 售前，手上经常同时跟着几个项目。周五要交方案，厂商的报价还没回。如果待办里只记了周五的截止日期，等到那天再催就晚了。
 
-> **核心理念**：工作台本体**不存大模型 API Key**，通过标准 **`Skill + 零依赖 CLI`** 与你的个人 Agent 协作；Agent 写入默认进入**「待确认建议收件箱」由人工一键确认落库**（可在设置页按需开启受信任直写）。
+我给自己做了这个工作台，把**什么时候交付**和**什么时候该跟进**分开记。方案周五交，报价周三催。周三打开「今日聚焦」，就能在「等待与跟进」里看到这件事，旁边还留着周五的截止日期。
 
----
+你也可以让自己的 AI 助手把会议纪要整理成待办。工作台默认先把建议列给你看，确认后再更新项目。
 
-[下载发行包](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) · [第一次使用与历史迁移](docs/migration.md)
+![今日聚焦示例，左侧是今天的重点和等待跟进的事项，右侧是日程、项目概况和 AI 助手](docs/today.png)
 
-![演示数据下的今日聚焦](docs/today.png)
+## 第一次打开，先试哪一步？
 
-## 核心特性
+Windows 用户下载上面的 x64 便携包，解压后双击 `start.bat`，浏览器会自动打开 [本机工作台](http://127.0.0.1:8080/)。包里带了 Node.js，不用另装 Docker。还没接 AI 助手，也可以先管项目和待办。
 
-- **瑞士现代工业风界面（V2.3）**：暖灰网格画布 + 五色功能信号 + 全站无衬线与等宽数字，桌面端与移动端自适应。
-- **今日聚焦 & 规则风险哨兵（零 Token）**：TOP 3 优先级、高亮时间轴日程、等待跟进紧迫度排序；纯规则自动标出逾期任务、跟进逾期、临期无待办与停滞项目。
-- **多项目并行 & 双模板看板**：内置 **ICT 售前全套模板**（标书/方案/POC/展厅讲解/技术规格）与 **通用项目模板**，支持表格、阶段看板、版本化 Markdown 文档（乐观锁冲突保护）与项目级 AI 隐私边界。
-- **下班总结一键结转**：未完到期任务单条/批量顺延至明天，或行内转入等待事项并设定跟进日。
-- **周月复盘 & 数据自由迁移**：指标卡 + SVG 双柱图 + Markdown 富文本复盘；支持**一键导出全量 JSON / 可读 Markdown 归档**、CSV 模板下载与预检合并导入，告别 SQLite 黑盒锁死。
-- **Skill + CLI 生态优先（去 MCP 化）**：内置零依赖 `cli/wb.mjs` 与标准 `skills/presale-ai-workbench/`，无需运行 MCP 服务。
-- **可选附加插件（默认关闭）**：应用导航支持网页可视化自定义与开关；思源笔记双向同步与新闻阅读器归入 `plugins/`，不启用不影响核心运行。
+- **想先看看效果**，选「载入演示数据体验」。在「等待与跟进」里找到等厂商报价的任务，点「跟进」改一次日期。再展开右侧的「待确认建议」，试着确认一条待办，看看它出现在哪个项目里。体验完可以清空演示数据。
+- **已经有项目台账**，选「导入历史记录」。如果用的是 Excel，先按工作台的模板整理成 CSV，预览新增和冲突项，再确认合并。已有工作台 JSON 也可以导入。[查看迁移步骤](docs/migration.md)
+- **想从零开始**，选「从 0 开始 · 新建项目」。挑一个正在跟的项目，记下下一步要做的事。需要别人回复的，填上等谁、哪天再问。
 
----
+## 几个项目一起跟，平时怎么用？
 
-## 3 分钟快速上手
+早上打开「今日聚焦」，把今天最想做完的几件事放进 TOP 3。要开会、做方案交流，先看右边的时间轴。逾期的任务、过了跟进日还没处理的事项，以及临近截止却没有待办的项目，都会在「需要留意」里列出来。这些提醒在本地计算，不用调用模型。
 
-### 方式一：Windows 绿色便携包（推荐 · 免装 Node 与 Docker）
-1. 前往 GitHub Releases 下载 `presale-ai-workbench-vX.Y.Z-win-x64-portable.zip` 并解压。
-2. 双击 `start.bat`（内置官方 Node 22），浏览器自动打开 `http://127.0.0.1:8080/`（仅监听本机默认免密直进）。
-3. 首次打开空库可一键选择：**从 0 开始** / **导入历史记录** / **载入演示数据体验**。
+项目多了，可以在表格里一起看进展，也可以切到「阶段看板」。写技术标时，从材料准备跟到评标结果。做 POC 时，按环境准备、测试验证、结果沟通往下走。项目和子任务都能写 Markdown 文档，改过的版本可以回看。其他工作也可以选「通用项目」。
 
-### 方式二：Docker Compose（Linux / macOS / Windows 通用）
-```bash
-git clone https://github.com/zhuyiyu/presale-AI-workbench.git
-cd presale-AI-workbench/deploy
-docker compose up -d
-# 查看首次自动生成的随机登录口令（非本机监听默认强制口令）
-docker compose exec workbench cat /data/.wb-login
-```
+下班前，打开「下班总结」。今天没写完的方案可以顺延到明天，已经发给客户、等对方确认的事项可以转为等待，约好下次跟进的日期。到周五写周报时，打开「周月复盘」就能对照这周的完成情况和项目进展。
 
-### 方式三：Linux / macOS 原生运行（需 Node.js 22.14+）
+## 让自己的 AI 助手帮忙更新项目
+
+比如，开完会后，你可以把这段话发给已经接好工作台的助手。
+
+> 园区网络升级项目，客户确认周五看新版方案。厂商报价还没回，周三我再催一次。帮我把这两件事分开记，放进待确认建议里。
+
+回到工作台，展开「待确认建议」，核对项目、跟进日和截止日期。日期理解错了，可以先改再确认。
+
+工作台通过 **Skill + CLI** 跟个人助手协作。Skill 告诉助手怎么查项目、提建议，CLI 负责读写工作台。需要助手能执行本地命令，无需另起 MCP 服务，也不用把模型 API Key 填进工作台。
+
+1. 在「设置 → 外部助手接入」生成专用令牌。即使本机网页免登录，助手也需要单独授权。令牌请保存在本机，别发到对话里。
+2. 使用 WorkBuddy 时，按[接入指南](docs/workbuddy-quickstart.md)导入便携包里的 Skill 压缩包，并指定 `cli\wb.cmd` 的位置。其他支持本地技能的助手可以使用[仓库里的 Skill](skills/presale-ai-workbench/)。
+3. 先问一句「我今天有哪些事要跟进？」对照工作台确认能读到数据，再试上面的会议记录。
+
+目前已验证 Skill 脚本和 CLI 的读写流程，WorkBuddy 桌面客户端的导入流程还没实测。想直接在工作台右侧聊天，需要另配 [Relay 消息通道](channels/PROTOCOL.md)。
+
+## 数据放在哪里？
+
+工作台用 SQLite 保存数据。Windows 便携版和 Linux 原生版默认保存在工作台目录下的 `data/`，换版本前请先备份。你可以在「设置 → 备份与迁移」导出 JSON，或把项目资料导出成方便阅读的 Markdown 文件。
+
+敏感项目可以限制跨项目引用，也可以从全局 AI 对话中排除。外部助手拿到令牌后仍能读取和导出工作台数据，请只授权给可信的助手。直写默认关闭。[查看权限说明](docs/security.md)
+
+常用的投标平台、厂商资料库和内部系统，可以自己加到「应用导航」里，不用时可在设置中隐藏。[思源笔记同步和新闻阅读器](plugins/README.md)按需开启。
+
+## Linux 和 Docker
+
+### Linux 原生运行
+
+安装 Node.js 22.14 或更高版本，下载 [Linux 压缩包](https://github.com/zhuyiyu/presale-AI-workbench/releases/download/v0.1.0/presale-ai-workbench-v0.1.0-linux.tar.gz)，解压后在目录里运行 `./start.sh`。也可以从源码启动。
+
 ```bash
 git clone https://github.com/zhuyiyu/presale-AI-workbench.git
 cd presale-AI-workbench
 ./deploy/start.sh
 ```
 
----
+### Docker
 
-## 连接你的个人 Agent（WorkBuddy / 通用 Agent）
+镜像支持 Linux AMD64 和 ARM64。下面的命令只向本机开放端口，数据和备份分别保存在两个卷里。
 
-详见完整图文步骤：[docs/workbuddy-quickstart.md](docs/workbuddy-quickstart.md)
-
-先在「设置 → 外部助手接入」生成专用令牌，按指南配置 `WB_TOKEN` 或 `--token-file`。网页本机免密仅适用于浏览器。
-
-1. **WorkBuddy 用户**：在「`专家·技能·连接器 → 技能 → 添加技能 → 上传技能`」直接上传 Releases 中的 `presale-ai-workbench-skill-vX.Y.Z.zip`（Windows 便携包内也已附带）。
-2. **Claude Code / Codex / OpenCode / Hermes / OpenClaw 用户**：直接导入本仓库 `skills/presale-ai-workbench/`。
-3. **测试验收**：在 Agent 中说——“**帮我查一下工作台今天的 TOP3 和等待事项，把刚才的会议纪要整理成待办建议推到工作台收件箱**”。
-
-> 如需在工作台右侧聊天栏直接对话，也支持通过 [channels/PROTOCOL.md](channels/PROTOCOL.md) 接入 Hermes 或兼容协议的个人 Agent HTTP 桥接。
-
----
-
-## 目录结构
-
-```text
-presale-AI-workbench/
-├── app/                            # 核心服务（Node 22 原生 HTTP + node:sqlite，零外部依赖）
-├── cli/                            # Agent-Friendly 官方 CLI（wb.mjs / wb / wb.cmd）
-├── skills/presale-ai-workbench/    # 标准 Agent Skill（SKILL.md + references/ + scripts/wb.mjs）
-├── channels/                       # 可选右侧栏 Agent 通道协议与适配器（Hermes / 桥接模板）
-├── plugins/                        # 可选附加插件，默认关闭（思源同步 / 新闻阅读器）
-├── deploy/                         # Dockerfile / docker-compose.yml / start.bat / start.sh / 打包脚本
-└── docs/                           # WorkBuddy 接入指南与安全架构说明
+```bash
+docker run -d --name presale-wb -p 127.0.0.1:8080:8080 \
+  -v presale-data:/data -v presale-backups:/snapshots \
+  ghcr.io/zhuyiyu/presale-ai-workbench:v0.1.0
+docker exec presale-wb cat /data/.wb-login
 ```
 
-## 安全与权限模型
+打开 [本机工作台](http://127.0.0.1:8080/)，用第二条命令显示的口令登录。需要通过局域网或反向代理访问时，请先阅读[安全配置](docs/security.md)。
 
-详见 [docs/security.md](docs/security.md)：
-- **A1 分级鉴权**：仅绑定 `127.0.0.1` 默认免密直进；监听 `0.0.0.0` / 非本机地址或生产模式强制口令登录。
-- **B1 写权限护栏**：Agent 默认仅能提交建议卡到收件箱由人工确认；可在设置页生成 `agent_token`（服务端仅存哈希）并按需开关受信任直写。
-- **项目级隐私边界**：可对敏感客户项目勾选「禁止跨项目引用」与「禁止带入全局 AI 上下文」。
+<details>
+<summary>从源码使用 Docker Compose</summary>
 
-## License
+```bash
+git clone https://github.com/zhuyiyu/presale-AI-workbench.git
+cd presale-AI-workbench/deploy
+docker compose up -d
+docker compose exec workbench cat /data/.wb-login
+```
 
-本项目采用 [Apache-2.0](LICENSE) 协议开源。
+</details>
+
+## 开发与许可
+
+核心服务使用 Node.js 原生 HTTP 和 SQLite，无需安装额外的 npm 运行时依赖。[应用源码](app/) · [命令行工具](cli/) · [部署脚本](deploy/) · [Apache-2.0 许可证](LICENSE)
