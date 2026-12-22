@@ -697,7 +697,7 @@ test('frontend V2.1 settings page, quick switcher and static assets expose expec
     };
 
     const index = await getText('/');
-    assert.match(index, /<span class="uat-tag">V2\.[1-9]<\/span>/);
+    assert.match(index, /<span class="uat-tag">V2\.\d+(?:\.\d+)?<\/span>/);
     assert.equal(index.includes('新闻体验版'), false);
     assert.match(index, /data-action="nav" data-view="settings"/);
     assert.match(index, /<span>设置<\/span>/);
@@ -705,7 +705,7 @@ test('frontend V2.1 settings page, quick switcher and static assets expose expec
 
     const login = await getText('/login');
     assert.match(login, /<h1 id="login-title">个人工作台<\/h1>/);
-    assert.match(login, /<p class="login-sub">V2\.[1-9]<\/p>/);
+    assert.match(login, /<p class="login-sub">V2\.\d+(?:\.\d+)?<\/p>/);
     assert.equal(login.includes('v2.0.0'), false);
     assert.equal(login.includes('新闻体验版'), false);
 

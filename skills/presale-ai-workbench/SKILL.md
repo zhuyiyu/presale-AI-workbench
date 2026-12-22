@@ -30,6 +30,7 @@ export WB_URL="${WB_URL:-http://127.0.0.1:8080}"
 # export WB_TOKEN="..."
 
 node scripts/wb.mjs status
+node scripts/wb.mjs actions
 node scripts/wb.mjs today
 node scripts/wb.mjs stale
 node scripts/wb.mjs projects --status active

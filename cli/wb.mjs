@@ -169,6 +169,8 @@ function helpText() {
     commands: [
       'status',
       'schema',
+      'actions',
+      'action <name> (--file path | --stdin) [--base-revision N] [--dry-run]',
       'today',
       'stale [--stale-days N] [--near-due-days N]',
       'projects [--status active|all] [--q keyword]',
@@ -206,6 +208,32 @@ export async function runCli(argv, { env = process.env, stdout = process.stdout,
       result = await apiRequest({ baseUrl, token, actor, path: '/api/agent/status' });
     } else if (cmd === 'schema') {
       result = await apiRequest({ baseUrl, token, actor, path: '/api/agent/schema' });
+    } else if (cmd === 'actions') {
+      result = await apiRequest({ baseUrl, token, actor, path: '/api/actions' });
+    } else if (cmd === 'action') {
+      const actionName = sub;
+      if (!actionName) {
+        const err = new Error('action 命令需要指定动作名，如 wb action task.postpone --file ...');
+        err.exitCode = EXIT.USAGE;
+        throw err;
+      }
+      const raw = parseJsonStrict(readPayloadInput(flags), 'action');
+      const baseRevision = flags['base-revision'] !== undefined ? Number(flags['base-revision']) : raw?.baseRevision;
+      const input = raw && typeof raw === 'object' && !Array.isArray(raw) && raw.input && typeof raw.input === 'object'
+        ? raw.input
+        : raw;
+      result = await apiRequest({
+        baseUrl,
+        token,
+        actor,
+        method: 'POST',
+        path: `/api/actions/${encodeURIComponent(actionName)}`,
+        body: {
+          input,
+          ...(Number.isSafeInteger(baseRevision) ? { baseRevision } : {}),
+          dryRun: Boolean(flags['dry-run']),
+        },
+      });
     } else if (cmd === 'today') {
       result = await apiRequest({ baseUrl, token, actor, path: '/api/agent/today' });
     } else if (cmd === 'stale') {

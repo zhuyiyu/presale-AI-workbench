@@ -88,11 +88,39 @@ test('wb CLI end-to-end: status, demo-data, propose, B1 guard, token guardrail, 
     assert.equal(statusObj.counts.projects, 2);
     assert.equal(statusObj.directWriteEnabled, false);
 
-    // 6. B1 guard: wb apply rejected with EXIT.AUTH (3) when directWriteEnabled=false
+    // 6. B1 guard: wb apply & wb action rejected with EXIT.AUTH (3) when directWriteEnabled=false
     const applyFile = join(dir, 'apply.json');
     writeFileSync(applyFile, JSON.stringify({ operations: [{ op: 'add_note', content: 'test' }] }));
     const codeApply = await runCli(['apply', '--file', applyFile], { env, stdout: makeStream(), stderr: makeStream() });
     assert.equal(codeApply, EXIT.AUTH);
+
+    // 6b. V2.4 unified actions: CLI without token gets EXIT.AUTH even on loopback; with token lists actions & obeys B1 gate
+    assert.equal(await runCli(['actions'], { env: { WB_URL: baseUrl }, stdout: makeStream(), stderr: makeStream() }), EXIT.AUTH);
+    const outActList = makeStream();
+    assert.equal(await runCli(['actions'], { env, stdout: outActList, stderr: makeStream() }), EXIT.OK);
+    const actNames = JSON.parse(outActList.text()).actions.map(a => a.name);
+    assert.ok(actNames.includes('task.postpone') && actNames.includes('note.create'));
+    const actionFile = join(dir, 'action.json');
+    writeFileSync(actionFile, JSON.stringify({ text: 'CLI 动作随手记', category: '其他' }));
+    assert.equal(await runCli(['action', 'note.create', '--file', actionFile], { env, stdout: makeStream(), stderr: makeStream() }), EXIT.AUTH);
+
+    // Enable B1 direct write -> wb action succeeds & /api/state/version advances
+    await fetch(`${baseUrl}/api/settings/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directWriteEnabled: true }),
+    });
+    const outActRun = makeStream();
+    assert.equal(await runCli(['action', 'note.create', '--file', actionFile], { env, stdout: outActRun, stderr: makeStream() }), EXIT.OK);
+    assert.equal(JSON.parse(outActRun.text()).ok, true);
+    const verRes = await fetch(`${baseUrl}/api/state/version`);
+    assert.equal(verRes.status, 200);
+    assert.ok((await verRes.json()).revision >= 2);
+    await fetch(`${baseUrl}/api/settings/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directWriteEnabled: false }),
+    });
 
     // 7. wb export --format markdown writes readable markdown files
     const exportDir = join(dir, 'md-export');

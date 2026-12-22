@@ -46,10 +46,12 @@ Managing multiple pre-sales deals in parallel usually breaks down in three place
 | **Today Focus** | TOP 3 priorities, due/overdue tasks, urgency-sorted waiting/follow-up list, and a daily schedule timeline. |
 | **Rule-Based Alerts** | Local checks for overdue tasks, missed follow-ups, approaching deadlines without tasks, and stale projects (no LLM calls). |
 | **Projects & Stage Kanban** | Table and Kanban views with built-in ICT pre-sales templates (bidding, proposals, POC, demos) plus a general project workflow. |
-| **Versioned Markdown Docs** | Project and subtask Markdown editor with version history and optimistic-lock conflict protection. |
-| **End-of-Day & Reviews** | One-click rollover of unfinished tasks to tomorrow or waiting list, plus weekly/monthly review summaries. |
+| **Versioned Markdown Docs** | Project and subtask Markdown editor with version history, optimistic locking, and CSP-safe table alignment. |
+| **Context Awareness & Point-and-Do** | Send any task, note, review draft, or highlighted text (`Ctrl/⌘+I`) straight to AI; jump back from replies via `↗ Locate` with highlight pulse. |
+| **Global Console & Safe Undo** | Global chat sees non-private active projects, modules, and open tasks; supports updating task modules/titles with field-level diff receipts and exact one-click undo. |
+| **Silent Hot-Sync & Reviews** | Background version polling syncs external CLI changes without interrupting active modals/edits; one-click rollover to tomorrow or waiting list. |
 | **Export & Migration** | Full JSON and readable Markdown folder export, CSV templates, and preview-before-merge import. |
-| **Skill + CLI Integration** | Single-file `wb` CLI and standard `SKILL.md` — no MCP server required. |
+| **Unified Actions & Skill + CLI** | Shared action registry (`wb actions` / `wb action`) and standard `SKILL.md` — no MCP server required. |
 | **Custom Links & Optional Plugins** | Editable web app navigation; SiYuan sync and News Reader live in `plugins/` and are disabled by default. |
 
 > Note: The web UI is currently in Chinese.
@@ -69,7 +71,7 @@ Managing multiple pre-sales deals in parallel usually breaks down in three place
 ```bash
 docker run -d --name presale-wb -p 127.0.0.1:8080:8080 \
   -v presale-data:/data -v presale-backups:/snapshots \
-  ghcr.io/zhuyiyu/presale-ai-workbench:v0.1.0
+  ghcr.io/zhuyiyu/presale-ai-workbench:v0.2.0
 
 # Retrieve the first-run login password
 docker exec presale-wb cat /data/.wb-login
@@ -108,6 +110,8 @@ cd presale-AI-workbench
 | Command | Action |
 | --- | --- |
 | `wb status` | Check workbench health, counts, write mode, and alert summary |
+| `wb actions` | List all registered unified write actions |
+| `wb action <name> --file <json> [--dry-run]` | Execute a shared action (requires trusted direct-write toggle) |
 | `wb today` | Fetch TOP 3, due tasks, waiting items, and today's schedule |
 | `wb stale` | List overdue tasks, missed follow-ups, and stale projects |
 | `wb propose --file <json> [--dry-run]` | Submit changes to the human-approval suggestion inbox |

@@ -154,30 +154,31 @@ test.afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test('global chat injects only explicitly matched projects with minimal fields and numeric boundaries', async () => {
+test('global chat enforces numeric mention boundaries, omits sensitive fields/docs/notes, and blocks privacy-isolated projects', async () => {
   const db = makeDb({
     projects: [
       {
         id: 'p75', num: 123, name: 'paper75 Paper Alpha', client: '客户甲敏感', owner: '负责人甲敏感',
-        type: '技术标书撰写', stage: '标书编制', progress: 'alpha-progress-secret', nextStep: 'alpha-next-secret',
+        type: '技术标书撰写', stage: '标书编制', progress: 'alpha-progress-info', nextStep: 'alpha-next-info',
         followUp: '2026-12-29', due: '2026-12-28', bidDue: '2026-12-27', priority: '高', risk: '高',
       },
       {
         id: 'p750', num: 75, name: 'paper750 Paper Beta', client: '客户乙绝密', owner: '负责人乙绝密',
-        type: '技术标书撰写', stage: '投标', progress: 'beta-progress-secret', nextStep: 'beta-next-secret',
+        type: '技术标书撰写', stage: '投标', progress: 'beta-progress-info', nextStep: 'beta-next-info',
       },
       {
         id: 'p76', num: 76, name: 'Gamma 项目', client: '客户丙敏感', owner: '负责人丙敏感',
-        type: '客户方案交流', stage: '需求调研', progress: 'gamma-progress-secret', nextStep: 'gamma-next-secret',
+        type: '客户方案交流', stage: '需求调研', progress: 'gamma-progress-info', nextStep: 'gamma-next-info',
       },
       {
-        id: 'p77', num: 77, name: 'OtherProject', client: '其他客户秘密', owner: '其他负责人秘密',
+        id: 'p77', num: 77, name: 'OtherPrivateProject', client: '其他客户秘密', owner: '其他负责人秘密',
         type: '总结', stage: '材料收集', progress: 'other-progress-secret', nextStep: 'other-next-secret',
+        aiScopePolicy: { forbidCrossProject: true, excludeFromGlobalAi: true },
       },
     ],
     tasks: [
-      { id: 't75', projectId: 'p75', title: 'AlphaTaskSecret', status: 'todo' },
-      { id: 't76', projectId: 'p76', title: 'GammaTaskSecret', status: 'todo' },
+      { id: 't75', projectId: 'p75', title: 'AlphaTaskVisible', module: '技术', status: 'todo' },
+      { id: 't76', projectId: 'p76', title: 'GammaTaskVisible', status: 'todo' },
       { id: 't77', projectId: 'p77', title: 'OtherTaskSecret', status: 'todo' },
     ],
     notes: [
@@ -200,22 +201,17 @@ test('global chat injects only explicitly matched projects with minimal fields a
   assert.equal(response.status, 200);
   assert.equal(requests.length, 1);
   const system = systemText(requests[0]);
-  assert.match(system, /Paper Alpha/);
-  assert.match(system, /Gamma 项目/);
-  assert.match(system, /p75/);
-  assert.match(system, /p76/);
-  assert.match(system, /技术标书撰写/);
-  assert.match(system, /标书编制/);
-  assert.match(system, /需求调研/);
-  assert.doesNotMatch(system, /Paper Beta/);
-  assert.doesNotMatch(system, /p750/);
-  assert.doesNotMatch(system, /beta-progress-secret/);
-  assert.doesNotMatch(system, /客户乙绝密/);
-  assert.doesNotMatch(system, /OtherProject/);
-  assert.doesNotMatch(system, /p77/);
-  assert.doesNotMatch(system, /客户甲敏感|负责人甲敏感|alpha-progress-secret|alpha-next-secret|alpha-note-secret|alpha-doc-secret|AlphaTaskSecret/);
-  assert.doesNotMatch(system, /客户丙敏感|负责人丙敏感|gamma-progress-secret|gamma-next-secret|gamma-doc-secret|GammaTaskSecret/);
-  assert.doesNotMatch(system, /其他客户秘密|other-progress-secret|other-note-secret|other-doc-secret|OtherTaskSecret/);
+  const ctxMatch = system.match(/受控上下文（唯一可用的工作台数据）：\n([\s\S]+)$/);
+  assert.ok(ctxMatch, 'context JSON should be present in system prompt');
+  const ctx = JSON.parse(ctxMatch[1]);
+  const mentionedIds = (ctx.mentionedProjects || []).map(p => p.id).sort();
+  assert.deepEqual(mentionedIds, ['p75', 'p76'], 'numeric boundary paper#75 must match p75 and not p750');
+  assert.ok(ctx.activeProjects.some(p => p.id === 'p75' && Array.isArray(p.modules) && p.modules.includes('技术')));
+  assert.ok(ctx.openTasks.some(t => t.id === 't75' && t.module === '技术'));
+  assert.doesNotMatch(system, /OtherPrivateProject|p77|other-progress-secret|other-next-secret|OtherTaskSecret|other-note-secret|other-doc-secret/);
+  assert.doesNotMatch(system, /客户甲敏感|负责人甲敏感|alpha-note-secret|alpha-doc-secret/);
+  assert.doesNotMatch(system, /客户乙绝密|负责人乙绝密/);
+  assert.doesNotMatch(system, /客户丙敏感|负责人丙敏感|gamma-doc-secret/);
   assert.equal(readState(db).inbox.length, 0);
 });
 

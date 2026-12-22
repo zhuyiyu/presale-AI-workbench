@@ -316,6 +316,9 @@
     setBanner('');
     setSyncStatus('saved', state.revision);
     renderAll();
+    try {
+      window.dispatchEvent(new CustomEvent('wb:state-synced', { detail: { revision: state.revision } }));
+    } catch { /* ignore */ }
     return state;
   }
 
@@ -792,21 +795,30 @@
     return typeof window !== 'undefined' && window.innerWidth <= 980;
   }
 
+  function isOverlayAssistantViewport() {
+    return isMobileViewport();
+  }
+
   function applyShellClasses() {
     const app = document.getElementById('app');
     if (!app) return;
     app.classList.toggle('assistant-open', Boolean(ui.assistantOpen));
     app.classList.toggle('sidebar-open', Boolean(ui.sidebarOpen));
     const scrim = document.getElementById('mobile-scrim');
-    if (scrim) scrim.classList.toggle('show', Boolean(ui.sidebarOpen) || (isMobileViewport() && Boolean(ui.assistantOpen)));
+    if (scrim) scrim.classList.toggle('show', Boolean(ui.sidebarOpen) || (isOverlayAssistantViewport() && Boolean(ui.assistantOpen)));
   }
 
   function currentProject() {
     return ui.view === 'project' && ui.projectId ? findProject(ui.projectId) : null;
   }
 
+  let pendingRemoteRevision = 0;
+
   function renderTopbarActions() {
     let html = '';
+    if (pendingRemoteRevision > state.revision) {
+      html += '<button type="button" class="btn small sync-update-pill" data-action="sync-remote-now" title="检测到外部写入新版本，点击同步">有新变更 v' + pendingRemoteRevision + ' · 同步</button>';
+    }
     if (ui.view === 'today') {
       const today = todayKey();
       const lastEod = isPlainObject(state.settings.lastEod) ? state.settings.lastEod : null;
@@ -883,6 +895,9 @@
   function renderAll() {
     renderHeader();
     renderView();
+    try {
+      window.dispatchEvent(new CustomEvent('wb:ui-context-changed', { detail: getUiContextSnapshot() }));
+    } catch { /* ignore */ }
   }
 
   function navigate(view) {
@@ -939,7 +954,7 @@
         : !done && task.waiting
           ? 'is-waiting'
           : '';
-    return '<div class="task-row ' + (done ? 'done ' : '') + rowUrgencyClass + '">' +
+    return '<div class="task-row ' + (done ? 'done ' : '') + rowUrgencyClass + '" data-task-id="' + escapeHtml(task.id) + '">' +
       (options.waitingDot
         ? '<span class="task-wait-dot ' + (dateMeta.cls === 'is-overdue' ? 'is-danger' : '') + '" aria-hidden="true"></span>'
         : '<input type="checkbox" class="task-check" data-change="task-toggle" data-id="' + escapeHtml(task.id) + '"' + (done ? ' checked' : '') + ' aria-label="切换任务完成状态">') +
@@ -966,6 +981,7 @@
           (options.showFocusPin && !done ? '<button type="button" class="btn small ghost task-pin-btn" data-action="focus-pin" data-id="' + escapeHtml(task.id) + '" title="加入今日重点 TOP3">置顶</button>' : '') +
           (pid ? '<button type="button" class="btn small ghost" data-action="task-doc" data-id="' + escapeHtml(task.id) + '" data-project-id="' + escapeHtml(pid) + '">文档</button>' : '') +
           (!options.waitingDot ? '<button type="button" class="btn small ghost" data-action="edit-task" data-id="' + escapeHtml(task.id) + '">编辑</button>' : '') +
+          '<button type="button" class="btn small ghost task-ai-btn" data-action="ask-ai-task" data-id="' + escapeHtml(task.id) + '" title="把这条任务交给右侧 Hermes">问 AI</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1003,7 +1019,7 @@
       const done = isTaskDone(task);
       const dateMeta = done ? { text: '已完成', cls: 'is-done' } : formatUrgencyDateMeta(task, today);
       const pid = task.projectId || '';
-      rows += '<div class="focus-item ' + (item.locked ? 'locked' : '') + (done ? ' done' : '') + '">' +
+      rows += '<div class="focus-item ' + (item.locked ? 'locked' : '') + (done ? ' done' : '') + '" data-task-id="' + escapeHtml(task.id) + '">' +
         '<span class="focus-rank">0' + (i + 1) + '</span>' +
         '<input type="checkbox" class="task-check" data-change="task-toggle" data-id="' + escapeHtml(task.id) + '"' + (done ? ' checked' : '') + ' aria-label="切换完成状态">' +
         '<div class="focus-main">' +
@@ -1021,6 +1037,7 @@
             '<button type="button" class="btn small ghost" data-action="focus-move" data-id="' + escapeHtml(task.id) + '" data-dir="-1"' + (item.locked || i === 0 ? ' disabled' : '') + ' title="上移">↑</button>' +
             '<button type="button" class="btn small ghost" data-action="focus-move" data-id="' + escapeHtml(task.id) + '" data-dir="1"' + (item.locked || i >= items.length - 1 ? ' disabled' : '') + ' title="下移">↓</button>' +
             '<button type="button" class="btn small ghost" data-action="focus-remove" data-id="' + escapeHtml(task.id) + '"' + (item.locked ? ' disabled' : '') + ' title="移除">移除</button>' +
+            '<button type="button" class="btn small ghost task-ai-btn" data-action="ask-ai-task" data-id="' + escapeHtml(task.id) + '" title="把这条重点交给右侧 Hermes">问 AI</button>' +
           '</div>' +
           '<span class="task-date-col ' + dateMeta.cls + '">' + escapeHtml(dateMeta.text) + '</span>' +
         '</div>' +
@@ -1369,17 +1386,17 @@
     const isEmptyDb = !state.projects.length && !state.tasks.length && !state.notes.length && !state.events.length && !state.inbox.length;
     let onboardingHtml = '';
     if (isEmptyDb && !ui.onboardingDismissed) {
-      onboardingHtml = '<section class="card card-pad" style="margin-bottom:14px;border-style:dashed;">' +
+      onboardingHtml = '<section class="card card-pad oss-onboarding-card">' +
         '<div class="card-head"><h2>欢迎使用 Presale AI Workbench</h2><button type="button" class="btn small ghost" data-action="dismiss-onboarding">收起</button></div>' +
-        '<p class="muted small" style="margin:6px 0 12px;">当前工作台为空，请选择你的开始方式（后续随时可在「设置」导入/导出或连接 WorkBuddy / 个人 Agent）：</p>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+        '<p class="muted small oss-onboarding-desc">当前工作台为空，请选择你的开始方式（后续随时可在「设置」导入/导出或连接 WorkBuddy / 个人 Agent）：</p>' +
+        '<div class="oss-onboarding-actions">' +
           '<button type="button" class="btn primary" data-action="new-project">从 0 开始 · 新建项目</button>' +
           '<button type="button" class="btn" data-action="nav" data-view="settings">导入历史记录 (JSON / CSV)</button>' +
           '<button type="button" class="btn" data-action="demo-load">载入演示数据体验</button>' +
         '</div>' +
       '</section>';
     } else if (hasDemo) {
-      onboardingHtml = '<section class="card card-pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">' +
+      onboardingHtml = '<section class="card card-pad oss-demo-banner">' +
         '<span class="muted small">当前包含示例数据（ICT 售前 + 通用项目模板），体验完可一键清空。</span>' +
         '<button type="button" class="btn small ghost" data-action="demo-clear">清空演示数据</button>' +
       '</section>';
@@ -1796,7 +1813,7 @@
     const quickForm = '<section class="card card-pad note-form-card">' +
       '<div class="note-composer-head">' +
         '<h2>快速记录</h2>' +
-        '<span class="muted small">按 Ctrl/⌘ + Enter 立即保存 · 仅保存在工作台</span>' +
+        '<span class="muted small"><span class="desktop-only-hint">按 Ctrl/⌘ + Enter 立即保存 · </span>仅保存在工作台</span>' +
       '</div>' +
       '<form data-form="note-form" class="note-composer-form">' +
         '<textarea name="text" rows="4" required class="note-composer-textarea" placeholder="记下刚确认的客户口径、会议结论、需求变更或厂商反馈…"></textarea>' +
@@ -1832,7 +1849,7 @@
         const cards = entry[1].map(function (n) {
           const time = formatTime(n.createdAt);
           const proj = n.projectId ? projectName(n.projectId) : '常规笔记';
-          return '<article class="note-card">' +
+          return '<article class="note-card" data-note-id="' + escapeHtml(n.id) + '">' +
             '<div class="note-head">' +
               (time ? '<span class="note-time">' + escapeHtml(time) + '</span>' : '') +
               '<span class="note-cat-tag">' + escapeHtml(n.category || '其他') + '</span>' +
@@ -1840,6 +1857,7 @@
                 ? '<button type="button" class="task-proj-ref" data-action="open-project" data-id="' + escapeHtml(n.projectId) + '"><i class="proj-dot ' + projectDotClass(n.projectId) + '" aria-hidden="true"></i><span>' + escapeHtml(proj) + '</span></button>'
                 : '<span class="muted small">' + escapeHtml(proj) + '</span>') +
               '<div class="note-actions">' +
+                '<button type="button" class="btn small ghost task-ai-btn" data-action="ask-ai-note" data-id="' + escapeHtml(n.id) + '" title="让右侧 Hermes 提炼或改写这条随手记">问 AI</button>' +
                 '<button type="button" class="btn small ghost" data-action="note-edit" data-id="' + escapeHtml(n.id) + '">编辑</button>' +
                 '<button type="button" class="btn small ghost" data-action="note-delete" data-id="' + escapeHtml(n.id) + '">删除</button>' +
               '</div>' +
@@ -2302,6 +2320,7 @@
             : '<span class="muted small">按实时数据预览</span>') +
         '</div>' +
         '<div class="review-draft-actions">' +
+          '<button type="button" class="btn small ghost task-ai-btn" data-action="ask-ai-review" data-period-key="' + escapeHtml(period.key) + '" data-period-label="' + escapeHtml(period.label) + '" title="把当前复盘交给右侧 Hermes 精简或提炼">交给 AI</button>' +
           '<button type="button" class="btn small ghost" data-action="review-generate">刷新复盘</button>' +
           '<button type="button" class="btn small ghost" data-action="review-toggle-edit">' + (isEditMode ? '返回预览' : '编辑') + '</button>' +
           '<button type="button" class="btn small" data-action="review-copy">复制</button>' +
@@ -2620,6 +2639,7 @@
           '</div>' +
         '</div>' +
         '<div class="modal-actions">' +
+          (existing ? '<button type="button" class="btn ghost task-ai-btn modal-left-action" data-action="ask-ai-task" data-id="' + escapeHtml(existing.id) + '">交给 AI</button>' : '') +
           '<button type="button" class="btn" data-action="close-modal">取消</button>' +
           (existing ? '<button type="button" class="btn ghost" data-action="delete-task" data-id="' + escapeHtml(existing.id) + '">删除任务</button>' : '') +
           '<button type="submit" class="btn primary">' + (existing ? '保存任务' : '创建任务') + '</button>' +
@@ -3575,7 +3595,7 @@
       return;
     }
     if (action === 'demo-load' || action === 'demo-clear') {
-      if (action==='demo-clear' && !confirm('将清除示例项目和示例任务，包括对示例的编辑。继续吗？')) return;
+      if (action === 'demo-clear' && !confirm('将清除示例项目和示例任务，包括对示例的编辑。继续吗？')) return;
       try {
         const res = await fetch('/api/demo-data', {
           method: 'POST',
@@ -3669,34 +3689,80 @@
       const taskId = el.dataset.id;
       const today = todayKey();
       const tomorrow = addDays(today, 1);
-      const saved = await commit(function (draft) {
-        const t = draft.tasks.find(function (item) { return item && item.id === taskId; });
-        if (!t) return false;
-        t.due = tomorrow;
-        if (t.dueDate) t.dueDate = tomorrow;
-        if (t.scheduledDate && t.scheduledDate <= today) t.scheduledDate = tomorrow;
-        t.updatedAt = nowIso();
-      }, '已顺延至明天（' + tomorrow + '）');
+      const saved = await callSharedAction('task.postpone', { taskId: taskId, targetDate: tomorrow }, '已顺延至明天（' + tomorrow + '）');
       if (saved) openEodModal();
       return;
     }
     if (action === 'eod-rollover-all') {
       const d = getEodData();
-      const ids = new Set(d.dueOpen.map(function (t) { return t.id; }));
-      if (!ids.size) return;
+      const ids = d.dueOpen.map(function (t) { return t.id; });
+      if (!ids.length) return;
       const today = d.today;
       const tomorrow = addDays(today, 1);
-      const saved = await commit(function (draft) {
-        const now = nowIso();
-        for (const t of draft.tasks) {
-          if (!t || !ids.has(t.id)) continue;
-          t.due = tomorrow;
-          if (t.dueDate) t.dueDate = tomorrow;
-          if (t.scheduledDate && t.scheduledDate <= today) t.scheduledDate = tomorrow;
-          t.updatedAt = now;
-        }
-      }, '已将 ' + ids.size + ' 项未完任务顺延至明天');
+      const saved = await callSharedAction('task.postpone', { taskIds: ids, targetDate: tomorrow }, '已将 ' + ids.length + ' 项未完任务顺延至明天');
       if (saved) openEodModal();
+      return;
+    }
+    if (action === 'ask-ai-task') {
+      const taskId = el.dataset.id;
+      const task = findTask(taskId);
+      if (!task) return;
+      const proj = task.projectId ? findProject(task.projectId) : null;
+      if (!ui.projectId && proj && isPlainObject(proj.aiScopePolicy) && proj.aiScopePolicy.excludeFromGlobalAi === true) {
+        toast('「' + (proj.name || '该项目') + '」已开启隐私隔离，全局助手不会读取；请先打开该项目详情页再问 AI', 'info');
+        return;
+      }
+      const root = document.getElementById('modal-root');
+      if (root && root.innerHTML) closeModal();
+      if (window.wbAssistant && typeof window.wbAssistant.askWithContext === 'function') {
+        window.wbAssistant.askWithContext({
+          focused: { kind: 'task', id: task.id, label: task.title || '未命名任务' },
+        });
+      }
+      return;
+    }
+    if (action === 'ask-ai-note') {
+      const noteId = el.dataset.id;
+      const note = state.notes.find(function (n) { return n && n.id === noteId; });
+      if (!note) return;
+      const proj = note.projectId ? findProject(note.projectId) : null;
+      if (!ui.projectId && proj && isPlainObject(proj.aiScopePolicy) && proj.aiScopePolicy.excludeFromGlobalAi === true) {
+        toast('「' + (proj.name || '该项目') + '」已开启隐私隔离，全局助手不会读取；请先打开该项目详情页再问 AI', 'info');
+        return;
+      }
+      const snippet = String(note.text || '').trim().slice(0, 36);
+      if (window.wbAssistant && typeof window.wbAssistant.askWithContext === 'function') {
+        window.wbAssistant.askWithContext({
+          focused: { kind: 'note', id: note.id, label: snippet || '随手记' },
+        });
+      }
+      return;
+    }
+    if (action === 'ask-ai-review') {
+      const period = getReviewPeriod(ui.reviewTab, ui.reviewOffset[ui.reviewTab] || 0);
+      const periodKey = el.dataset.periodKey || period.key;
+      const periodLabel = el.dataset.periodLabel || period.label || '当前复盘';
+      const ta = document.getElementById('review-editor');
+      const savedRec = reviewSavedRecord(period);
+      const liveDraft = ta
+        ? ta.value
+        : (Object.prototype.hasOwnProperty.call(ui.reviewDrafts, period.key)
+            ? ui.reviewDrafts[period.key]
+            : (savedRec ? savedRec.content : generateReview(period)));
+      if (window.wbAssistant && typeof window.wbAssistant.askWithContext === 'function') {
+        window.wbAssistant.askWithContext({
+          focused: {
+            kind: 'review',
+            id: periodKey,
+            label: periodLabel,
+            excerpt: String(liveDraft || '').slice(0, 2500),
+          },
+        });
+      }
+      return;
+    }
+    if (action === 'sync-remote-now') {
+      await refreshFromServer({ announce: true });
       return;
     }
     if (action === 'eod-wait-open') {
@@ -3785,14 +3851,7 @@
         const waitingFor = String(fd.get('waitingFor') || '').trim();
         const followUp = String(fd.get('followUp') || '').trim();
         if (!taskId || !waitingFor) { toast('请填写等待对象', 'error'); return; }
-        const saved = await commit(function (draft) {
-          const t = draft.tasks.find(function (item) { return item && item.id === taskId; });
-          if (!t) return false;
-          t.waiting = true;
-          t.waitingFor = waitingFor;
-          if (followUp) t.followUp = followUp;
-          t.updatedAt = nowIso();
-        }, '已转入等待事项');
+        const saved = await callSharedAction('task.to_waiting', { taskId: taskId, waitingFor: waitingFor, followUp: followUp }, '已转入等待事项');
         if (saved) openEodModal();
       } else if (kind === 'app-link-form') {
         await submitAppLinkForm(form);
@@ -4005,6 +4064,224 @@
   });
 
   /* =========================================================
+   * V2.4 Agent-Native 桥接：共享动作、上下文感知、热同步、反向定位
+   * ======================================================= */
+  async function callSharedAction(actionName, input, successMsg) {
+    try {
+      const res = await fetch('/api/actions/' + encodeURIComponent(actionName), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          baseRevision: state.revision,
+          input: input || {},
+        }),
+      });
+      if (res.status === 401) { location.replace('/login'); return false; }
+      const data = await res.json().catch(function () { return null; });
+      if (res.status === 409) {
+        toast('页面数据已落后，正在同步最新状态，请稍后再试', 'error');
+        await refreshFromServer({ announce: false });
+        return false;
+      }
+      if (!res.ok || !data || !data.ok) {
+        toast((data && data.error && data.error.message) || '操作失败', 'error');
+        return false;
+      }
+      if (data.state) {
+        await window.wb.acceptSaved(data.state);
+      }
+      if (successMsg || data.message) toast(successMsg || data.message, 'success');
+      return true;
+    } catch (err) {
+      toast('操作失败：' + (err && err.message ? err.message : String(err)), 'error');
+      return false;
+    }
+  }
+
+  function isEditingBusy() {
+    if (syncStatus !== 'saved') return true;
+    if (ui.reviewEditMode) return true;
+    if (document.querySelector('[role="dialog"]')) return true;
+    const active = document.activeElement;
+    if (active && active.matches && active.matches('input,textarea,select,[contenteditable="true"]')) return true;
+    return false;
+  }
+
+  function getUiContextSnapshot() {
+    const view = ui.view || 'today';
+    const filters = {};
+    let viewLabel = (VIEW_META[view] && VIEW_META[view][0]) || '今日聚焦';
+    if (view === 'tasks') {
+      filters.groupBy = ui.taskGroup || 'time';
+      if (ui.taskFilter && ui.taskFilter !== 'open') filters.scope = ui.taskFilter;
+      if (ui.taskSearch) filters.search = String(ui.taskSearch).slice(0, 80);
+      viewLabel = '全部任务 · ' + (filters.groupBy === 'project' ? '按项目' : '按时间');
+    } else if (view === 'projects' || view === 'board') {
+      if (ui.projectFilters && ui.projectFilters.type && ui.projectFilters.type !== 'all') filters.type = ui.projectFilters.type;
+      if (ui.projectFilters && ui.projectFilters.stage && ui.projectFilters.stage !== 'all') filters.stage = ui.projectFilters.stage;
+      if (ui.projectFilters && ui.projectFilters.search) filters.search = String(ui.projectFilters.search).slice(0, 80);
+    } else if (view === 'review') {
+      const period = getReviewPeriod(ui.reviewTab, ui.reviewOffset[ui.reviewTab] || 0);
+      filters.reviewTab = ui.reviewTab || 'weekly';
+      filters.periodKey = period.key;
+      viewLabel = (ui.reviewTab === 'monthly' ? '每月分析 · ' : '每周复盘 · ') + period.label;
+    } else if (view === 'notes') {
+      if (ui.noteFilters && ui.noteFilters.category && ui.noteFilters.category !== 'all') filters.category = ui.noteFilters.category;
+      if (ui.noteFilters && ui.noteFilters.projectId && ui.noteFilters.projectId !== 'all') filters.projectId = ui.noteFilters.projectId;
+    } else if (view === 'project') {
+      const p = currentProject();
+      viewLabel = '项目详情 · ' + (p ? (p.name || '未命名项目') : '');
+    }
+    return {
+      view: view,
+      projectId: view === 'project' && ui.projectId ? ui.projectId : null,
+      filters: filters,
+      viewLabel: viewLabel,
+    };
+  }
+
+  function pulseLocatedElement(el) {
+    if (!el) return;
+    try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { /* ignore */ }
+    el.classList.remove('is-ai-located');
+    void el.offsetWidth;
+    el.classList.add('is-ai-located');
+    setTimeout(function () { el.classList.remove('is-ai-located'); }, 2400);
+  }
+
+  function navigateToTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const root = document.getElementById('modal-root');
+    if (root && root.innerHTML) closeModal();
+    if (isOverlayAssistantViewport() && ui.assistantOpen) {
+      ui.assistantOpen = false;
+      applyShellClasses();
+    }
+    if (target.kind === 'project' || (target.view === 'project' && target.projectId)) {
+      const pid = target.projectId || target.id;
+      if (!pid || !findProject(pid)) return false;
+      openProject(pid);
+      setTimeout(function () {
+        const hero = document.querySelector('#view-root .project-hero, #view-root .card');
+        if (hero) pulseLocatedElement(hero);
+      }, 80);
+      return true;
+    }
+    if (target.kind === 'task' || target.taskId) {
+      const tid = target.taskId || target.id;
+      const task = findTask(tid);
+      if (!task) return false;
+      const pid = task.projectId || '';
+      if (pid && findProject(pid) && target.preferProject !== false && ui.view !== 'tasks' && ui.view !== 'today') {
+        openProject(pid);
+      } else if (ui.view !== 'today' && ui.view !== 'tasks' && ui.view !== 'project') {
+        navigate('tasks');
+      } else if (ui.view === 'today') {
+        if (!document.querySelector('[data-task-id="' + CSS.escape(tid) + '"]')) {
+          navigate('tasks');
+        }
+      }
+      setTimeout(function () {
+        let row = document.querySelector('[data-task-id="' + CSS.escape(tid) + '"]');
+        if (!row) {
+          if (isTaskDone(task) && ui.taskFilter === 'open') ui.taskFilter = 'all';
+          navigate('tasks');
+          setTimeout(function () {
+            const fallbackRow = document.querySelector('[data-task-id="' + CSS.escape(tid) + '"]');
+            if (fallbackRow) pulseLocatedElement(fallbackRow);
+          }, 80);
+          return;
+        }
+        pulseLocatedElement(row);
+      }, 80);
+      return true;
+    }
+    if (target.kind === 'note' || target.noteId) {
+      const nid = target.noteId || target.id;
+      navigate('notes');
+      setTimeout(function () {
+        const card = nid ? document.querySelector('[data-note-id="' + CSS.escape(nid) + '"]') : null;
+        if (card) pulseLocatedElement(card);
+      }, 80);
+      return true;
+    }
+    if (target.kind === 'review') {
+      navigate('review');
+      setTimeout(function () {
+        const el = document.querySelector('.review-draft-card');
+        if (el) pulseLocatedElement(el);
+      }, 80);
+      return true;
+    }
+    if (target.kind === 'focus' || target.kind === 'event') {
+      navigate('today');
+      setTimeout(function () {
+        const sel = target.kind === 'focus' ? '.today-card' : '#today-sec-timeline, .timeline';
+        const el = document.querySelector(sel);
+        if (el) pulseLocatedElement(el);
+      }, 80);
+      return true;
+    }
+    if (target.view && VIEW_META[target.view]) {
+      navigate(target.view);
+      return true;
+    }
+    return false;
+  }
+
+  let versionCheckInFlight = false;
+  async function refreshFromServer(opts) {
+    const announce = Boolean(opts && opts.announce);
+    try {
+      const res = await fetch('/api/state', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (res.status === 401) { location.replace('/login'); return false; }
+      if (!res.ok) return false;
+      const incoming = await res.json();
+      if (Number.isSafeInteger(incoming?.revision) && incoming.revision >= state.revision) {
+        const changed = incoming.revision > state.revision;
+        pendingRemoteRevision = 0;
+        await window.wb.acceptSaved(incoming);
+        try {
+          window.dispatchEvent(new CustomEvent('wb:state-synced', { detail: { revision: incoming.revision } }));
+        } catch { /* ignore */ }
+        if (announce && changed) {
+          toast('已同步最新变更（v' + incoming.revision + '）', 'info');
+        }
+      } else {
+        pendingRemoteRevision = 0;
+        renderHeader();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function checkRemoteVersion() {
+    if (document.hidden || versionCheckInFlight) return;
+    versionCheckInFlight = true;
+    try {
+      const res = await fetch('/api/state/version', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (res.status === 401) { location.replace('/login'); return; }
+      if (!res.ok) return;
+      const info = await res.json();
+      if (!info || !Number.isSafeInteger(info.revision)) return;
+      if (info.revision > state.revision) {
+        if (!isEditingBusy()) {
+          await refreshFromServer({ announce: true });
+        } else if (pendingRemoteRevision !== info.revision) {
+          pendingRemoteRevision = info.revision;
+          renderHeader();
+        }
+      } else if (pendingRemoteRevision > 0) {
+        pendingRemoteRevision = 0;
+        renderHeader();
+      }
+    } catch { /* non-fatal polling miss */ }
+    finally { versionCheckInFlight = false; }
+  }
+
+  /* =========================================================
    * 初始化与公开扩展接口
    * ======================================================= */
   window.wb = {
@@ -4012,8 +4289,12 @@
       return enqueueSave(async function () {
         if (Number.isSafeInteger(incoming?.revision) && incoming.revision > state.revision) {
           state = normalizeState(incoming);
+          if (pendingRemoteRevision <= state.revision) pendingRemoteRevision = 0;
           setSyncStatus('saved', state.revision);
           renderAll();
+          try {
+            window.dispatchEvent(new CustomEvent('wb:state-synced', { detail: { revision: state.revision } }));
+          } catch { /* ignore */ }
         }
         return state;
       });
@@ -4022,6 +4303,17 @@
     save: function (nextState) { return saveExternal(nextState); },
     render: function () { renderAll(); return state; },
     getProjectId: function () { return ui.view === 'project' && ui.projectId ? ui.projectId : null; },
+    getUiContext: function () { return getUiContextSnapshot(); },
+    navigate: function (target) { return navigateToTarget(target); },
+    openAssistant: function () {
+      if (!ui.assistantOpen) {
+        ui.assistantOpen = true;
+        applyShellClasses();
+      }
+    },
+    isEditingBusy: function () { return isEditingBusy(); },
+    refresh: function (opts) { return refreshFromServer(opts); },
+    callAction: function (name, input, msg) { return callSharedAction(name, input, msg); },
     ready: readyPromise,
   };
 
@@ -4043,12 +4335,13 @@
   }
 
   function init() {
-    ui.assistantOpen = !isMobileViewport();
-    window.matchMedia('(max-width: 980px)').addEventListener('change', () => {
+    ui.assistantOpen = !isOverlayAssistantViewport();
+    const syncResponsiveShell = () => {
       ui.sidebarOpen = false;
-      ui.assistantOpen = !isMobileViewport();
+      ui.assistantOpen = !isOverlayAssistantViewport();
       applyShellClasses();
-    });
+    };
+    window.matchMedia('(max-width: 980px)').addEventListener('change', syncResponsiveShell);
     ui.view = location.hash === '#news' || location.hash.startsWith('#news/') ? 'news' : 'today';
     ui.projectId = null;
     window.addEventListener('hashchange', function () {
@@ -4082,8 +4375,8 @@
         const expanded=!!indicator.querySelector('details[open]');
         const {backup,sync,siyuan,features} = await res.json();
         if (features) {
+          document.body.classList.toggle('news-enabled', features.news === true);
           const newsBtn = document.querySelector('[data-action="nav"][data-view="news"]');
-          document.body.classList.toggle('news-enabled',features.news === true);
           if (newsBtn) newsBtn.classList.toggle('hidden', features.news === false);
           const logoutBtn = document.querySelector('[data-action="logout"]');
           if (logoutBtn) logoutBtn.classList.toggle('hidden', features.authEnabled === false);
@@ -4110,6 +4403,10 @@
       } catch { indicator.textContent = '无法获取备份和同步状态'; }
     }
     refreshOps(); setInterval(refreshOps,60000);
+    setInterval(checkRemoteVersion, 10000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) checkRemoteVersion();
+    });
     readyPromise.then(promptEndOfDay);
     setInterval(promptEndOfDay, 30000);
     document.addEventListener('visibilitychange', promptEndOfDay);

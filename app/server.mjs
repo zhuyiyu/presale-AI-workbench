@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Documents } from './documents.mjs';
 import { createAiSettings } from './ai-settings.mjs';
 import { createNewsService } from '../plugins/news-reader/news.mjs';
+import { hasAction, listActions, runPersistedAction } from './actions.mjs';
 import { MAX_TOKEN_LENGTH, SESSION_COOKIE, makeGuard, startOps } from './operations.mjs';
 import { getRelayCatalog, isRelayOnline } from './relay.mjs';
 import { validateStages, stateView } from './stages.mjs';
@@ -324,6 +325,23 @@ function createStateStore(db) {
     return state;
   }
 
+  function getVersion() {
+    const row = db.prepare('SELECT revision, data FROM app_state WHERE id = 1').get();
+    if (!row) fail(503, 'state missing', 'storage_error');
+    let pendingInboxCount = 0;
+    try {
+      const parsed = JSON.parse(row.data);
+      if (Array.isArray(parsed.inbox)) {
+        pendingInboxCount = parsed.inbox.filter(i => i && (!i.status || i.status === 'pending')).length;
+      }
+    } catch { /* ignore */ }
+    return {
+      revision: Number(row.revision),
+      pendingInboxCount,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
   function save(baseRevision, input) {
     const incoming = normalizeState(input);
     try {
@@ -355,7 +373,7 @@ function createStateStore(db) {
     }
   }
 
-  return { get, save };
+  return { get, getVersion, save };
 }
 
 function resolvePublicDirectory(dir) {
@@ -455,6 +473,10 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
       const url = new URL(request.url || '/', 'http://localhost');
       const pathname = url.pathname;
 
+      if (pathname === '/favicon.ico' && (request.method === 'GET' || request.method === 'HEAD')) {
+        return sendEmpty(response, 204);
+      }
+
       if (pathname === '/health') {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           return sendError(response, new HttpError(405, 'method not allowed', 'method_not_allowed'), false);
@@ -528,7 +550,7 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
           const pendingInbox = state.inbox.filter(i => i && (!i.status || i.status === 'pending')).length;
           return sendJson(response, 200, {
             ok: true,
-            version: '2.2.0',
+            version: '2.4.2',
             revision: state.revision,
             directWriteEnabled: agentService.isDirectWriteEnabled(),
             channelOnline: isRelayOnline() === true,
@@ -725,6 +747,61 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
           fail(400, 'mode must be propose or direct');
         }
         return sendError(response, new HttpError(404, 'agent endpoint not found', 'not_found'), isHead);
+      }
+
+      if (pathname === '/api/actions' || pathname.startsWith('/api/actions/')) {
+        const hasAuthOrCliHeader = Boolean(request.headers.authorization || request.headers['x-wb-actor']);
+        const bearerOk = agentService.verifyBearer(request);
+        const sessionOk = !hasAuthOrCliHeader && authenticated(request);
+        if (!bearerOk && !sessionOk) {
+          return sendError(response, new HttpError(401, 'login or agent token required', 'unauthorized'), isHead);
+        }
+        if (pathname === '/api/actions' && request.method === 'GET') {
+          return sendJson(response, 200, { ok: true, actions: listActions() });
+        }
+        if (pathname.startsWith('/api/actions/') && request.method === 'POST') {
+          const actionName = decodeURIComponent(pathname.slice('/api/actions/'.length)).trim();
+          if (!hasAction(actionName)) {
+            return sendError(response, new HttpError(404, `未知动作：${actionName}`, 'unknown_action'), isHead);
+          }
+          if (!sessionOk && bearerOk && !agentService.isDirectWriteEnabled()) {
+            agentService.logAudit({
+              actor: 'agent-token',
+              action: actionName,
+              mode: 'action',
+              ok: false,
+              detail: 'direct_write_disabled',
+            });
+            return sendError(
+              response,
+              new HttpError(403, '受信任 Agent 直写未开启，请先改用 wb propose 进入建议收件箱，或在设置页开启直写开关', 'direct_write_disabled'),
+              isHead
+            );
+          }
+          const body = await readJsonBody(request);
+          if (!isPlainObject(body)) fail(400, 'request body must be an object');
+          const input = isPlainObject(body.input) ? body.input : body;
+          const baseRevision = Number.isSafeInteger(body.baseRevision) ? body.baseRevision : undefined;
+          const actor = sessionOk ? 'web-ui' : (typeof request.headers['x-wb-actor'] === 'string' && request.headers['x-wb-actor'].trim() ? request.headers['x-wb-actor'].trim().slice(0, 60) : 'agent-token');
+          const outcome = runPersistedAction(stateStore, actionName, input, {
+            baseRevision,
+            dryRun: body.dryRun === true,
+            actor,
+            scopeProjectId: typeof body.scopeProjectId === 'string' ? body.scopeProjectId.trim().slice(0, 120) : '',
+          });
+          if (!outcome.dryRun) {
+            agentService.logAudit({
+              actor,
+              action: actionName,
+              mode: sessionOk ? 'ui-action' : 'agent-action',
+              target: outcome.id || '',
+              ok: true,
+              detail: outcome.message || '',
+            });
+          }
+          return sendJson(response, 200, outcome);
+        }
+        return sendError(response, new HttpError(405, 'method not allowed', 'method_not_allowed'), isHead);
       }
 
       if (!authenticated(request)) {
@@ -944,6 +1021,9 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
       }
       if (pathname === '/api/channel' && request.method === 'GET') {
         return sendJson(response,200,{online:isRelayOnline()});
+      }
+      if (pathname === '/api/state/version' && request.method === 'GET') {
+        return sendJson(response, 200, stateStore.getVersion());
       }
       if (pathname === '/api/state') {
         if (request.method === 'GET') {

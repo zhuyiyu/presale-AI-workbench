@@ -54,8 +54,9 @@ test('wbMarkdown renders headings, tables, blockquotes, checklists, nested lists
   assert.match(html, /class="md-task-item"/);
   assert.match(html, /class="md-list md-list-nested"/);
   assert.match(html, /<div class="md-table-wrap"><table class="md-table">/);
-  assert.match(html, /text-align:center/);
-  assert.match(html, /text-align:right/);
+  assert.match(html, /class="md-align-center"/);
+  assert.match(html, /class="md-align-right"/);
+  assert.equal(html.includes('style='), false, 'rendered markdown must not emit inline style attributes under strict CSP');
   assert.match(html, /等待授权 \| 催办中/);
   assert.match(html, /<hr class="md-hr">/);
   assert.match(html, /data-md-copy-code="1"/);

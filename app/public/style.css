@@ -104,6 +104,10 @@ p { margin: 0; }
 .text-danger { color: var(--danger); }
 .small { font-size: 12px; }
 .hidden { display: none !important; }
+.oss-onboarding-card { margin-bottom: 14px; border-style: dashed; }
+.oss-onboarding-desc { margin: 6px 0 12px; }
+.oss-onboarding-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.oss-demo-banner { margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 body:not(.news-enabled) [data-settings-slot="news"], body:not(.news-enabled) .settings-status-block:has(.settings-queue-grid), body:not(.news-enabled) .settings-summary-row:nth-child(2) {display:none}
 .spacer { flex: 1; }
 
@@ -6693,4 +6697,676 @@ a,
   padding: 10px 22px 14px;
   border-top: 1px solid var(--border-subtle);
   background: transparent;
+}
+
+/* =====================================================================
+ * V2.4 Agent-Native UI Layer (Harmonized with Tom Modern Scheme A)
+ * Strictly reuses --sig-blue / --border / --surface / --radius-sm
+ * ===================================================================== */
+.assistant-send:disabled,
+.assistant-send:disabled:hover {
+  background: #e9e9e5 !important;
+  border-color: #e4e4e0 !important;
+  color: #96969f !important;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (min-width: 901px) {
+  .task-row,
+  .today-layout .task-row,
+  .today-layout .focus-item {
+    position: relative;
+  }
+  .task-row .task-actions,
+  .focus-item .focus-actions {
+    position: absolute;
+    right: 8px;
+    top: 1px;
+    bottom: 1px;
+    display: inline-flex;
+    align-items: center;
+    max-width: none;
+    overflow: visible;
+    padding: 0 2px 0 26px;
+    background: linear-gradient(90deg, rgba(247, 247, 248, 0) 0%, #f7f7f8 22px, #f7f7f8 100%);
+    border-radius: 0;
+    z-index: 2;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  .task-row:hover .task-actions,
+  .task-row:focus-within .task-actions,
+  .focus-item:hover .focus-actions,
+  .focus-item:focus-within .focus-actions {
+    max-width: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .task-row:hover .task-date-col,
+  .task-row:focus-within .task-date-col,
+  .focus-item:hover .task-date-col,
+  .focus-item:focus-within .task-date-col {
+    opacity: 0;
+  }
+}
+
+.task-ai-btn {
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.task-ai-btn:hover:not(:disabled) {
+  color: var(--sig-blue) !important;
+  background: var(--sig-blue-soft) !important;
+}
+
+.modal-left-action {
+  margin-right: auto;
+}
+
+/* Topbar deferred sync pill (shown only when external write happens during editing) */
+.sync-update-pill {
+  color: var(--sig-blue);
+  background: var(--sig-blue-soft);
+  border: 1px solid var(--sig-blue-border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+.sync-update-pill:hover {
+  background: #dff0fc;
+  border-color: var(--sig-blue);
+}
+
+/* Composer subtle context awareness bar */
+.assistant-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 26px;
+  padding: 5px 10px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #fafaf8;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.assistant-context-bar.has-active {
+  background: #f5f9fd;
+  border-bottom-color: var(--sig-blue-border);
+}
+
+.assistant-ctx-passive {
+  font-size: 11.5px;
+  color: var(--muted-light);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.assistant-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 6px 2px 7px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--sig-blue);
+  background: var(--sig-blue-soft);
+  border: 1px solid var(--sig-blue-border);
+}
+
+.assistant-ctx-chip.is-selection {
+  color: var(--braun-text);
+  background: var(--braun-soft);
+  border-color: var(--braun-border);
+}
+
+.assistant-ctx-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.assistant-ctx-clear {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  flex: none;
+}
+
+.assistant-ctx-clear:hover {
+  opacity: 1;
+}
+
+.assistant-msg-pill-ctx {
+  color: var(--sig-blue);
+  background: var(--sig-blue-soft);
+  border: 1px solid var(--sig-blue-border);
+}
+
+/* AI reverse navigation chips under assistant replies & inbox cards */
+.assistant-msg-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.assistant-link-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--sig-blue-border);
+  background: var(--sig-blue-soft);
+  color: var(--sig-blue);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.45;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.assistant-link-chip:hover {
+  background: #dff0fc;
+  border-color: var(--sig-blue);
+}
+
+.assistant-locate-btn {
+  margin-right: auto;
+  color: var(--sig-blue) !important;
+}
+
+.assistant-locate-btn:hover {
+  background: var(--sig-blue-soft) !important;
+}
+
+/* Subtle 1-button text selection popover */
+.wb-selection-pop {
+  position: fixed;
+  z-index: 1200;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.wb-selection-pop:hover {
+  background: var(--sig-blue-soft);
+  border-color: var(--sig-blue-border);
+  color: var(--sig-blue);
+}
+
+/* Reverse-navigate target pulse highlight */
+@keyframes wbLocatePulse {
+  0%   { background-color: var(--sig-blue-soft); box-shadow: inset 3px 0 0 var(--sig-blue); }
+  75%  { background-color: var(--sig-blue-soft); box-shadow: inset 3px 0 0 var(--sig-blue); }
+  100% { background-color: transparent; box-shadow: inset 3px 0 0 transparent; }
+}
+
+.is-ai-located {
+  animation: wbLocatePulse 2.4s ease-out forwards;
+  border-radius: var(--radius-sm);
+}
+
+/* =====================================================================
+ * V2.4 Multi-Device QA Polish (Desktop / Tablet 1024-1180 / Mobile 390)
+ * ===================================================================== */
+
+/* Fix EOD inline wait form specificity against .modal-body form (column) */
+.modal-body form.eod-wait-inline {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-body form.eod-wait-inline input[type="text"] {
+  flex: 1 1 200px;
+  min-width: 150px;
+  height: 32px;
+  padding: 0 9px;
+}
+
+.modal-body form.eod-wait-inline input[type="date"] {
+  flex: 0 0 140px;
+  height: 32px;
+  padding: 0 8px;
+}
+
+/* Tablet Landscape & Compact Desktop (981px - 1180px): keep docked 3-column grid
+ * (never overlay page content when Hermes is open), slightly tighter rails so main pane stays comfortable */
+@media (min-width: 981px) and (max-width: 1180px) {
+  .app-shell {
+    grid-template-columns: 168px minmax(0, 1fr) clamp(280px, 27vw, 320px);
+  }
+  .app-shell:not(.assistant-open) {
+    grid-template-columns: 168px minmax(0, 1fr) 0;
+  }
+  .today-layout,
+  .review-charts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Touch devices: hide desktop-only keyboard shortcut hint */
+@media (hover: none) {
+  .desktop-only-hint {
+    display: none;
+  }
+}
+
+/* Mobile <= 760px ergonomic refinements */
+@media (max-width: 760px) {
+  /* Keep single-button topbar actions (e.g. lone "Hermes") on row 1 right column */
+  .main .topbar-actions:has(> :only-child) {
+    grid-column: 3;
+    grid-row: 1;
+    justify-content: flex-end;
+  }
+
+  /* Keep checkbox + title on the SAME line even for long Chinese titles */
+  .task-row .task-main,
+  .today-layout .task-row .task-main {
+    flex: 1 1 calc(100% - 34px);
+    min-width: 0;
+  }
+
+  .today-layout .focus-item .focus-main {
+    flex: 1 1 calc(100% - 62px);
+    min-width: 0;
+  }
+
+  /* Keep sentinel bar compact on phones so Today TOP 3 stays above the fold */
+  .sentinel-chips {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+
+  .sentinel-chip {
+    flex: 0 0 auto;
+    max-width: 272px;
+  }
+}
+
+/* =====================================================================
+ * V2.4 Change Transparency Layer (Minimal Diff + Chat Receipt + Undo)
+ * Harmonized with Tom Modern Scheme A 5-Color Functional Signals
+ * ===================================================================== */
+.assistant-op-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  flex: none;
+  border: 1px solid transparent;
+}
+
+.assistant-op-tag.is-create {
+  color: var(--sig-green);
+  background: var(--sig-green-soft);
+  border-color: var(--sig-green-border);
+}
+
+.assistant-op-tag.is-update {
+  color: var(--sig-blue);
+  background: var(--sig-blue-soft);
+  border-color: var(--sig-blue-border);
+}
+
+.assistant-op-tag.is-complete,
+.assistant-op-tag.is-archive {
+  color: var(--braun-text);
+  background: var(--braun-soft);
+  border-color: var(--braun-border);
+}
+
+/* Minimal field-level diff table (shared by inbox cards & chat receipt cards) */
+.assistant-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: #f9f9f7;
+  border: 1px solid var(--border-subtle);
+}
+
+.assistant-diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.assistant-diff-key {
+  flex: 0 0 auto;
+  min-width: 44px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.assistant-diff-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.assistant-diff-old {
+  color: var(--muted-light);
+  text-decoration: line-through;
+  text-decoration-color: #c4c4cc;
+}
+
+.assistant-diff-arrow {
+  color: var(--muted-light);
+  font-size: 11px;
+}
+
+.assistant-diff-new {
+  color: var(--text-strong);
+  font-weight: 550;
+}
+
+/* Persistent Change Receipt Card inside Chat Stream & Drawer */
+.assistant-receipt-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 2.5px solid var(--sig-green);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-receipt-card.is-undone {
+  border-left-color: var(--border-strong);
+  background: #fafaf8;
+  opacity: 0.78;
+}
+
+.assistant-receipt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.assistant-receipt-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+
+.assistant-receipt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sig-green);
+  flex: none;
+}
+
+.assistant-receipt-dot.is-undone {
+  background: var(--muted-light);
+}
+
+.assistant-receipt-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-receipt-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.assistant-receipt-undo-btn {
+  border: 1px solid var(--sig-red-border);
+  background: #ffffff;
+  color: var(--sig-red);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.assistant-receipt-undo-btn:hover:not(:disabled) {
+  background: var(--sig-red-soft);
+  border-color: var(--sig-red);
+}
+
+.assistant-receipt-undo-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.assistant-receipt-undone-tag {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 1px 6px;
+}
+
+.assistant-receipt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-receipt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.assistant-receipt-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.assistant-receipt-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assistant-receipt-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-receipt-card.is-undone .assistant-receipt-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.assistant-receipt-proj {
+  font-size: 11.5px;
+  padding-left: 2px;
+}
+
+.assistant-receipt-locate {
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sig-blue);
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.assistant-receipt-locate:hover {
+  background: var(--sig-blue-soft);
+  border-color: var(--sig-blue-border);
+}
+
+/* Header Recent Changes Button & Collapsible Drawer */
+.assistant-changes-btn {
+  flex: none;
+  white-space: nowrap;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.assistant-changes-btn.is-active {
+  background: var(--sig-blue-soft);
+  border-color: var(--sig-blue-border);
+  color: var(--sig-blue);
+  font-weight: 600;
+}
+
+.assistant-changes-drawer {
+  background: #f9f9f7;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40vh;
+  flex-shrink: 0;
+}
+
+.assistant-changes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+
+.assistant-changes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.assistant-changes-empty {
+  padding: 10px 4px;
+  text-align: center;
+}
+
+/* =====================================================================
+ * V2.4.1 Post-Release QA Polish (CSP-safe table alignment + micro layout)
+ * ===================================================================== */
+.md-align-left { text-align: left; }
+.md-align-center { text-align: center; }
+.md-align-right { text-align: right; }
+
+/* Keep locked TOP 3 rank badge crisp and centered */
+.focus-item.locked .focus-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--braun);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 650;
+  text-align: center;
+  line-height: 1;
+}
+
+/* Keep all 4 suggestion card action buttons on a single clean row even at 280px docked width */
+.assistant-inbox-actions {
+  gap: 4px;
+}
+
+.assistant-inbox-actions .assistant-btn {
+  padding: 4px 7px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Mobile <= 760px: keep sentinel header compact on one top row */
+@media (max-width: 760px) {
+  .sentinel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .sentinel-title-wrap {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .sentinel-title-wrap > .muted {
+    display: none;
+  }
+  .sentinel-head > .btn {
+    flex: none;
+    white-space: nowrap;
+  }
 }

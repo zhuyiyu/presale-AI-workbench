@@ -260,11 +260,14 @@ test('controlled context is scoped to project/global and cross-project sync requ
   assert.equal(globalChat.status, 200);
   const globalSystem = systemText(requests[0]);
   assert.match(globalSystem, /global-note/);
+  assert.match(globalSystem, /AlphaTask/);
+  assert.match(globalSystem, /BetaTask/);
   assert.doesNotMatch(globalSystem, /alpha-note/);
-  assert.doesNotMatch(globalSystem, /AlphaTask/);
+  assert.doesNotMatch(globalSystem, /beta-note-secret/);
   assert.doesNotMatch(globalSystem, /alpha-project-doc/);
-  assert.doesNotMatch(globalSystem, /BetaTask/);
+  assert.doesNotMatch(globalSystem, /beta-project-doc-secret/);
   assert.doesNotMatch(globalSystem, /客户甲敏感/);
+  assert.doesNotMatch(globalSystem, /客户乙绝密/);
 
   requests.length = 0;
   const crossDenied = await callExtra(db, {

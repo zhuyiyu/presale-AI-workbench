@@ -64,6 +64,11 @@
   let sendBtn = null;
   let formEl = null;
   let quickModelSelect = null;
+  let changesBtn = null;
+  let changesDrawerEl = null;
+  let changesListEl = null;
+  let contextBarEl = null;
+  let selectionPopEl = null;
   let attachmentsBarEl = null;
   let attachmentMetaEl = null;
   let plusBtn = null;
@@ -93,11 +98,17 @@
   let actionController = null;
 
   let pendingInbox = [];
+  let changeBatches = [];
+  let changesDrawerOpen = false;
+  let undoingBatchId = '';
   let selectedInboxIds = new Set();
   let currentRoundIds = new Set();
   let pendingImages = [];
   let pendingFiles = [];
   let activeReference = null;
+  let activeScreenFocus = null;
+  let pendingSelectionText = '';
+  let latestUiContext = null;
   let plusMenuOpen = false;
   let plusRefMode = false;
   let dragDepth = 0;
@@ -240,7 +251,8 @@
     return Boolean(
       (inputEl && inputEl.value.trim()) ||
       pendingImages.length ||
-      pendingFiles.length
+      pendingFiles.length ||
+      pendingSelectionText
     );
   }
 
@@ -379,8 +391,17 @@
       const hasImages = Array.isArray(meta.images) && meta.images.length > 0;
       const hasFiles = Array.isArray(meta.files) && meta.files.length > 0;
       const hasRef = meta.reference && meta.reference.name;
-      if (hasImages || hasFiles || hasRef) {
+      const hasFocus = meta.focused && meta.focused.label;
+      const hasSelection = typeof meta.selectionText === 'string' && meta.selectionText.length > 0;
+      if (hasImages || hasFiles || hasRef || hasFocus || hasSelection) {
         const metaRow = makeElement('div', 'assistant-msg-attachments');
+        if (hasFocus) {
+          const kLabel = meta.focused.kind === 'task' ? '聚焦任务' : meta.focused.kind === 'note' ? '聚焦随手记' : meta.focused.kind === 'review' ? '聚焦复盘' : '聚焦项目';
+          metaRow.append(makeElement('span', 'assistant-msg-pill assistant-msg-pill-ctx', `${kLabel}：${meta.focused.label}`));
+        }
+        if (hasSelection) {
+          metaRow.append(makeElement('span', 'assistant-msg-pill assistant-msg-pill-ctx', `引用选区（${meta.selectionText.length}字）`));
+        }
         if (hasRef) {
           metaRow.append(makeElement('span', 'assistant-msg-pill assistant-msg-pill-ref', `引用：${meta.reference.name}`));
         }
@@ -411,22 +432,397 @@
     return { messageEl, contentEl };
   }
 
+  function appendRelatedLinks(messageEl, links) {
+    if (!messageEl || !Array.isArray(links) || !links.length) return;
+    messageEl.querySelector('.assistant-msg-links')?.remove();
+    const row = makeElement('div', 'assistant-msg-links');
+    for (const link of links) {
+      if (!link || !link.id || !link.label) continue;
+      const btn = makeElement('button', 'assistant-link-chip');
+      btn.type = 'button';
+      btn.title = link.kind === 'project' ? `打开项目：${link.label}` : `定位任务：${link.label}`;
+      btn.textContent = `↗ ${link.label}`;
+      btn.addEventListener('click', () => {
+        if (window.wb && typeof window.wb.navigate === 'function') {
+          window.wb.navigate(link);
+        }
+      });
+      row.append(btn);
+    }
+    if (row.childElementCount) messageEl.append(row);
+  }
+
+  function opBadgeInfo(op) {
+    if (op === 'create') return { label: '+ 新增', cls: 'is-create' };
+    if (op === 'complete') return { label: '✓ 完成', cls: 'is-complete' };
+    if (op === 'archive') return { label: '✓ 归档', cls: 'is-archive' };
+    return { label: '~ 修改', cls: 'is-update' };
+  }
+
+  function suggestionOpInfo(item) {
+    const type = item.type || item.suggestionType || item.kind || '';
+    const payload = isPlainObject(item.payload) ? item.payload : {};
+    if (type === 'create_task' || type === 'decompose_tasks' || type === 'create_project' || type === 'create_event' || type === 'create_note') {
+      return opBadgeInfo('create');
+    }
+    if (type === 'update_task' && payload.status === 'done') return opBadgeInfo('complete');
+    if (type === 'project_progress' && payload.status === 'archived') return opBadgeInfo('archive');
+    return opBadgeInfo('update');
+  }
+
+  function cleanSuggestionTitle(item) {
+    const type = item.type || item.suggestionType || item.kind || '';
+    const raw = String(item.title || TYPE_LABELS[type] || '待确认项').trim();
+    const prefix = TYPE_LABELS[type] ? `${TYPE_LABELS[type]} · ` : '';
+    if (prefix && raw.startsWith(prefix)) {
+      const stripped = raw.slice(prefix.length).trim();
+      if (stripped) return stripped;
+    }
+    return raw;
+  }
+
+  function buildStructuredDiffRows(rows) {
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const list = makeElement('div', 'assistant-diff-list');
+    for (const row of rows) {
+      if (!row) continue;
+      const line = makeElement('div', 'assistant-diff-row');
+      if (row.label) {
+        line.append(makeElement('span', 'assistant-diff-key', row.label));
+      }
+      const valWrap = makeElement('span', 'assistant-diff-val');
+      if (row.before !== undefined && row.before !== null) {
+        valWrap.append(
+          makeElement('span', 'assistant-diff-old', String(row.before || '（空）')),
+          makeElement('span', 'assistant-diff-arrow', ' → '),
+          makeElement('span', 'assistant-diff-new', String(row.after || '（空）'))
+        );
+      } else {
+        valWrap.append(makeElement('span', 'assistant-diff-new', String(row.after || '')));
+      }
+      line.append(valWrap);
+      list.append(line);
+    }
+    return list.childElementCount ? list : null;
+  }
+
+  function extractInboxDiffRows(item) {
+    const type = item.type || item.suggestionType || item.kind || '';
+    const payload = isPlainObject(item.payload) ? item.payload : {};
+    const rows = [];
+
+    if ((type === 'update_task' || type === 'project_progress') && Array.isArray(item.changes) && item.changes.length) {
+      for (const ch of item.changes) {
+        if (!ch) continue;
+        const beforeText = ch.beforeLabel !== undefined ? ch.beforeLabel : String(ch.before ?? '（空）');
+        const afterText = ch.afterLabel !== undefined ? ch.afterLabel : String(ch.after ?? '（空）');
+        rows.push({
+          label: ch.label || ch.field || '字段',
+          before: beforeText || '（空）',
+          after: afterText || '（空）',
+        });
+      }
+      if (item.impact && item.impact.complete && item.impact.summary) {
+        rows.push({ label: '连带影响', after: item.impact.summary });
+      }
+      return rows;
+    }
+
+    if (type === 'create_task') {
+      if (payload.due) rows.push({ label: '截止日', after: payload.due });
+      if (payload.priority) rows.push({ label: '优先级', after: payload.priority });
+      if (payload.waiting && payload.waitingFor) rows.push({ label: '等待', after: payload.waitingFor });
+      if (payload.followUp) rows.push({ label: '跟进日', after: payload.followUp });
+      if (payload.module) rows.push({ label: '模块', after: payload.module });
+      return rows;
+    }
+
+    if (type === 'create_project') {
+      if (payload.type) rows.push({ label: '类型', after: payload.type });
+      if (payload.stage) rows.push({ label: '阶段', after: payload.stage });
+      if (payload.client) rows.push({ label: '客户', after: payload.client });
+      if (payload.bidDue || payload.due) rows.push({ label: '截止', after: payload.bidDue || payload.due });
+      return rows;
+    }
+
+    if (type === 'create_event') {
+      const timeStr = [payload.date, payload.start ? `${payload.start}${payload.end ? `–${payload.end}` : ''}` : '全天'].filter(Boolean).join(' ');
+      if (timeStr) rows.push({ label: '时间', after: timeStr });
+      if (payload.note) rows.push({ label: '备注', after: String(payload.note).slice(0, 60) });
+      return rows;
+    }
+
+    if (type === 'create_note') {
+      if (payload.category) rows.push({ label: '分类', after: payload.category });
+      if (payload.text && String(payload.text).length > 36) {
+        rows.push({ label: '内容', after: String(payload.text).slice(0, 90) + (String(payload.text).length > 90 ? '…' : '') });
+      }
+      return rows;
+    }
+
+    if (type === 'decompose_tasks' && Array.isArray(payload.tasks)) {
+      payload.tasks.slice(0, 6).forEach((t, idx) => {
+        if (!t || !t.title) return;
+        const meta = [t.priority, t.due].filter(Boolean).join(' · ');
+        rows.push({ label: `#${idx + 1}`, after: meta ? `${t.title}（${meta}）` : t.title });
+      });
+      if (payload.tasks.length > 6) {
+        rows.push({ label: '其余', after: `另有 ${payload.tasks.length - 6} 项子任务` });
+      }
+      return rows;
+    }
+
+    if (type === 'top3' && Array.isArray(payload.taskIds)) {
+      const state = getState();
+      const tasks = Array.isArray(state && state.tasks) ? state.tasks : [];
+      payload.taskIds.slice(0, 3).forEach((tid, idx) => {
+        const found = tasks.find(t => t && t.id === tid);
+        rows.push({ label: `0${idx + 1}`, after: (found && found.title) || tid });
+      });
+      return rows;
+    }
+
+    if (type === 'weekly_report') {
+      if (payload.periodKey) rows.push({ label: '周期', after: String(payload.periodKey).replace(/^weekly:/, '') });
+      if (payload.content) rows.push({ label: '篇幅', after: `${String(payload.content).trim().length} 字` });
+      return rows;
+    }
+
+    if (item.summary) {
+      rows.push({ label: '说明', after: item.summary });
+    }
+    return rows;
+  }
+
+  function formatShortClock(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function currentStateRevision() {
+    const st = getState();
+    return Number.isSafeInteger(st && st.revision) ? st.revision : 0;
+  }
+
+  function isBatchUndoable(batch) {
+    if (!batch || batch.undone) return false;
+    return currentStateRevision() === Number(batch.afterRevision);
+  }
+
+  function navigateToChangeEntry(entry) {
+    if (!entry || !window.wb || typeof window.wb.navigate !== 'function') return;
+    if (entry.entity === 'project') {
+      window.wb.navigate({ kind: 'project', id: entry.id || entry.projectId });
+    } else if (entry.entity === 'task') {
+      window.wb.navigate({ kind: 'task', id: entry.id, projectId: entry.projectId || '' });
+    } else if (entry.entity === 'note') {
+      window.wb.navigate({ kind: 'note', id: entry.id });
+    } else if (entry.entity === 'review') {
+      window.wb.navigate({ kind: 'review' });
+    } else if (entry.entity === 'focus' || entry.entity === 'event') {
+      window.wb.navigate({ kind: entry.entity });
+    } else if (entry.projectId) {
+      window.wb.navigate({ kind: 'project', id: entry.projectId });
+    }
+  }
+
+  function buildChangeReceiptCard(batch) {
+    const undone = Boolean(batch && batch.undone);
+    const entries = Array.isArray(batch && batch.entries) ? batch.entries : [];
+    const card = makeElement('div', `assistant-receipt-card${undone ? ' is-undone' : ''}`);
+    card.dataset.batchId = batch.batchId || '';
+
+    const head = makeElement('div', 'assistant-receipt-head');
+    const titleWrap = makeElement('div', 'assistant-receipt-title');
+    titleWrap.append(
+      makeElement('span', `assistant-receipt-dot${undone ? ' is-undone' : ''}`),
+      makeElement('strong', '', undone ? `已撤销 · 共 ${entries.length} 项` : `已生效 · 共 ${entries.length} 项`)
+    );
+    const clock = formatShortClock(batch.createdAt);
+    if (clock) titleWrap.append(makeElement('span', 'assistant-receipt-time muted small', clock));
+    head.append(titleWrap);
+
+    const actionsWrap = makeElement('div', 'assistant-receipt-head-actions');
+    if (undone) {
+      actionsWrap.append(makeElement('span', 'assistant-receipt-undone-tag', '已还原'));
+    } else if (isBatchUndoable(batch)) {
+      const undoBtn = makeElement(
+        'button',
+        'assistant-receipt-undo-btn',
+        undoingBatchId === batch.batchId ? '撤销中…' : '撤销本次写入'
+      );
+      undoBtn.type = 'button';
+      undoBtn.disabled = Boolean(undoingBatchId);
+      undoBtn.title = '一键撤销刚刚确认的这一批修改（仅在后续无新改动时可用）';
+      undoBtn.addEventListener('click', () => undoChangeBatch(batch.batchId));
+      actionsWrap.append(undoBtn);
+    }
+    head.append(actionsWrap);
+    card.append(head);
+
+    const list = makeElement('div', 'assistant-receipt-list');
+    for (const entry of entries) {
+      if (!entry) continue;
+      const itemEl = makeElement('div', 'assistant-receipt-item');
+      const top = makeElement('div', 'assistant-receipt-item-top');
+      const opInfo = opBadgeInfo(entry.op);
+      const opTag = makeElement('span', `assistant-op-tag ${opInfo.cls}`, opInfo.label);
+      const nameEl = makeElement('span', 'assistant-receipt-name', entry.title || entry.message || '工作台变更');
+      nameEl.title = entry.title || '';
+      top.append(opTag, nameEl);
+
+      const canLocate = !undone && Boolean(
+        entry.id || entry.projectId || entry.entity === 'review' || entry.entity === 'focus' || entry.entity === 'event'
+      );
+      if (canLocate) {
+        const locBtn = makeElement('button', 'assistant-receipt-locate', '↗ 定位');
+        locBtn.type = 'button';
+        locBtn.title = '在左侧主界面中定位查看';
+        locBtn.addEventListener('click', () => navigateToChangeEntry(entry));
+        top.append(locBtn);
+      }
+      itemEl.append(top);
+
+      if (entry.projectName && entry.entity !== 'project') {
+        itemEl.append(makeElement('div', 'assistant-receipt-proj muted small', `项目：${entry.projectName}`));
+      }
+      const diffEl = buildStructuredDiffRows(entry.changes);
+      if (diffEl) itemEl.append(diffEl);
+      list.append(itemEl);
+    }
+    card.append(list);
+    return card;
+  }
+
+  function appendChangeReceipt(batch, { scroll = true } = {}) {
+    if (!messagesEl || !batch || !Array.isArray(batch.entries) || !batch.entries.length) return null;
+    messagesEl.querySelector('.assistant-chat-empty')?.remove();
+    const existing = batch.batchId
+      ? messagesEl.querySelector(`.assistant-receipt-card[data-batch-id="${CSS.escape(batch.batchId)}"]`)
+      : null;
+    const card = buildChangeReceiptCard(batch);
+    if (existing) existing.replaceWith(card);
+    else messagesEl.append(card);
+    if (scroll) scrollToBottom();
+    return card;
+  }
+
+  function renderChangesDrawer() {
+    if (changesBtn) {
+      const activeCount = changeBatches.filter(b => b && !b.undone).length;
+      changesBtn.textContent = activeCount ? `变更 ${activeCount}` : '变更';
+      changesBtn.classList.toggle('is-active', changesDrawerOpen);
+      changesBtn.setAttribute('aria-expanded', String(changesDrawerOpen));
+    }
+    if (!changesDrawerEl || !changesListEl) return;
+    changesDrawerEl.classList.toggle('hidden', !changesDrawerOpen);
+    if (!changesDrawerOpen) return;
+    changesListEl.replaceChildren();
+    if (!changeBatches.length) {
+      changesListEl.append(makeElement('div', 'assistant-changes-empty muted small', '当前会话还没有确认写入的 AI 变更记录。'));
+      return;
+    }
+    const sorted = changeBatches.slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    for (const batch of sorted) {
+      changesListEl.append(buildChangeReceiptCard(batch));
+    }
+  }
+
+  function syncReceiptUndoAvailability() {
+    const rev = currentStateRevision();
+    for (const batch of changeBatches) {
+      if (!batch) continue;
+      batch.canUndo = !batch.undone && rev === Number(batch.afterRevision);
+      if (messagesEl && batch.batchId) {
+        const el = messagesEl.querySelector(`.assistant-receipt-card[data-batch-id="${CSS.escape(batch.batchId)}"]`);
+        if (el) el.replaceWith(buildChangeReceiptCard(batch));
+      }
+    }
+    if (changesDrawerOpen) renderChangesDrawer();
+  }
+
+  async function undoChangeBatch(batchId) {
+    if (!batchId || undoingBatchId || inboxBusy || historyLoading) return;
+    const version = viewVersion;
+    undoingBatchId = batchId;
+    syncReceiptUndoAvailability();
+    setStatus('正在撤销本次写入…');
+    try {
+      const response = await fetch('/api/extra/inbox/undo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ batchId }),
+      });
+      let data = null;
+      try { data = await response.json(); } catch { data = null; }
+      if (version !== viewVersion) return;
+      if (!response.ok) {
+        const msg = data && data.error && data.error.message ? data.error.message : '撤销失败，请刷新后重试。';
+        setStatus(msg);
+        return;
+      }
+      if (data && data.batch) {
+        const idx = changeBatches.findIndex(b => b && b.batchId === batchId);
+        if (idx >= 0) changeBatches[idx] = data.batch;
+        else changeBatches.push(data.batch);
+      }
+      if (data && data.state) {
+        await syncWorkbenchState(data.state, version);
+      }
+      if (version !== viewVersion) return;
+      setStatus((data && data.message) || '已撤销本次写入。');
+    } catch {
+      if (version !== viewVersion) return;
+      setStatus('网络请求失败，撤销未完成。');
+    } finally {
+      if (version === viewVersion) {
+        undoingBatchId = '';
+        syncReceiptUndoAvailability();
+        renderChangesDrawer();
+      }
+    }
+  }
+
   function clearMessages() {
     if (messagesEl) messagesEl.replaceChildren();
   }
 
-  function renderHistory(messages) {
+  function renderHistory(messages, batches = []) {
     clearMessages();
-    if (!Array.isArray(messages) || messages.length === 0) {
+    const timeline = [];
+    if (Array.isArray(messages)) {
+      for (const item of messages) {
+        if (!item || (item.role !== 'user' && item.role !== 'assistant')) continue;
+        if (typeof item.content !== 'string') continue;
+        timeline.push({ kind: 'msg', ts: String(item.createdAt || ''), order: Number(item.id) || 0, item });
+      }
+    }
+    if (Array.isArray(batches)) {
+      for (const batch of batches) {
+        if (!batch || !Array.isArray(batch.entries) || !batch.entries.length) continue;
+        timeline.push({ kind: 'batch', ts: String(batch.createdAt || ''), order: Number(batch.afterRevision) || 0, batch });
+      }
+    }
+    if (!timeline.length) {
       const empty = makeElement('div', 'assistant-chat-empty muted small', '可以在这里聊天、粘贴截图或上传文件来整理进展与提取任务。');
       messagesEl.append(empty);
       return;
     }
-    for (const item of messages) {
-      if (!item || (item.role !== 'user' && item.role !== 'assistant')) continue;
-      if (typeof item.content !== 'string') continue;
-      appendMessage(item.role, item.content);
+    timeline.sort((a, b) => {
+      if (a.ts && b.ts && a.ts !== b.ts) return a.ts.localeCompare(b.ts);
+      if (a.kind !== b.kind) return a.kind === 'msg' ? -1 : 1;
+      return a.order - b.order;
+    });
+    for (const node of timeline) {
+      if (node.kind === 'msg') {
+        appendMessage(node.item.role, node.item.content);
+      } else {
+        appendChangeReceipt(node.batch, { scroll: false });
+      }
     }
+    scrollToBottom();
   }
 
   function abortRequests() {
@@ -891,6 +1287,8 @@
       const tasks = Array.isArray(getState().tasks) ? getState().tasks : [];
       const currentTask = tasks.find(t => t && t.id === taskId) || null;
       const before = isPlainObject(item && item.before) ? item.before : {};
+      const titleVal = p.title !== undefined ? p.title : (currentTask && currentTask.title) || '';
+      const moduleVal = p.module !== undefined ? p.module : (currentTask && currentTask.module) || '';
       const priorityVal = p.priority !== undefined ? p.priority : (currentTask && currentTask.priority) || '中';
       const statusVal = p.status !== undefined ? p.status : (currentTask && (currentTask.status || (currentTask.done ? 'done' : 'todo'))) || 'todo';
       const dueVal = p.due !== undefined ? p.due : (currentTask && (currentTask.due || currentTask.dueDate)) || '';
@@ -899,6 +1297,8 @@
       const waitingForVal = p.waitingFor !== undefined ? p.waitingFor : (currentTask && currentTask.waitingFor) || '';
       const delayVal = p.delayReason !== undefined ? p.delayReason : (currentTask && currentTask.delayReason) || '';
       fields.append(
+        makeField('标题', makeInput('title', titleVal, { maxLength: 240 }), '', before.title),
+        makeField('模块', makeInput('module', moduleVal, { maxLength: 100 }), '', before.module),
         makeField('优先级', makeSelect('priority', priorityVal, simpleOptions(PRIORITIES)), '', before.priority),
         makeField('状态', makeSelect('status', statusVal, TASK_STATUSES), '', before.status),
         makeField('截止日期', makeInput('due', dueVal, { type: 'date' }), '', before.due),
@@ -999,6 +1399,8 @@
     if (type === 'update_task') {
       return {
         taskId: (card && card.dataset && card.dataset.taskId) || '',
+        title: fieldValue(card, 'title'),
+        module: fieldValue(card, 'module'),
         priority: fieldValue(card, 'priority'),
         status: fieldValue(card, 'status'),
         due: fieldValue(card, 'due'),
@@ -1146,13 +1548,16 @@
     });
     selectWrap.append(checkbox);
     const badges = makeElement('div', 'assistant-inbox-badges');
+    const opInfo = suggestionOpInfo(item);
+    badges.append(makeElement('span', `assistant-op-tag ${opInfo.cls}`, opInfo.label));
     badges.append(makeElement('span', 'assistant-badge assistant-badge-type', TYPE_LABELS[type] || '收件箱'));
     if (item.crossProject) badges.append(makeElement('span', 'assistant-badge assistant-badge-cross', '跨项目'));
     if (currentRoundIds.has(item.id)) badges.append(makeElement('span', 'assistant-badge assistant-badge-round', '本轮'));
     head.append(selectWrap, badges);
     card.append(head);
 
-    card.append(makeElement('div', 'assistant-inbox-title', item.title || TYPE_LABELS[type] || '待确认项'));
+    card.title = sourceText(item);
+    card.append(makeElement('div', 'assistant-inbox-title', cleanSuggestionTitle(item)));
     const payloadObj = isPlainObject(item.payload) ? item.payload : {};
     const cardProjectId = payloadObj.projectId || item.targetProjectId || item.scopeProjectId || '';
     const projectTypes = ['create_task', 'update_task', 'project_progress', 'create_event', 'create_note', 'decompose_tasks'];
@@ -1163,8 +1568,9 @@
       projectLine.dataset.inboxProject = cardProjectId;
       card.append(projectLine);
     }
-    card.append(makeElement('div', 'assistant-inbox-source muted small', sourceText(item)));
-    if (item.summary) card.append(makeElement('div', 'assistant-inbox-summary', item.summary));
+    const diffEl = buildStructuredDiffRows(extractInboxDiffRows(item));
+    if (diffEl) card.append(diffEl);
+    else if (item.summary) card.append(makeElement('div', 'assistant-inbox-summary', item.summary));
 
     let editorWrap = null;
     let saveBtn = null;
@@ -1188,6 +1594,20 @@
     }
 
     const actions = makeElement('div', 'assistant-inbox-actions');
+    const locateTaskId = payloadObj.taskId || '';
+    const locateProjectId = cardProjectId || '';
+    if (locateTaskId || locateProjectId) {
+      const locateBtn = makeElement('button', 'assistant-btn assistant-btn-ghost assistant-locate-btn', '↗ 定位');
+      locateBtn.type = 'button';
+      locateBtn.title = locateTaskId ? '在主视图中定位该任务' : '打开关联项目';
+      locateBtn.addEventListener('click', () => {
+        if (window.wb && typeof window.wb.navigate === 'function') {
+          if (locateTaskId) window.wb.navigate({ kind: 'task', id: locateTaskId, projectId: locateProjectId });
+          else window.wb.navigate({ kind: 'project', id: locateProjectId });
+        }
+      });
+      actions.append(locateBtn);
+    }
     if (known) {
       const editToggleBtn = makeElement('button', 'assistant-btn assistant-btn-ghost', '编辑');
       editToggleBtn.type = 'button';
@@ -1252,7 +1672,7 @@
     const state = getState();
     const currentRevision = Number.isSafeInteger(state.revision) ? state.revision : 0;
     const idempotencyKey = `ui-${Date.now()}-${Math.random().toString(16).slice(2)}-${action}`;
-    const body = { revision: currentRevision, ids, idempotencyKey };
+    const body = { revision: currentRevision, ids, idempotencyKey, projectId };
     if (action === 'confirm' && overrides) {
       body.items = ids.map(id => {
         const item = pendingInbox.find(entry => entry && entry.id === id);
@@ -1298,12 +1718,26 @@
       await applyBackendResult(data, version, data && Array.isArray(data.inbox) ? data.inbox : []);
       if (version !== viewVersion) return;
       pruneCurrentRoundIds();
+      if (action === 'confirm' && data && data.changeBatch && Array.isArray(data.changeBatch.entries) && data.changeBatch.entries.length) {
+        const idx = changeBatches.findIndex(b => b && b.batchId === data.changeBatch.batchId);
+        if (idx >= 0) changeBatches[idx] = data.changeBatch;
+        else changeBatches.push(data.changeBatch);
+        syncReceiptUndoAvailability();
+        appendChangeReceipt(data.changeBatch, { scroll: true });
+        renderChangesDrawer();
+      } else {
+        syncReceiptUndoAvailability();
+      }
       const results = data && Array.isArray(data.results) ? data.results : [];
       const messages = results
         .map(result => result && result.message)
         .filter(message => typeof message === 'string' && message);
       if (data && data.idempotent) setStatus('该建议已处理，未重复写入。');
-      else setStatus(messages.length ? `已完成：${messages.join('；')}` : (action === 'confirm' ? '已确认写入。' : '已忽略建议。'));
+      else if (action === 'confirm' && data && data.changeBatch && Array.isArray(data.changeBatch.entries) && data.changeBatch.entries.length) {
+        setStatus(`已生效（共 ${data.changeBatch.entries.length} 项）`);
+      } else {
+        setStatus(messages.length ? `已完成：${messages.join('；')}` : (action === 'confirm' ? '已确认写入。' : '已忽略建议。'));
+      }
     } catch (error) {
       if (error && error.name === 'AbortError') return;
       if (version !== viewVersion) return;
@@ -1810,6 +2244,9 @@
       const reply = data && typeof data.reply === 'string' ? data.reply : '';
       pending.messageEl.removeAttribute('data-pending');
       setMessageContent(pending.contentEl, 'assistant', reply || '（无回复）');
+      if (data && Array.isArray(data.relatedLinks) && data.relatedLinks.length) {
+        appendRelatedLinks(pending.messageEl, data.relatedLinks);
+      }
       if (data && typeof data.configured === 'boolean') configured = data.configured;
       await applyBackendResult(data, version, data && Array.isArray(data.suggestions) ? data.suggestions : [], { newRound: true });
       if (version !== viewVersion) return;
@@ -1869,7 +2306,9 @@
       historyLoading = false;
       projectReady = true;
       if (container) delete container.dataset.error;
-      renderHistory(data && data.messages);
+      changeBatches = data && Array.isArray(data.changeBatches) ? data.changeBatches : [];
+      renderHistory(data && data.messages, changeBatches);
+      renderChangesDrawer();
       if (data && Array.isArray(data.inbox)) {
         pendingInbox = filterInboxForScope({ inbox: data.inbox }, projectId);
       } else {
@@ -1880,7 +2319,7 @@
       renderInbox();
       updateScopeLabel();
       if (configured) setStatus(defaultStatus());
-      else setStatus(data?.channelOnline === false ? 'Hermes 暂时离线，恢复连接后可继续。' : '聊天未连接。使用 WorkBuddy 请前往设置 → 外部助手接入。');
+      else setStatus(data?.channelOnline === false ? 'AI 通道暂时离线，恢复连接后可继续。' : '聊天未连接。使用 WorkBuddy 请前往设置 → 外部助手接入。');
       updateControls();
     } catch (error) {
       if (error && error.name === 'AbortError') return;
@@ -2110,6 +2549,133 @@
     return plusMenuEl;
   }
 
+  function readUiContext() {
+    const wb = window.wb;
+    if (wb && typeof wb.getUiContext === 'function') {
+      try {
+        const snap = wb.getUiContext();
+        if (snap && typeof snap === 'object') {
+          latestUiContext = snap;
+          return snap;
+        }
+      } catch { /* ignore */ }
+    }
+    return latestUiContext || { view: currentProjectId ? 'project' : 'today', projectId: currentProjectId || null, filters: {}, viewLabel: '当前视图' };
+  }
+
+  function renderContextBar() {
+    if (!contextBarEl) return;
+    const snap = readUiContext();
+    contextBarEl.replaceChildren();
+    const hasFocus = Boolean(activeScreenFocus && activeScreenFocus.id);
+    const hasSel = Boolean(pendingSelectionText);
+    contextBarEl.classList.toggle('has-active', hasFocus || hasSel);
+
+    if (hasFocus) {
+      const kLabel = activeScreenFocus.kind === 'task'
+        ? '聚焦任务'
+        : activeScreenFocus.kind === 'note'
+          ? '聚焦随手记'
+          : activeScreenFocus.kind === 'review'
+            ? '聚焦复盘'
+            : '聚焦项目';
+      const chip = makeElement('span', 'assistant-ctx-chip is-focus');
+      const text = makeElement('span', 'assistant-ctx-text', `${kLabel}：${activeScreenFocus.label || activeScreenFocus.id}`);
+      text.title = `${kLabel}：${activeScreenFocus.label || activeScreenFocus.id}`;
+      const clearBtn = makeElement('button', 'assistant-ctx-clear', '×');
+      clearBtn.type = 'button';
+      clearBtn.setAttribute('aria-label', '清除聚焦对象');
+      clearBtn.addEventListener('click', () => {
+        activeScreenFocus = null;
+        renderContextBar();
+        updateControls();
+      });
+      chip.append(text, clearBtn);
+      contextBarEl.append(chip);
+    }
+
+    if (hasSel) {
+      const chip = makeElement('span', 'assistant-ctx-chip is-selection');
+      const preview = pendingSelectionText.replace(/\s+/g, ' ').slice(0, 26);
+      const text = makeElement('span', 'assistant-ctx-text', `选区（${pendingSelectionText.length}字）：${preview}${pendingSelectionText.length > 26 ? '…' : ''}`);
+      text.title = pendingSelectionText.slice(0, 200);
+      const clearBtn = makeElement('button', 'assistant-ctx-clear', '×');
+      clearBtn.type = 'button';
+      clearBtn.setAttribute('aria-label', '清除选中片段');
+      clearBtn.addEventListener('click', () => {
+        pendingSelectionText = '';
+        renderContextBar();
+        updateControls();
+      });
+      chip.append(text, clearBtn);
+      contextBarEl.append(chip);
+    }
+
+    if (!hasFocus && !hasSel) {
+      const viewLabel = snap.viewLabel || '今日聚焦';
+      const passive = makeElement('span', 'assistant-ctx-passive', `屏幕感知 · ${viewLabel}`);
+      passive.title = '右侧助手自动感知当前页面；划词按 Ctrl/⌘+I 或点任务行「问 AI」可聚焦单条';
+      contextBarEl.append(passive);
+    }
+  }
+
+  function hideSelectionPopover() {
+    if (selectionPopEl) selectionPopEl.classList.add('hidden');
+  }
+
+  function isSafeSelectionNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return false;
+    if (!el.closest('#view-root')) return false;
+    if (el.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], .assistant, .settings-token-secret, [data-secret="true"]')) {
+      return false;
+    }
+    return true;
+  }
+
+  function capturePageSelectionText() {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return '';
+    if (!isSafeSelectionNode(sel.anchorNode) || !isSafeSelectionNode(sel.focusNode)) return '';
+    const text = String(sel.toString() || '').trim();
+    if (text.length < 4) return '';
+    return text.slice(0, 2000);
+  }
+
+  function askWithContext(options) {
+    const opts = isPlainObject(options) ? options : {};
+    if (window.wb && typeof window.wb.openAssistant === 'function') {
+      window.wb.openAssistant();
+    }
+    if (opts.focused && isPlainObject(opts.focused) && opts.focused.id) {
+      activeScreenFocus = {
+        kind: opts.focused.kind || 'task',
+        id: String(opts.focused.id),
+        label: String(opts.focused.label || opts.focused.id).slice(0, 120),
+        ...(typeof opts.focused.excerpt === 'string' && opts.focused.excerpt.trim()
+          ? { excerpt: opts.focused.excerpt.trim().slice(0, 2500) }
+          : {}),
+      };
+    }
+    if (typeof opts.selectionText === 'string' && opts.selectionText.trim()) {
+      pendingSelectionText = opts.selectionText.trim().slice(0, 2000);
+    }
+    if (typeof opts.prompt === 'string' && opts.prompt.trim() && inputEl && !inputEl.value.trim()) {
+      inputEl.value = opts.prompt.trim();
+    }
+    hideSelectionPopover();
+    renderContextBar();
+    updateControls();
+    if (inputEl && !inputEl.disabled) {
+      inputEl.focus();
+      try { inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length); } catch { /* ignore */ }
+    }
+    if (opts.autoSend === true && formEl && sendBtn && !sendBtn.disabled) {
+      formEl.requestSubmit();
+    }
+  }
+
   function activateProject(projectId) {
     const nextProjectId = typeof projectId === 'string' ? projectId : '';
     if (nextProjectId === currentProjectId && projectReady) return;
@@ -2128,6 +2694,9 @@
     abortRequests();
     clearMessages();
     clearInbox();
+    changeBatches = [];
+    changesDrawerOpen = false;
+    renderChangesDrawer();
     updateScopeLabel();
     updateControls();
     loadScope(nextProjectId, version);
@@ -2139,7 +2708,9 @@
     const message = inputEl.value.trim();
     const images = pendingImages.slice();
     const files = pendingFiles.slice();
-    if (!message && !images.length && !files.length) return;
+    const selectionSnapshot = pendingSelectionText;
+    const focusSnapshot = activeScreenFocus ? { ...activeScreenFocus } : null;
+    if (!message && !images.length && !files.length && !selectionSnapshot) return;
     if (message.length > MAX_MESSAGE_LENGTH) {
       appendMessage('error', `消息过长，最多 ${MAX_MESSAGE_LENGTH} 个字符。`);
       return;
@@ -2152,18 +2723,34 @@
     const refs = refSnapshot && refSnapshot.id
       ? { crossProjectIds: [refSnapshot.id], crossProjectConfirmed: true }
       : {};
+    const uiSnap = readUiContext();
+    const uiContextPayload = {
+      view: uiSnap.view || (projectId ? 'project' : 'today'),
+      filters: uiSnap.filters || {},
+      ...(focusSnapshot ? { focused: focusSnapshot } : {}),
+    };
 
     closePlusMenu();
+    hideSelectionPopover();
     activeReference = null;
+    activeScreenFocus = null;
     pendingImages = [];
     pendingFiles = [];
+    pendingSelectionText = '';
     renderAttachmentsBar();
+    renderContextBar();
     sendController = controller;
     sending = true;
     inputEl.value = '';
     updateControls();
 
-    appendMessage('user', message, { images, files, reference: refSnapshot });
+    appendMessage('user', message, {
+      images,
+      files,
+      reference: refSnapshot,
+      focused: focusSnapshot,
+      selectionText: selectionSnapshot,
+    });
     const pending = appendMessage('assistant', '正在思考…');
     pending.messageEl.dataset.pending = 'true';
 
@@ -2172,7 +2759,10 @@
       if (!pendingImages.length && images.length) pendingImages = images.slice();
       if (!pendingFiles.length && files.length) pendingFiles = files.slice();
       if (!activeReference && refSnapshot) activeReference = { ...refSnapshot };
+      if (!pendingSelectionText && selectionSnapshot) pendingSelectionText = selectionSnapshot;
+      if (!activeScreenFocus && focusSnapshot) activeScreenFocus = { ...focusSnapshot };
       renderAttachmentsBar();
+      renderContextBar();
       updateControls();
     };
 
@@ -2181,6 +2771,8 @@
       const payload = {
         projectId,
         message,
+        uiContext: uiContextPayload,
+        ...(selectionSnapshot ? { selectionText: selectionSnapshot } : {}),
         ...refs,
         ...(selectedQuickModel ? { model: selectedQuickModel } : {}),
         ...(images.length ? { images: images.map(image => ({ name: image.name, dataUrl: image.dataUrl })) } : {}),
@@ -2217,6 +2809,9 @@
       const reply = data && typeof data.reply === 'string' ? data.reply : '';
       pending.messageEl.removeAttribute('data-pending');
       setMessageContent(pending.contentEl, 'assistant', reply || '（无回复）');
+      if (data && Array.isArray(data.relatedLinks) && data.relatedLinks.length) {
+        appendRelatedLinks(pending.messageEl, data.relatedLinks);
+      }
       if (data && typeof data.configured === 'boolean') configured = data.configured;
       await applyBackendResult(data, version, data && Array.isArray(data.suggestions) ? data.suggestions : [], { newRound: true });
       if (version !== viewVersion) return;
@@ -2383,6 +2978,7 @@
     inboxSection.append(inboxHead, inboxEl);
 
     formEl = makeElement('form', 'assistant-form assistant-composer');
+    contextBarEl = makeElement('div', 'assistant-context-bar');
     attachmentsBarEl = makeElement('div', 'assistant-attachments hidden');
 
     inputEl = makeElement('textarea', 'assistant-input');
@@ -2431,21 +3027,45 @@
     sendBtn.disabled = true;
 
     composerBar.append(composerLeft, sendBtn);
-    formEl.append(createPlusMenu(), attachmentsBarEl, inputEl, composerBar, textFileInput, imageFileInput);
+    formEl.append(createPlusMenu(), contextBarEl, attachmentsBarEl, inputEl, composerBar, textFileInput, imageFileInput);
+    renderContextBar();
 
     const modelBar = makeElement('div', 'assistant-model-bar');
     quickModelSelect = makeElement('select', 'assistant-model-select');
     quickModelSelect.setAttribute('aria-label', '对话模型');
     quickModelSelect.append(new Option('使用默认', ''));
+    changesBtn = makeElement('button', 'assistant-btn assistant-changes-btn', '变更');
+    changesBtn.type = 'button';
+    changesBtn.title = '查看最近 AI 变更记录与撤销';
+    changesBtn.setAttribute('aria-expanded', 'false');
+    changesBtn.addEventListener('click', () => {
+      changesDrawerOpen = !changesDrawerOpen;
+      renderChangesDrawer();
+    });
     const modelSettingsBtn = makeElement('button', 'assistant-btn assistant-model-settings-btn', '设置');
     modelSettingsBtn.type = 'button';
     modelSettingsBtn.title = '打开设置';
     modelSettingsBtn.addEventListener('click', () => {
       document.querySelector('[data-action="nav"][data-view="settings"]')?.click();
     });
-    modelBar.append(quickModelSelect, modelSettingsBtn);
+    modelBar.append(quickModelSelect, changesBtn, modelSettingsBtn);
     header.append(statusEl, modelBar);
-    container.append(header, quick, messagesEl, inboxSection, formEl);
+
+    changesDrawerEl = makeElement('section', 'assistant-changes-drawer hidden');
+    changesDrawerEl.setAttribute('aria-label', '最近变更记录');
+    const drawerHead = makeElement('div', 'assistant-changes-head');
+    drawerHead.append(makeElement('strong', '', '最近变更记录'));
+    const drawerCloseBtn = makeElement('button', 'assistant-btn assistant-btn-ghost', '收起');
+    drawerCloseBtn.type = 'button';
+    drawerCloseBtn.addEventListener('click', () => {
+      changesDrawerOpen = false;
+      renderChangesDrawer();
+    });
+    drawerHead.append(drawerCloseBtn);
+    changesListEl = makeElement('div', 'assistant-changes-list');
+    changesDrawerEl.append(drawerHead, changesListEl);
+
+    container.append(header, quick, changesDrawerEl, messagesEl, inboxSection, formEl);
 
     formEl.addEventListener('submit', sendMessage);
     inputEl.addEventListener('input', updateControls);
@@ -2498,8 +3118,56 @@
       if (event.key === 'Escape' && plusMenuOpen) {
         closePlusMenu();
         if (plusBtn) plusBtn.focus();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'i') {
+        const active = document.activeElement;
+        if (active && active.matches && active.matches('input, textarea, select, [contenteditable="true"]')) return;
+        const selected = capturePageSelectionText();
+        if (selected) {
+          event.preventDefault();
+          askWithContext({ selectionText: selected });
+        }
       }
     });
+
+    if (!selectionPopEl) {
+      selectionPopEl = makeElement('button', 'wb-selection-pop hidden', '问 AI · ⌘I');
+      selectionPopEl.type = 'button';
+      selectionPopEl.setAttribute('aria-label', '把选中文字交给右侧 Hermes');
+      selectionPopEl.addEventListener('mousedown', event => {
+        event.preventDefault();
+      });
+      selectionPopEl.addEventListener('click', () => {
+        const selected = capturePageSelectionText();
+        if (selected) askWithContext({ selectionText: selected });
+        else hideSelectionPopover();
+      });
+      document.body.append(selectionPopEl);
+    }
+
+    const updateSelectionPopover = () => {
+      const selected = capturePageSelectionText();
+      if (!selected || !selectionPopEl) {
+        hideSelectionPopover();
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) { hideSelectionPopover(); return; }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) { hideSelectionPopover(); return; }
+      const top = Math.max(12, rect.top - 36);
+      const left = Math.min(window.innerWidth - 116, Math.max(12, rect.left + rect.width / 2 - 48));
+      selectionPopEl.style.top = `${Math.round(top)}px`;
+      selectionPopEl.style.left = `${Math.round(left)}px`;
+      selectionPopEl.classList.remove('hidden');
+    };
+    document.addEventListener('mouseup', () => setTimeout(updateSelectionPopover, 20));
+    document.addEventListener('selectionchange', () => {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed) hideSelectionPopover();
+    });
+    window.addEventListener('scroll', hideSelectionPopover, true);
   }
 
   function readProjectId() {
@@ -2536,6 +3204,27 @@
     if (!container) return;
     buildInterface();
     window.addEventListener('wb:ai-settings-changed', handleAiSettingsChanged);
+    window.addEventListener('wb:ui-context-changed', event => {
+      if (event && event.detail && typeof event.detail === 'object') {
+        latestUiContext = event.detail;
+      }
+      renderContextBar();
+    });
+    window.addEventListener('wb:state-synced', () => {
+      syncReceiptUndoAvailability();
+      if (!projectReady || historyLoading || sending || generatingKind) return;
+      const st = getState();
+      if (st && Array.isArray(st.inbox)) {
+        pendingInbox = filterInboxForScope({ inbox: st.inbox }, currentProjectId);
+        renderInbox();
+      }
+    });
+    window.wbAssistant = {
+      askWithContext,
+      clearFocus: () => { activeScreenFocus = null; renderContextBar(); updateControls(); },
+      clearSelection: () => { pendingSelectionText = ''; renderContextBar(); updateControls(); },
+      getFocus: () => (activeScreenFocus ? { ...activeScreenFocus } : null),
+    };
     loadQuickModelSettings();
     await waitForWorkbench();
     projectReady = false;
@@ -2562,7 +3251,7 @@
         if (typeof online !== 'boolean' || version !== viewVersion || sending || generatingKind) return;
         if (online !== configured || !online) {
           configured = online;
-          setStatus(online ? defaultStatus() : 'Hermes 暂时离线，恢复连接后可继续。');
+          setStatus(online ? defaultStatus() : 'AI 通道暂时离线，恢复连接后可继续。');
           updateControls();
         }
       } catch { /* Keep unsent drafts until the next status check. */ }

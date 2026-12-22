@@ -233,12 +233,12 @@
         }
         const thead = '<thead><tr>' + headers.map((cell, colIdx) => {
           const align = aligns[colIdx] || 'left';
-          return `<th style="text-align:${align}">${renderInline(cell)}</th>`;
+          return `<th class="md-align-${align}">${renderInline(cell)}</th>`;
         }).join('') + '</tr></thead>';
         const tbody = rows.length
           ? '<tbody>' + rows.map(row => '<tr>' + headers.map((_, colIdx) => {
               const align = aligns[colIdx] || 'left';
-              return `<td style="text-align:${align}">${renderInline(row[colIdx] || '')}</td>`;
+              return `<td class="md-align-${align}">${renderInline(row[colIdx] || '')}</td>`;
             }).join('') + '</tr>').join('') + '</tbody>'
           : '';
         html += `<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`;

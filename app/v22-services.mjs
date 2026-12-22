@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import catalog from './public/catalog.js';
 import { validateStages } from './stages.mjs';
+import { executeAction, listActions } from './actions.mjs';
 
 const { flows: FLOWS, types: BUSINESS_TYPES, stagesOf } = catalog;
 const RISK_VALUES = new Set(['低', '中', '高', '紧急']);
@@ -1062,61 +1063,35 @@ export function createAgentService({ db, stateStore, documents, env = process.en
       targetLabel = proj.id;
     } else if (op === 'update_project') {
       const id = cleanString(data.id || body.projectId || '', 120);
-      const idx = draft.projects.findIndex(p => p && p.id === id);
-      if (idx === -1) throw makeHttpError(404, 'project not found', 'not_found');
-      const existing = draft.projects[idx];
-      const next = { ...existing, updatedAt: now };
-      for (const field of ['name', 'client', 'owner', 'type', 'stage', 'priority', 'risk', 'status', 'due', 'bidDue', 'waitingFor', 'followUp', 'progress', 'nextStep']) {
-        if (typeof data[field] === 'string') next[field] = cleanString(data[field], 2000);
-      }
-      if (typeof data.waiting === 'boolean') next.waiting = data.waiting;
-      if (isPlainObject(data.aiScopePolicy)) {
-        next.aiScopePolicy = {
-          forbidCrossProject: Boolean(data.aiScopePolicy.forbidCrossProject),
-          excludeFromGlobalAi: Boolean(data.aiScopePolicy.excludeFromGlobalAi),
-        };
-      }
-      validateStages([next]);
-      draft.projects[idx] = next;
-      resultItem = next;
-      targetLabel = id;
+      const outcome = executeAction(draft, 'project.update_progress', { ...data, projectId: id }, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
     } else if (op === 'create_task') {
-      const errors = [];
       const map = new Map(draft.projects.filter(p => p?.name).map(p => [p.name.trim().toLowerCase(), p.id]));
-      const task = normalizeImportedTask(data, 0, map, errors);
-      if (!task) throw makeHttpError(400, errors[0]?.reason || 'invalid task');
-      if (task.projectId && !draft.projects.some(p => p.id === task.projectId)) {
-        throw makeHttpError(400, 'project does not exist');
+      let projectId = cleanString(data.projectId || '', 120);
+      if (!projectId && data.projectName) {
+        projectId = map.get(String(data.projectName).trim().toLowerCase()) || '';
       }
-      draft.tasks.push(task);
-      resultItem = task;
-      targetLabel = task.id;
+      const outcome = executeAction(draft, 'task.create', { ...data, projectId }, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
     } else if (op === 'update_task') {
       const id = cleanString(data.id || body.taskId || '', 120);
-      const idx = draft.tasks.findIndex(t => t && t.id === id);
-      if (idx === -1) throw makeHttpError(404, 'task not found', 'not_found');
-      const next = { ...draft.tasks[idx], updatedAt: now };
-      for (const field of ['title', 'module', 'priority', 'status', 'due', 'waitingFor', 'followUp', 'scheduledDate', 'scheduledStart', 'scheduledEnd']) {
-        if (typeof data[field] === 'string') next[field] = cleanString(data[field], 400);
-      }
-      if (typeof data.waiting === 'boolean') next.waiting = data.waiting;
-      if (typeof data.done === 'boolean') {
-        next.done = data.done;
-        next.status = data.done ? 'done' : (next.status === 'done' ? 'todo' : next.status);
-      } else if (typeof data.status === 'string' && TASK_STATUS_VALUES.has(data.status)) {
-        next.done = data.status === 'done';
-      }
-      if (next.done && !next.completedAt) next.completedAt = now;
-      draft.tasks[idx] = next;
-      resultItem = next;
-      targetLabel = id;
+      const outcome = executeAction(draft, 'task.update', { ...data, taskId: id }, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
+    } else if (op === 'postpone_task') {
+      const outcome = executeAction(draft, 'task.postpone', { ...data, taskId: data.taskId || data.id || body.taskId || '' }, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
+    } else if (op === 'task_to_waiting') {
+      const outcome = executeAction(draft, 'task.to_waiting', { ...data, taskId: data.taskId || data.id || body.taskId || '' }, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
     } else if (op === 'create_note') {
-      const errors = [];
-      const note = normalizeImportedNote(data, 0, errors);
-      if (!note) throw makeHttpError(400, errors[0]?.reason || 'invalid note');
-      draft.notes.push(note);
-      resultItem = note;
-      targetLabel = note.id;
+      const outcome = executeAction(draft, 'note.create', data, { now, actor });
+      resultItem = outcome.result;
+      targetLabel = outcome.id;
     } else if (op === 'create_event') {
       const errors = [];
       const ev = normalizeImportedEvent(data, 0, errors);
@@ -1125,7 +1100,7 @@ export function createAgentService({ db, stateStore, documents, env = process.en
       resultItem = ev;
       targetLabel = ev.id;
     } else {
-      throw makeHttpError(400, 'unsupported op; expected create_project|update_project|create_task|update_task|create_note|create_event');
+      throw makeHttpError(400, 'unsupported op; expected create_project|update_project|create_task|update_task|postpone_task|task_to_waiting|create_note|create_event');
     }
 
     if (dryRun) {
@@ -1139,12 +1114,16 @@ export function createAgentService({ db, stateStore, documents, env = process.en
 
   function getSchema() {
     return {
-      version: '2.2.0',
+      version: '2.4.0',
       projectTypes: BUSINESS_TYPES,
       stageFlows: FLOWS,
-      suggestionTypes: ['create_task', 'create_project', 'project_progress', 'create_event', 'create_note', 'decompose_tasks', 'top3', 'weekly_report'],
-      directWriteOps: ['create_project', 'update_project', 'create_task', 'update_task', 'create_note', 'create_event'],
+      suggestionTypes: ['create_task', 'update_task', 'create_project', 'project_progress', 'create_event', 'create_note', 'decompose_tasks', 'top3', 'weekly_report'],
+      directWriteOps: ['create_project', 'update_project', 'create_task', 'update_task', 'postpone_task', 'task_to_waiting', 'create_note', 'create_event'],
+      actions: listActions(),
       endpoints: [
+        'GET /api/state/version',
+        'GET /api/actions',
+        'POST /api/actions/:name',
         'GET /api/agent/status',
         'GET /api/agent/schema',
         'GET /api/agent/today',
