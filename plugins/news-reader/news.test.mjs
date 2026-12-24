@@ -443,15 +443,15 @@ test('recommendation ranking, grouping, filters, search and lightweight status',
       }),
       item({
         id: '100000000000000000000004',
-        title: '秋季摄影旅行路线',
-        source: '摄影杂志',
+        title: '秋季桌面效率工具整理',
+        source: '效率周刊',
         url: 'https://example.test/d',
         category: '兴趣与生活',
         channel: 'RSS',
         publishedAt: hoursAgo(4),
         heat: 65,
-        summary: '路线摘要',
-        tags: ['摄影', '旅行'],
+        summary: '工具摘要',
+        tags: ['效率', '工具'],
         body: '丁'.repeat(400),
       }),
       item({
@@ -510,7 +510,7 @@ test('recommendation ranking, grouping, filters, search and lightweight status',
     assert.equal(category.status, 200);
     assert.deepEqual(category.body.items.map(entry => entry.category), ['兴趣与生活']);
 
-    const search = await jsonRequest(base, `/api/news?q=${encodeURIComponent('摄影')}`);
+    const search = await jsonRequest(base, `/api/news?q=${encodeURIComponent('效率')}`);
     assert.equal(search.status, 200);
     assert.equal(search.body.items.length, 1);
     assert.equal(search.body.items[0].id, '100000000000000000000004');
@@ -960,7 +960,7 @@ test('vault draft requires explicit confirmation and writes only isolated trial-
         url: 'https://example.test/knowledge/2',
         summary: '第二篇摘要',
         body: '第二篇正文。',
-        tags: ['人工智能', '摄影'],
+        tags: ['人工智能', '效率'],
       }),
     ]);
     await postJson(base, '/api/state', {

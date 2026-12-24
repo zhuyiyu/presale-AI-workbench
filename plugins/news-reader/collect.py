@@ -157,7 +157,7 @@ def pull(spec):
   if n=='主动搜索':
    search_url=os.environ.get('WB_SEARCH_URL','').strip()
    if not search_url: return (n,[],'')
-   cat,topic=[(D,'旅行 摄影 户外 新品'),(A,'开源 AI 网络基础设施 技术 新发布'),(C,'国际新闻 城市 新进展')][beijing_now().hour//8]
+   cat,topic=[(D,'效率工具 数码 产品 评测'),(A,'开源 AI 网络基础设施 技术 新发布'),(C,'国际新闻 科技政策 产业动态')][beijing_now().hour//8]
    ds=requests.get(search_url,params={'q':topic,'format':'json','time_range':'week'},timeout=15).json().get('results',[])[:12]
    out=[]
    for v in ds:

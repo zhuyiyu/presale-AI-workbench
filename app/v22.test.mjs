@@ -119,7 +119,7 @@ test('export/import roundtrip (JSON & CSV), conflict strategy, and document pres
     assert.match(expMd.bundleMarkdown, /100G 交换机/);
 
     // CSV import preview + apply (1 duplicate name + 1 brand new)
-    const csvText = 'name,client,type,stage,priority\n智算网络方案,新客户名,客户方案交流,方案编制,高\n新导入医疗项目,市医院,技术标书撰写,标书编制,高\n';
+    const csvText = 'name,client,type,stage,priority\n智算网络方案,新客户名,客户方案交流,方案编制,高\n新导入园区项目,示例客户,技术标书撰写,标书编制,高\n';
     const previewRes = await (await fetch(`${srv.baseUrl}/api/import/preview`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

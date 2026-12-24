@@ -17,7 +17,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 
 function parseArgs(argv) {
-  const opts = { version: 'v0.2.0', out: join(ROOT, 'dist'), winNode: '' };
+  const opts = { version: 'v0.3.0', out: join(ROOT, 'dist'), winNode: '' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--version' && argv[i + 1]) opts.version = argv[++i];
     else if (argv[i] === '--out' && argv[i + 1]) opts.out = resolve(argv[++i]);
@@ -147,8 +147,8 @@ function main() {
       'Presale AI Workbench — Windows Portable Quick Start',
       '===================================================',
       '1. Double-click start.bat to launch (opens http://127.0.0.1:8080/ automatically).',
-      `2. In WorkBuddy: Experts/Skills/Connectors -> Skills -> Add Skill -> Upload ${skillZipName}.`,
-      '3. Generate an Agent token in Settings. Follow docs/workbuddy-quickstart.md. Ask WorkBuddy: "帮我查一下工作台今天的 TOP3 和等待事项".',
+      `2. Connect your AI Agent (WorkBuddy / Claude Code / Codex / OpenClaw / Hermes): import ${skillZipName} or skills/presale-ai-workbench/.`,
+      '3. Generate an access token in Settings -> External Agent Access. Follow docs/getting-started.md (includes a copy-paste Agent initialization prompt).',
       '4. Double-click stop.bat or close the terminal window to stop.',
       '',
     ].join('\r\n'),

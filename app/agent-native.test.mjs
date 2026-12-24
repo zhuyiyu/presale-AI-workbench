@@ -99,7 +99,7 @@ test('V2.4 Shared Actions API: list, postpone, to_waiting, note.create, optimist
   try {
     const seeded = await h.seed({
       projects: [
-        { id: 'p1', name: '医院双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
+        { id: 'p1', name: '园区双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
         {
           id: 'p_priv',
           name: '私密个人项目',
@@ -209,7 +209,7 @@ test('V2.4 Shared Actions API: list, postpone, to_waiting, note.create, optimist
 
 test('V2.4 Context Awareness: hydrates focused task, protects private projects, omits raw selection from history, verifies links', async () => {
   const h = await setupHarness(() => ({
-    reply: '建议先把「医院双活存储项目」的星号条款拆成两步完成。',
+    reply: '建议先把「园区双活存储项目」的星号条款拆成两步完成。',
     suggestions: [
       {
         type: 'update_task',
@@ -223,7 +223,7 @@ test('V2.4 Context Awareness: hydrates focused task, protects private projects, 
   try {
     await h.seed({
       projects: [
-        { id: 'p1', name: '医院双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
+        { id: 'p1', name: '园区双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
         {
           id: 'p_secret',
           name: '绝密求职计划',
@@ -346,7 +346,7 @@ test('V2.4 Change Receipt & Safe Undo: structured diff entries, persistence with
   try {
     await h.seed({
       projects: [
-        { id: 'p1', name: '医院双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
+        { id: 'p1', name: '园区双活存储项目', type: '技术标书撰写', stage: '标书编制', status: 'active' },
       ],
       tasks: [
         { id: 't1', projectId: 'p1', title: '核对星号条款', status: 'todo', priority: '中', due: '2026-12-20', waiting: false, waitingFor: '' },
@@ -487,7 +487,7 @@ test('V2.4.2 Global console sees non-private activeProjects/openTasks/modules, s
       projects: [
         {
           id: 'p_pub',
-          name: '华东医院存储扩容',
+          name: '示例园区存储扩容',
           type: '技术标书撰写',
           stage: '标书编制',
           status: 'active',
@@ -525,7 +525,7 @@ test('V2.4.2 Global console sees non-private activeProjects/openTasks/modules, s
 
     // Verify controlled context in upstream prompt
     const sysPrompt = h.capturedBodies[0].messages[0].content;
-    assert.match(sysPrompt, /华东医院存储扩容/);
+    assert.match(sysPrompt, /示例园区存储扩容/);
     assert.match(sysPrompt, /核对星号条款/);
     assert.match(sysPrompt, /"商务"/);
     assert.doesNotMatch(sysPrompt, /私密求职计划|p_priv|私密简历修改|t_priv/);

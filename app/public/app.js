@@ -1391,7 +1391,7 @@
     if (isEmptyDb && !ui.onboardingDismissed) {
       onboardingHtml = '<section class="card card-pad oss-onboarding-card">' +
         '<div class="card-head"><h2>欢迎使用 Presale AI Workbench</h2><button type="button" class="btn small ghost" data-action="dismiss-onboarding">收起</button></div>' +
-        '<p class="muted small oss-onboarding-desc">当前工作台为空，请选择你的开始方式（后续随时可在「设置」导入/导出或连接 WorkBuddy / 个人 Agent）：</p>' +
+        '<p class="muted small oss-onboarding-desc">当前工作台为空，请选择你的开始方式（后续随时可在「设置」导入/导出或连接自己的 AI Agent）：</p>' +
         '<div class="oss-onboarding-actions">' +
           '<button type="button" class="btn primary" data-action="new-project">从 0 开始 · 新建项目</button>' +
           '<button type="button" class="btn" data-action="nav" data-view="settings">导入历史记录 (JSON / CSV)</button>' +

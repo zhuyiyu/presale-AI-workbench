@@ -21,6 +21,14 @@ description: Use when reading or updating projects, tasks, docs, or stale alerts
 - 用平实大白话表达，把内部字段名、revision/version 或技术状态翻译成人话，不要直接甩原始 JSON。
 - 避开“值得注意的是/至关重要/综上所述/赋能/格局”等 AI 套话，克制粗体前缀与硬凑三段式；内容较多时用简洁清单或轻量 Markdown 表格呈现。
 
+## 首次接入初始化（Preflight）
+
+第一次连接工作台时按顺序核验，不要盲猜字段或直接写库：
+1. 确认目标地址（`WB_URL`，默认 `http://127.0.0.1:8080`）与令牌文件（`--token-file` 或 `WB_TOKEN`），缺路径只问路径，不索要令牌原文。
+2. 跑 `status` 确认连通性、版本、权限模式（默认 `propose-only`）与已启用插件。
+3. 跑 `schema` 和 `actions` 获取字段约束与统一动作清单，再跑 `today` 与 `stale` 完成首次盘点。
+4. 首次写建议前先用 `propose --dry-run` 校验 JSON 结构；完整用户与 Agent 初始化教程见仓库 `docs/getting-started.md`。
+
 ## 快速命令
 
 每次调用均需 `WB_TOKEN` 或 `--token-file`。Windows 无系统 Node 时使用用户指定的便携目录下 `cli\wb.cmd` 代替 `node scripts/wb.mjs`。先运行 status，缺少路径时只询问路径，不索要令牌原文。

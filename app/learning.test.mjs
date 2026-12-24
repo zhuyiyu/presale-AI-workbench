@@ -7,8 +7,8 @@ import { createApp } from './server.mjs';
 import { tmpdir } from 'node:os';
 import { createLearning } from './learning.mjs';
 
-const article={title:'机位',paragraphs:[{text:'保持机位',citation:'相机手册 §1',url:'https://example.org/1'}],
-  meta:{verified:true,domain:'摄影',concept:'透视',goal:'比较远近'},
+const article={title:'队列控制',paragraphs:[{text:'控制排队时延',citation:'网络手册 §1',url:'https://example.org/1'}],
+  meta:{verified:true,domain:'网络基础',concept:'队列管理',goal:'比较吞吐与时延'},
   questions:[0,1,2].map(i=>({prompt:`题${i}`,options:['对','错'],answer:0,hint:'观察',explanation:'依据'}))};
 
 test('单一通道触发生成、插件与协作能力设置开关、静态入口',async t=>{
@@ -67,7 +67,7 @@ test('每日租约、发布防重、身份隔离、逐题隐藏与首次判分',
   host({...job,action:'publish',article});
   assert.throws(()=>host({...job,action:'publish',article}));
   assert.equal((await createLearning({...opts,owner:'other'}).api('read')).day,undefined);
-  assert.doesNotMatch(JSON.stringify(await api('read')),/answer|hint|依据|透视/);
+  assert.doesNotMatch(JSON.stringify(await api('read')),/answer|hint|依据|队列管理/);
   assert.equal((await api('seen',{day})).unread,false);
   await api('hint',{day,i:1});
   for (const i of [0,1]) await api('answer',{day,i,value:i});
@@ -83,7 +83,7 @@ test('失败重试、偏好、追问、选区与确认写入',async t=>{
   await api('retry'); host({...host({action:'claim'}),action:'publish',article});
   await api('ask',{day,value:'为什么'});
   await assert.rejects(api('ask',{day,value:'为什么',projectId:'unknown'}));
-  await api('note',{day,quote:'机位',value:'固定'});
+  await api('note',{day,quote:'控制排队',value:'固定'});
   const value=(await api('draft',{day})).progress.draft;
   await assert.rejects(api('confirm',{day,value}));
   const {progress}=await api('confirm',{day,value,confirm:true});

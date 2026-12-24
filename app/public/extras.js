@@ -282,7 +282,7 @@
 
   function applyConfigured(value) {
     configured = Boolean(value);
-    if (!configured) setStatus('聊天未连接 · WorkBuddy 请在设置中配置外部助手');
+    if (!configured) setStatus('聊天未连接 · 可在「设置 → 外部助手接入」配置你的 Agent');
     updateControls();
   }
 
@@ -2320,7 +2320,7 @@
       renderInbox();
       updateScopeLabel();
       if (configured) setStatus(defaultStatus());
-      else setStatus(data?.channelOnline === false ? 'AI 通道暂时离线，恢复连接后可继续。' : '聊天未连接。使用 WorkBuddy 请前往设置 → 外部助手接入。');
+      else setStatus(data?.channelOnline === false ? 'AI 通道暂时离线，恢复连接后可继续。' : '聊天未连接。可在「设置 → 外部助手接入」连接你的 Agent，或接入 Relay 通道。');
       updateControls();
     } catch (error) {
       if (error && error.name === 'AbortError') return;

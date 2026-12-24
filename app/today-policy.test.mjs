@@ -87,7 +87,7 @@ test('today generation enforces anti-clutter hard gates, dedup, caps, update_tas
   const seed = {
     projects: [
       { id: 'p1', num: 1, name: '智算网络扩容', type: '客户方案交流', stage: '方案编制', status: 'active', priority: '高', risk: '中', due: '2026-12-28' },
-      { id: 'p2', num: 2, name: '医院双活标书', type: '技术标书撰写', stage: '标书编制', status: 'active', priority: '高', risk: '高', bidDue: '2026-12-23' },
+      { id: 'p2', num: 2, name: '园区双活标书', type: '技术标书撰写', stage: '标书编制', status: 'active', priority: '高', risk: '高', bidDue: '2026-12-23' },
     ],
     tasks: [
       { id: 't1', projectId: 'p1', title: '确认 100G 光模块型号', status: 'todo', priority: '中', due: '2026-12-19' },
@@ -111,7 +111,7 @@ test('today generation enforces anti-clutter hard gates, dedup, caps, update_tas
     }
     if (callMode === 'flood') {
       return {
-        reply: '先说结论：优先顺延光模块任务并补齐医院双活待办。',
+        reply: '先说结论：优先顺延光模块任务并补齐园区双活待办。',
         suggestions: [
           { type: 'top3', taskIds: ['t1', 't2'] },
           { type: 'top3', taskIds: ['t2'] }, // 2nd top3 must be dropped
@@ -153,7 +153,7 @@ test('today generation enforces anti-clutter hard gates, dedup, caps, update_tas
     assert.match(sysPrompt, /otherOpenTasks/);
     assert.match(sysPrompt, /整理核心交换机报价清单/);
     assert.match(sysPrompt, /projectsWithoutOpenTasks/);
-    assert.match(sysPrompt, /医院双活标书/);
+    assert.match(sysPrompt, /园区双活标书/);
     assert.match(sysPrompt, /pendingInbox/);
 
     // Verify hard gates: only 1 top3 + 1 update_task + 2 non-duplicate create_task = 4 max
