@@ -336,7 +336,9 @@ class WorkAdapter(BasePlatformAdapter):
         session = job["session"]
         self._active_job_id = job_id
         self._active_chat_id = session
-        self._active_deadline = time.monotonic() + _TASK_TTL_SECONDS
+        cap = job.get('wb_capability') or 'restricted'
+        ttl = 240.0 if cap == 'learning_generate' else (95.0 if cap == 'work_assist' else _TASK_TTL_SECONDS)
+        self._active_deadline = time.monotonic() + ttl
         self._active_replied = False
         try:
             source = self.build_source(

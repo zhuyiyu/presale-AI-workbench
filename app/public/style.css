@@ -108,7 +108,7 @@ p { margin: 0; }
 .oss-onboarding-desc { margin: 6px 0 12px; }
 .oss-onboarding-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .oss-demo-banner { margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-body:not(.news-enabled) [data-settings-slot="news"], body:not(.news-enabled) .settings-status-block:has(.settings-queue-grid), body:not(.news-enabled) .settings-summary-row:nth-child(2) {display:none}
+body:not(.news-enabled) [data-settings-slot="news"], body:not(.news-enabled) [data-settings-module-row="news"], body:not(.news-enabled) .settings-status-block:has(.settings-queue-grid), body:not(.news-enabled) .settings-summary-row:nth-child(2) {display:none}
 .spacer { flex: 1; }
 
 /* ---------- App shell ---------- */
@@ -4443,17 +4443,22 @@ body{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
   flex-wrap: wrap;
 }
 .settings-switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
   user-select: none;
+  flex-shrink: 0;
 }
 .settings-switch input {
   position: absolute;
+  inset: 0;
+  margin: 0;
   opacity: 0;
   width: 1px;
   height: 1px;
+  pointer-events: none;
 }
 .settings-switch-track {
   position: relative;
@@ -6427,6 +6432,121 @@ button.task-proj-ref:hover {
 }
 
 /* Waiting & follow-up -> Functional Amber (warm & crisp, replaces purple clash) */
+/* ---------- V2.5.2 Settings polish, switch scroll guard & bottom-right auto-save toast ---------- */
+html:has(.app-shell), body:has(.app-shell) {
+  height: 100%;
+  overflow: hidden;
+}
+.settings-section-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-top: 1px solid var(--border);
+}
+.settings-group-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 12px 0 4px;
+}
+.main {
+  position: relative;
+}
+.settings-inline-sub {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-inline-sub .learn-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.settings-inline-sub .learn-select-label > span {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.settings-inline-sub select {
+  width: auto;
+  min-width: 96px;
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 28px 5px 10px;
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--text-strong);
+}
+.settings-save-toast {
+  position: absolute;
+  right: 24px;
+  bottom: 20px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 6px;
+  background: var(--ink, #18181b);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 24px rgba(24, 24, 27, 0.16);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  max-width: min(340px, calc(100% - 32px));
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.assistant-receipt-card,
+.assistant-diff-list,
+.assistant-diff-row {
+  max-width: 100%;
+  min-width: 0;
+}
+.assistant-diff-row {
+  flex-wrap: wrap;
+}
+.assistant-diff-val {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.settings-save-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.settings-save-toast::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+.settings-save-toast.is-error::before {
+  background: #ef4444;
+}
+.settings-save-toast.is-pending::before {
+  background: #f59e0b;
+}
+@media (max-width: 760px) {
+  .settings-save-toast {
+    right: 14px;
+    bottom: 14px;
+  }
+}
 .badge-waiting,
 .task-flag-wait {
   background: var(--sig-amber-soft);

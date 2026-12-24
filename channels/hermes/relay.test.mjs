@@ -467,14 +467,14 @@ test('rejects malformed or oversized multimodal content', async (t) => {
     { type: 'text', text: 'big' },
     {
       type: 'image_url',
-      image_url: { url: pngDataUrlOfPayloadLength(520_000) },
+      image_url: { url: pngDataUrlOfPayloadLength(1_500_000) },
     },
   ];
   const oversizedTotal = [
     { type: 'text', text: 'total' },
     ...Array.from({ length: 4 }, () => ({
       type: 'image_url',
-      image_url: { url: pngDataUrlOfPayloadLength(230_000) },
+      image_url: { url: pngDataUrlOfPayloadLength(900_000) },
     })),
   ];
 

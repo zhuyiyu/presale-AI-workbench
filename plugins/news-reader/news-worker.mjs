@@ -10,12 +10,14 @@ function parseArgs(argv) {
     cleanup: false,
     dryRun: false,
     limit: null,
+    manual: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = String(argv[index] || '');
     if (arg === '--once') args.once = true;
     else if (arg === '--cleanup') args.cleanup = true;
     else if (arg === '--dry-run') args.dryRun = true;
+    else if (arg === '--manual') args.manual = true;
     else if (arg === '--limit') {
       const value = argv[index + 1];
       if (value === undefined) throw new Error('--limit requires a value');
@@ -40,7 +42,7 @@ export async function runNewsWorker(argv = process.argv.slice(2), env = process.
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(join(dataDir, 'workdashboard.sqlite'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  const service = createNewsService({ db, dataDir, env });
+  const service = createNewsService({ db, dataDir, env, now: env.NEWS_NOW || undefined });
 
   if (args.cleanup) {
     try {
@@ -54,7 +56,10 @@ export async function runNewsWorker(argv = process.argv.slice(2), env = process.
 
   if (args.once) {
     try {
-      const stats = await service.processOverviewJobs({ limit: args.limit === null ? 10 : args.limit });
+      const stats = await service.processOverviewJobs({
+        limit: args.limit === null ? 100 : args.limit,
+        mode: args.manual ? 'manual' : 'auto',
+      });
       console.log(JSON.stringify(stats));
       return stats;
     } finally {
@@ -64,7 +69,7 @@ export async function runNewsWorker(argv = process.argv.slice(2), env = process.
 
   const intervalRaw = Number(env.NEWS_WORKER_INTERVAL_MS);
   const intervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.floor(intervalRaw) : 15000;
-  const batchLimit = args.limit === null ? 4 : Math.max(1, args.limit);
+  const batchLimit = args.limit === null ? 100 : Math.max(1, args.limit);
   const stats = service.startWorker({ intervalMs, batchLimit });
   console.log(JSON.stringify(stats));
   const keepAlive = setInterval(() => {}, 60_000);

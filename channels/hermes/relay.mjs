@@ -5,17 +5,21 @@ import { join } from 'node:path';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const LOOPBACK_PORT = 18090;
-const PUBLIC_HOST = '0.0.0.0';
+const PUBLIC_HOST = process.env.WB_RELAY_HOST || '127.0.0.1';
 const PUBLIC_PORT = 8081;
 const HERMES_URL = 'http://127.0.0.1:18090';
 const SESSION_KEY_RE = /^[0-9a-f]{64}$/;
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant']);
 const FORBIDDEN_BODY_FIELDS = ['tools', 'functions', 'tool_choice', 'parallel_tool_calls'];
 const FORBIDDEN_MESSAGE_FIELDS = ['tool_calls', 'function_call'];
+const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
+const REASONING_LEVELS = new Set(['none', 'low', 'medium', 'high']);
+const CAPABILITY_MODES = new Set(['restricted', 'work_assist', 'learning_generate']);
+const MAX_CATALOG_MODELS = 400;
 const CONTROL_OR_SPACE_RE = /[\s\u0000-\u001f\u007f]/;
 const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/;
-const MAX_IMAGE_CHARS = 520_000;
-const MAX_TOTAL_IMAGE_CHARS = 900_000;
+const MAX_IMAGE_CHARS = 1_500_000;
+const MAX_TOTAL_IMAGE_CHARS = 3_500_000;
 const MAX_IMAGES_PER_MESSAGE = 4;
 const ONLINE_WINDOW_MS = 40_000;
 const liveRelays = new Set();
@@ -334,12 +338,91 @@ function readJsonBody(req, maxBytes, timeoutMs) {
   });
 }
 
+function validateCatalogPayload(body) {
+  if (!isPlainObject(body)) return null;
+  if (!Array.isArray(body.models) || body.models.length > MAX_CATALOG_MODELS) return null;
+  let defaultModel = '';
+  if (body.defaultModel !== undefined && body.defaultModel !== null) {
+    if (typeof body.defaultModel !== 'string') return null;
+    const trimmed = body.defaultModel.trim();
+    if (trimmed.length > 0) {
+      if (trimmed.length > 120 || trimmed.includes('..') || !MODEL_ID_RE.test(trimmed)) return null;
+      defaultModel = trimmed;
+    }
+  }
+  const models = [];
+  const seen = new Set();
+  for (const raw of body.models) {
+    let entry;
+    if (typeof raw === 'string') {
+      entry = { id: raw.trim(), label: '', group: '', tags: [] };
+    } else if (isPlainObject(raw)) {
+      if (typeof raw.id !== 'string') return null;
+      const id = raw.id.trim();
+      let label = '';
+      if (raw.label !== undefined && raw.label !== null) {
+        if (typeof raw.label !== 'string') return null;
+        label = raw.label.trim().slice(0, 120);
+      }
+      let group = '';
+      if (raw.group !== undefined && raw.group !== null) {
+        if (typeof raw.group !== 'string') return null;
+        group = raw.group.trim().slice(0, 80);
+      }
+      let tags = [];
+      if (raw.tags !== undefined && raw.tags !== null) {
+        if (!Array.isArray(raw.tags)) return null;
+        tags = [];
+        for (const tag of raw.tags.slice(0, 20)) {
+          if (typeof tag !== 'string') return null;
+          const value = tag.trim().slice(0, 60);
+          if (value && !tags.includes(value)) tags.push(value);
+        }
+      }
+      entry = { id, label, group, tags };
+    } else {
+      return null;
+    }
+    if (entry.id.length === 0 || entry.id.length > 120 || entry.id.includes('..') || !MODEL_ID_RE.test(entry.id)) {
+      return null;
+    }
+    if (!entry.label) entry.label = entry.id;
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    models.push(entry);
+  }
+  return { defaultModel, models };
+}
+
 function validateChatPayload(body, config) {
   if (!isPlainObject(body)) return null;
   if (body.model !== 'hermes-agent') return null;
   if (body.stream !== false) return null;
   for (const key of FORBIDDEN_BODY_FIELDS) {
     if (hasOwn(body, key)) return null;
+  }
+  let wbModel;
+  if (hasOwn(body, 'wb_model')) {
+    if (
+      typeof body.wb_model !== 'string'
+      || body.wb_model.length === 0
+      || body.wb_model.length > 120
+      || body.wb_model.includes('..')
+      || !MODEL_ID_RE.test(body.wb_model)
+    ) {
+      return null;
+    }
+    wbModel = body.wb_model;
+  }
+  let wbReasoning;
+  if (hasOwn(body, 'wb_reasoning')) {
+    if (typeof body.wb_reasoning !== 'string' || !REASONING_LEVELS.has(body.wb_reasoning)) return null;
+    wbReasoning = body.wb_reasoning;
+  }
+  let wbCapability;
+  if (hasOwn(body, 'wb_capability')) {
+    if (typeof body.wb_capability !== 'string' || !CAPABILITY_MODES.has(body.wb_capability)) return null;
+    wbCapability = body.wb_capability;
   }
   if (!Array.isArray(body.messages)) return null;
   if (body.messages.length === 0 || body.messages.length > config.maxMessages) return null;
@@ -371,7 +454,7 @@ function validateChatPayload(body, config) {
     }
     messages.push({ role: raw.role, content });
   }
-  return messages;
+  return { messages, wbModel, wbReasoning, wbCapability };
 }
 
 export function createRelay(options = {}) {
@@ -387,9 +470,9 @@ export function createRelay(options = {}) {
     requestTimeoutMs: intOption(options.requestTimeoutMs, 55_000),
     takeTimeoutMs: intOption(options.takeTimeoutMs, 15_000),
     bodyTimeoutMs: intOption(options.bodyTimeoutMs, 10_000),
-    maxBodyBytes: intOption(options.maxBodyBytes, 1024 * 1024),
+    maxBodyBytes: intOption(options.maxBodyBytes, 5 * 1024 * 1024),
     maxMessages: intOption(options.maxMessages, 64),
-    maxMessageChars: intOption(options.maxMessageChars, 65_536),
+    maxMessageChars: intOption(options.maxMessageChars, 120_000),
     maxReplyChars: intOption(options.maxReplyChars, 262_144),
     maxTasks: intOption(options.maxTasks, 128),
     maxQueue: intOption(options.maxQueue, 100),
@@ -409,10 +492,24 @@ export function createRelay(options = {}) {
   let actualLoopbackPort = null;
   let actualPublicPort = null;
   let lastAgentTakeAt = 0;
+  let catalog = { defaultModel: '', models: [], updatedAt: '' };
 
   const tasks = new Map();
   const queue = [];
   const waiters = [];
+
+  function cloneCatalog() {
+    return {
+      defaultModel: catalog.defaultModel,
+      models: catalog.models.map(entry => ({
+        id: entry.id,
+        label: entry.label,
+        group: entry.group,
+        tags: entry.tags.slice(),
+      })),
+      updatedAt: catalog.updatedAt,
+    };
+  }
 
   function checkBearer(req, expectedDigest) {
     const header = req.headers.authorization;
@@ -480,11 +577,21 @@ export function createRelay(options = {}) {
     }
     task.state = 'delivered';
     task.deliveredAt = Date.now();
-    const ok = sendJson(res, 200, {
+    const payload = {
       id: task.id,
       session: task.session,
       messages: task.messages,
-    });
+    };
+    if (task.wbModel !== undefined && task.wbModel !== null && task.wbModel !== '') {
+      payload.wb_model = task.wbModel;
+    }
+    if (task.wbReasoning !== undefined && task.wbReasoning !== null && task.wbReasoning !== '') {
+      payload.wb_reasoning = task.wbReasoning;
+    }
+    if (task.wbCapability && task.wbCapability !== 'restricted') {
+      payload.wb_capability = task.wbCapability;
+    }
+    const ok = sendJson(res, 200, payload);
     if (!ok) {
       task.state = 'cancelled';
       if (task.timer) {
@@ -520,7 +627,7 @@ export function createRelay(options = {}) {
     });
   }
 
-  function enqueueTask({ session, messages, res }) {
+  function enqueueTask({ session, messages, wbModel, wbReasoning, wbCapability, res }) {
     if (closing) {
       sendError(res, 503, 'shutting down', 'server_error');
       return;
@@ -530,17 +637,25 @@ export function createRelay(options = {}) {
       return;
     }
 
+    const timeoutMs = wbCapability === 'learning_generate'
+      ? Math.max(config.requestTimeoutMs, 240_000)
+      : wbCapability === 'work_assist'
+        ? Math.max(config.requestTimeoutMs, 95_000)
+        : config.requestTimeoutMs;
     const task = {
       id: randomUUID(),
       session,
       messages,
+      wbModel,
+      wbReasoning,
+      wbCapability,
       res,
       state: 'pending',
-      deadlineAt: Date.now() + config.requestTimeoutMs,
+      deadlineAt: Date.now() + timeoutMs,
       deliveredAt: 0,
       timer: null,
     };
-    task.timer = setTimeout(() => expireTask(task), config.requestTimeoutMs);
+    task.timer = setTimeout(() => expireTask(task), timeoutMs);
     tasks.set(task.id, task);
     queue.push(task);
     res.on('close', () => {
@@ -621,8 +736,20 @@ export function createRelay(options = {}) {
 
   async function handleLoopback(req, res) {
     const path = pathOnly(req.url);
-    if (path !== '/v1/chat/completions') {
+    if (path !== '/v1/chat/completions' && path !== '/catalog') {
       sendError(res, 404, 'not found');
+      return;
+    }
+    if (path === '/catalog') {
+      if (req.method !== 'GET') {
+        sendError(res, 405, 'method not allowed', 'invalid_request_error', { Allow: 'GET' });
+        return;
+      }
+      if (!checkBearer(req, appDigest)) {
+        sendError(res, 401, 'unauthorized', 'authentication_error');
+        return;
+      }
+      sendJson(res, 200, cloneCatalog());
       return;
     }
     if (req.method !== 'POST') {
@@ -658,13 +785,20 @@ export function createRelay(options = {}) {
       return;
     }
 
-    const messages = validateChatPayload(bodyResult.value, config);
-    if (!messages) {
+    const parsed = validateChatPayload(bodyResult.value, config);
+    if (!parsed) {
       sendError(res, 400, 'invalid request');
       return;
     }
 
-    enqueueTask({ session, messages, res });
+    enqueueTask({
+      session,
+      messages: parsed.messages,
+      wbModel: parsed.wbModel,
+      wbReasoning: parsed.wbReasoning,
+      wbCapability: parsed.wbCapability,
+      res,
+    });
   }
 
   async function handleTake(req, res) {
@@ -746,9 +880,33 @@ export function createRelay(options = {}) {
     sendJson(res, 200, { ok: true });
   }
 
+  async function handleCatalog(req, res) {
+    const bodyResult = await readJsonBody(req, config.maxBodyBytes, config.bodyTimeoutMs);
+    if (!bodyResult.ok) {
+      sendError(res, bodyResult.status, bodyErrorStatus(bodyResult.status));
+      return;
+    }
+    if (res.destroyed || res.writableEnded) return;
+    if (closing) {
+      sendError(res, 503, 'shutting down', 'server_error');
+      return;
+    }
+    const normalized = validateCatalogPayload(bodyResult.value);
+    if (!normalized) {
+      sendError(res, 400, 'invalid request');
+      return;
+    }
+    catalog = {
+      defaultModel: normalized.defaultModel,
+      models: normalized.models,
+      updatedAt: new Date().toISOString(),
+    };
+    sendJson(res, 200, { ok: true, ...cloneCatalog() });
+  }
+
   async function handlePublic(req, res) {
     const path = pathOnly(req.url);
-    if (path !== '/take' && path !== '/reply') {
+    if (path !== '/take' && path !== '/reply' && path !== '/catalog') {
       sendError(res, 404, 'not found');
       return;
     }
@@ -762,8 +920,10 @@ export function createRelay(options = {}) {
     }
     if (path === '/take') {
       await handleTake(req, res);
-    } else {
+    } else if (path === '/reply') {
       await handleReply(req, res);
+    } else {
+      await handleCatalog(req, res);
     }
   }
 
@@ -802,7 +962,7 @@ export function createRelay(options = {}) {
     server.headersTimeout = 10_000;
     server.keepAliveTimeout = 5_000;
     server.requestTimeout =
-      Math.max(config.requestTimeoutMs, config.takeTimeoutMs, config.bodyTimeoutMs) + 10_000;
+      Math.max(config.requestTimeoutMs, 240_000, config.takeTimeoutMs, config.bodyTimeoutMs) + 15_000;
     server.maxHeadersCount = 100;
     return server;
   }
@@ -839,7 +999,14 @@ export function createRelay(options = {}) {
     isOnline() {
       if (!started || closing || lastAgentTakeAt === 0) return false;
       const elapsed = Date.now() - lastAgentTakeAt;
-      return elapsed >= 0 && elapsed <= config.onlineWindowMs;
+      if (elapsed >= 0 && elapsed <= config.onlineWindowMs) return true;
+      for (const task of tasks.values()) {
+        if (task.state === 'delivered' && Date.now() < task.deadlineAt) return true;
+      }
+      return false;
+    },
+    getCatalog() {
+      return cloneCatalog();
     },
     async start() {
       if (closing) throw new Error('relay: closed');
@@ -935,6 +1102,34 @@ export function isRelayOnline() {
     if (relay.isOnline()) return true;
   }
   return false;
+}
+
+export function getRelayCatalog() {
+  let best = { defaultModel: '', models: [], updatedAt: '' };
+  for (const relay of liveRelays) {
+    let current;
+    try {
+      current = relay.getCatalog();
+    } catch {
+      continue;
+    }
+    if (!current) continue;
+    if (current.updatedAt && (!best.updatedAt || current.updatedAt > best.updatedAt)) {
+      best = current;
+    } else if (!best.updatedAt && current.models.length > 0 && best.models.length === 0) {
+      best = current;
+    }
+  }
+  return {
+    defaultModel: best.defaultModel,
+    models: best.models.map(entry => ({
+      id: entry.id,
+      label: entry.label,
+      group: entry.group,
+      tags: Array.isArray(entry.tags) ? entry.tags.slice() : [],
+    })),
+    updatedAt: best.updatedAt,
+  };
 }
 
 if (process.env.WB_RELAY_DIR) {

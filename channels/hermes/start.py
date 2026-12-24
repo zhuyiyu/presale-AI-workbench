@@ -15,6 +15,7 @@ keys=Path(os.environ['WB_TEST_KEYS']) if '--local' in sys.argv else Path(os.envi
 key=(keys/'agent').read_text().strip()
 if len(key)<32:raise RuntimeError('agent credential')
 with tempfile.TemporaryDirectory(prefix='wb-run-',dir=os.environ.get('TMPDIR')) as d:
-    env=dict(HOME=d,HERMES_HOME=d,TMPDIR=d,PATH='/usr/bin:/bin',PYTHONPATH=f'{repo}:{root}',WB_AGENT_KEY=key,WB_MODEL_BASE_URL=base_url,WB_MODEL_KEY=api_key,WB_MODEL=model_name,LANG='C.UTF-8',TZ=os.environ.get('TZ','UTC'),NO_PROXY='*')
+    sources_default=str((root/'learning-sources.example.json').resolve())
+    env=dict(HOME=d,HERMES_HOME=d,TMPDIR=d,PATH='/usr/bin:/usr/sbin:/bin',PYTHONPATH=f'{repo}:{root}',WB_AGENT_KEY=key,WB_MODEL_BASE_URL=base_url,WB_MODEL_KEY=api_key,WB_MODEL=model_name,WB_USER_HOME=str(home),WB_LEARNING_SOURCES=os.environ.get('WB_LEARNING_SOURCES',sources_default),WB_AGENT_DRIVER=os.environ.get('WB_AGENT_DRIVER','hermes'),LANG='C.UTF-8',TZ=os.environ.get('TZ','UTC'),NO_PROXY='*')
     env['WB_RELAY_BASE_URL']=os.environ.get('WB_RELAY_BASE_URL','http://127.0.0.1:8081')
     sys.exit(subprocess.call([str(repo/'venv/bin/python'),'-B',str(root/'worker.py'),*sys.argv[1:]],cwd=d,env=env))

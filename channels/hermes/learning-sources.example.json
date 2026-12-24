@@ -1,0 +1,50 @@
+[
+  {
+    "url": "https://developers.google.com/machine-learning/crash-course/classification/accuracy-precision-recall",
+    "author": "Google",
+    "title": "Classification: Accuracy, recall, precision, and related metrics",
+    "section": "Precision",
+    "anchor": "Classification: Accuracy, recall, precision, and related metrics",
+    "outside": false
+  },
+  {
+    "url": "https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2015.01473/full",
+    "author": "Frontiers in Psychology",
+    "title": "Natural frequencies improve Bayesian reasoning",
+    "section": "Introduction",
+    "anchor": "Natural frequencies improve Bayesian reasoning",
+    "outside": false
+  },
+  {
+    "url": "https://science.nasa.gov/moon/moon-phases/",
+    "author": "NASA",
+    "title": "Moon Phases",
+    "section": "All Moon Phases",
+    "anchor": "Moon Phases",
+    "outside": true
+  },
+  {
+    "url": "https://www.rfc-editor.org/rfc/rfc8289.html",
+    "author": "IETF",
+    "title": "CoDel",
+    "section": "CoDel",
+    "anchor": "CoDel",
+    "outside": false
+  },
+  {
+    "url": "https://science.nasa.gov/mars/facts/",
+    "author": "NASA",
+    "title": "Mars Facts",
+    "section": "Atmosphere",
+    "anchor": "Mars Facts",
+    "outside": true
+  },
+  {
+    "url": "https://developers.google.com/machine-learning/crash-course/overfitting/overfitting",
+    "author": "Google",
+    "title": "Overfitting",
+    "section": "Generalization",
+    "anchor": "Overfitting",
+    "outside": false
+  }
+]

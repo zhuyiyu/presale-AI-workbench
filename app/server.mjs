@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -7,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Documents } from './documents.mjs';
 import { createAiSettings } from './ai-settings.mjs';
 import { createNewsService } from '../plugins/news-reader/news.mjs';
+import { createLearning } from './learning.mjs';
 import { hasAction, listActions, runPersistedAction } from './actions.mjs';
 import { MAX_TOKEN_LENGTH, SESSION_COOKIE, makeGuard, startOps } from './operations.mjs';
 import { getRelayCatalog, isRelayOnline } from './relay.mjs';
@@ -55,6 +57,7 @@ const STATIC_FILES = new Map([
   ['markdown.js', { type: 'text/javascript; charset=utf-8' }],
   ['extras.js', { type: 'text/javascript; charset=utf-8' }],
   ['news.js', { type: 'text/javascript; charset=utf-8' }],
+  ['learning.js', { type: 'text/javascript; charset=utf-8' }],
   ['news.css', { type: 'text/css; charset=utf-8' }],
   ['settings.js', { type: 'text/javascript; charset=utf-8' }],
   ['login.html', { type: 'text/html; charset=utf-8' }],
@@ -435,6 +438,33 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
     getNewsStats: () => (newsEnabled && news ? news.getWorkerStats() : null),
   });
   const news = newsEnabled ? createNewsService({ db, dataDir, env: process.env, aiSettings }) : null;
+  const learningAsk = news
+    ? news.requestHermes
+    : async (scopeKey, slotName, messages) => {
+      const baseUrl = typeof process.env.HERMES_URL === 'string' ? process.env.HERMES_URL.trim() : '';
+      const token = typeof process.env.HERMES_TOKEN === 'string' ? process.env.HERMES_TOKEN.trim() : '';
+      if (!baseUrl || !token) throw new HttpError(503, '助手通道暂未连接', 'not_configured');
+      const slot = aiSettings.resolveSlot(slotName === 'news' ? 'news' : 'chat', {});
+      const body = { model: 'hermes-agent', stream: false, messages };
+      if (slot.model) body.wb_model = slot.model;
+      if (slot.reasoning) body.wb_reasoning = slot.reasoning;
+      const sessionKey = createHash('sha256').update(`wb-learning:${scopeKey}`).digest('hex');
+      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Hermes-Session-Key': sessionKey,
+        },
+        redirect: 'error',
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) throw new HttpError(502, '追问未取得有效回复', 'upstream_error');
+      const data = await res.json();
+      return String(data?.choices?.[0]?.message?.content || '').trim();
+    };
+  const learning = createLearning({ db, dataDir, ask: learningAsk, projects: () => stateStore.get().projects, aiSettings, env: process.env });
   const newsWorkerEnv = process.env;
   const newsWorkerConfigured = newsEnabled
     && typeof newsWorkerEnv.NEWS_DIR === 'string'
@@ -445,6 +475,7 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
     || (newsWorkerEnv.NEWS_WORKER !== '0'
       && (newsWorkerEnv.WB_MODE === 'uat' || newsWorkerEnv.WB_MODE === 'production'));
   if (news && newsWorkerConfigured && newsWorkerEnabled) news.startWorker();
+  if (process.env.HERMES_URL && process.env.HERMES_TOKEN && process.env.WB_LEARNING_WORKER !== '0' && (process.env.WB_MODE === 'uat' || process.env.WB_MODE === 'production')) learning.startWorker();
 
   let closed = false;
   const closeDatabase = () => {
@@ -550,7 +581,7 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
           const pendingInbox = state.inbox.filter(i => i && (!i.status || i.status === 'pending')).length;
           return sendJson(response, 200, {
             ok: true,
-            version: '2.4.2',
+            version: '2.5.4',
             revision: state.revision,
             directWriteEnabled: agentService.isDirectWriteEnabled(),
             channelOnline: isRelayOnline() === true,
@@ -978,6 +1009,12 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
         const saved = stateStore.save(cur.revision, next);
         return sendJson(response, 200, { ok: true, action: 'load', revision: saved.revision });
       }
+      if (pathname.startsWith('/api/learning/')) {
+        const action = pathname.slice('/api/learning/'.length);
+        const read = ['read', 'records', 'status'].includes(action);
+        if (request.method !== (read ? 'GET' : 'POST')) fail(405, 'method not allowed');
+        return sendJson(response, 200, await learning.api(action, read ? { day: url.searchParams.get('day'), id: url.searchParams.get('id') || '' } : await readJsonBody(request)));
+      }
       if (pathname === '/api/news' || pathname.startsWith('/api/news/')) {
         if (!newsEnabled || !news) {
           return sendError(response, new HttpError(404, 'news plugin is disabled (set WB_ENABLE_NEWS=true to enable)', 'plugin_disabled'), isHead);
@@ -1119,6 +1156,7 @@ export function createApp(dir = process.env.DATA_DIR || DEFAULT_DATA_DIR) {
   };
   server.on('close', () => {
     let workerStopped;
+    try { learning.stopWorker?.(); } catch { /* ignore */ }
     try { workerStopped = news ? news.stopWorker() : Promise.resolve(); } catch { workerStopped = Promise.resolve(); }
     let running;
     try { running = ops.stop(); } catch { running = Promise.resolve(); }

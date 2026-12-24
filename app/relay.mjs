@@ -14,6 +14,7 @@ const FORBIDDEN_BODY_FIELDS = ['tools', 'functions', 'tool_choice', 'parallel_to
 const FORBIDDEN_MESSAGE_FIELDS = ['tool_calls', 'function_call'];
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
 const REASONING_LEVELS = new Set(['none', 'low', 'medium', 'high']);
+const CAPABILITY_MODES = new Set(['restricted', 'work_assist', 'learning_generate']);
 const MAX_CATALOG_MODELS = 400;
 const CONTROL_OR_SPACE_RE = /[\s\u0000-\u001f\u007f]/;
 const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -418,6 +419,11 @@ function validateChatPayload(body, config) {
     if (typeof body.wb_reasoning !== 'string' || !REASONING_LEVELS.has(body.wb_reasoning)) return null;
     wbReasoning = body.wb_reasoning;
   }
+  let wbCapability;
+  if (hasOwn(body, 'wb_capability')) {
+    if (typeof body.wb_capability !== 'string' || !CAPABILITY_MODES.has(body.wb_capability)) return null;
+    wbCapability = body.wb_capability;
+  }
   if (!Array.isArray(body.messages)) return null;
   if (body.messages.length === 0 || body.messages.length > config.maxMessages) return null;
 
@@ -448,7 +454,7 @@ function validateChatPayload(body, config) {
     }
     messages.push({ role: raw.role, content });
   }
-  return { messages, wbModel, wbReasoning };
+  return { messages, wbModel, wbReasoning, wbCapability };
 }
 
 export function createRelay(options = {}) {
@@ -576,8 +582,15 @@ export function createRelay(options = {}) {
       session: task.session,
       messages: task.messages,
     };
-    if (task.wbModel) payload.wb_model = task.wbModel;
-    if (task.wbReasoning) payload.wb_reasoning = task.wbReasoning;
+    if (task.wbModel !== undefined && task.wbModel !== null && task.wbModel !== '') {
+      payload.wb_model = task.wbModel;
+    }
+    if (task.wbReasoning !== undefined && task.wbReasoning !== null && task.wbReasoning !== '') {
+      payload.wb_reasoning = task.wbReasoning;
+    }
+    if (task.wbCapability && task.wbCapability !== 'restricted') {
+      payload.wb_capability = task.wbCapability;
+    }
     const ok = sendJson(res, 200, payload);
     if (!ok) {
       task.state = 'cancelled';
@@ -614,7 +627,7 @@ export function createRelay(options = {}) {
     });
   }
 
-  function enqueueTask({ session, messages, wbModel, wbReasoning, res }) {
+  function enqueueTask({ session, messages, wbModel, wbReasoning, wbCapability, res }) {
     if (closing) {
       sendError(res, 503, 'shutting down', 'server_error');
       return;
@@ -624,19 +637,25 @@ export function createRelay(options = {}) {
       return;
     }
 
+    const timeoutMs = wbCapability === 'learning_generate'
+      ? Math.max(config.requestTimeoutMs, 240_000)
+      : wbCapability === 'work_assist'
+        ? Math.max(config.requestTimeoutMs, 95_000)
+        : config.requestTimeoutMs;
     const task = {
       id: randomUUID(),
       session,
       messages,
       wbModel,
       wbReasoning,
+      wbCapability,
       res,
       state: 'pending',
-      deadlineAt: Date.now() + config.requestTimeoutMs,
+      deadlineAt: Date.now() + timeoutMs,
       deliveredAt: 0,
       timer: null,
     };
-    task.timer = setTimeout(() => expireTask(task), config.requestTimeoutMs);
+    task.timer = setTimeout(() => expireTask(task), timeoutMs);
     tasks.set(task.id, task);
     queue.push(task);
     res.on('close', () => {
@@ -777,6 +796,7 @@ export function createRelay(options = {}) {
       messages: parsed.messages,
       wbModel: parsed.wbModel,
       wbReasoning: parsed.wbReasoning,
+      wbCapability: parsed.wbCapability,
       res,
     });
   }
@@ -942,7 +962,7 @@ export function createRelay(options = {}) {
     server.headersTimeout = 10_000;
     server.keepAliveTimeout = 5_000;
     server.requestTimeout =
-      Math.max(config.requestTimeoutMs, config.takeTimeoutMs, config.bodyTimeoutMs) + 10_000;
+      Math.max(config.requestTimeoutMs, 240_000, config.takeTimeoutMs, config.bodyTimeoutMs) + 15_000;
     server.maxHeadersCount = 100;
     return server;
   }
@@ -979,7 +999,11 @@ export function createRelay(options = {}) {
     isOnline() {
       if (!started || closing || lastAgentTakeAt === 0) return false;
       const elapsed = Date.now() - lastAgentTakeAt;
-      return elapsed >= 0 && elapsed <= config.onlineWindowMs;
+      if (elapsed >= 0 && elapsed <= config.onlineWindowMs) return true;
+      for (const task of tasks.values()) {
+        if (task.state === 'delivered' && Date.now() < task.deadlineAt) return true;
+      }
+      return false;
     },
     getCatalog() {
       return cloneCatalog();

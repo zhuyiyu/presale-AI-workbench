@@ -1457,8 +1457,8 @@ const SUGGESTION_SCHEMA = `{
       "status": "todo|doing|done（可选）",
       "due": "YYYY-MM-DD 或空（可选）",
       "followUp": "YYYY-MM-DD 或空（可选）",
-      "waiting": "true|false（可选）",
-      "waitingFor": "等待对象或空（可选）",
+      "waiting": false,
+      "waitingFor": "等待对象（可选；未提及不要输出）",
       "delayReason": "调整或顺延原因（可选）"
     },
     {
@@ -1486,7 +1486,7 @@ const SUGGESTION_SCHEMA = `{
       "progress": "更新后的进展描述（建议 stage 时仍须保留具体描述）",
       "nextStep": "下一步计划（可仅更新进展/下一步，不提供 stage）",
       "status": "active|paused|archived（可选，严格取值）",
-      "waiting": "true|false（可选）",
+      "waiting": false,
       "waitingFor": "等待对象（可选；未提及不要输出）",
       "followUp": "YYYY-MM-DD 或空（可选）",
       "due": "YYYY-MM-DD 或空（可选）",
@@ -1495,7 +1495,7 @@ const SUGGESTION_SCHEMA = `{
       "risk": "低|中|高|紧急（可选）",
       "owner": "负责人（可选）",
       "client": "客户（可选）",
-      "completeTasks": "true|false（可选，默认 false；只有用户明确要求完成关联任务时才为 true）",
+      "completeTasks": false,
       "completeTaskIds": ["可选，同项目任务 id；仅在用户明确点名要完成的任务时提供"]
     },
     {
@@ -1551,7 +1551,7 @@ function formatStructuredInstructions({ weekly = false } = {}) {
   const weeklyPart = weekly
     ? `\n当前为周报生成：请在 JSON 中额外提供 "report" 字段（可直接保存的 Markdown 周报草稿）；如同时有任务/项目建议也放入 suggestions。`
     : '';
-  return `请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要额外解释），格式如下：\n${SUGGESTION_SCHEMA}${weeklyPart}\n\n${formatStageTemplateRules()}\n\n规则：\n1. 所有变更只能作为 suggestions 提出，系统会放入收件箱由用户逐条或批量确认，禁止声称已经写入工作台，确认前不得写入项目。\n2. 只能引用上下文中存在的 projectId / taskId；不确定时省略或不要生成该条建议。\n3. 日期用 YYYY-MM-DD，时间用 HH:MM。没有建议时 suggestions 返回空数组。\n4. 不要复述密钥、令牌或未提供的敏感内容。\n5. create_project 的 projectType 必须是四种项目类型之一；stage 若提供必须严格属于该 projectType 的模板阶段，不得默认取第一个阶段；projectType 或 stage 不合法的建议不要输出。\n6. project_progress 的 stage 若提供必须严格属于目标项目现有类型的模板阶段；可同时建议 stage 并保留具体进展描述在 progress，也允许不提供 stage 仅更新 progress/nextStep。支持的可选字段只有 stage/progress/nextStep/status(active|paused|archived)/waiting/waitingFor/followUp/due/bidDue/priority/risk/owner/client 以及显式完成关联任务的 completeTasks/completeTaskIds；未提到的字段不要输出（系统会保留原值），严禁编造日期或非法枚举。归档会清空等待状态。只有用户明确要求时才输出 completeTasks/completeTaskIds，默认绝不连带完成关联任务。\n7. 严格保持当前作用域隔离，不得把其他项目的客户、进展、文档或阶段信息带入当前上下文或建议。\n8. 全局会话中，可以直接基于上下文 activeProjects、openTasks（以及用户明确点名时额外标记的 mentionedProjects）为对应项目和任务生成 create_task、update_task（含修改 module 模块、title 标题等）或 project_progress 建议，必须使用上下文中的精确 projectId / taskId，不得把任务串到其他项目。遇到未知、重名或未出现在上下文中的项目时不要猜测、不要静默取第一个、不要生成 create_project 冒充新建，应向用户澄清。`;
+  return `请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要额外解释），格式如下：\n${SUGGESTION_SCHEMA}${weeklyPart}\n\n${formatStageTemplateRules()}\n\n规则：\n1. 所有变更只能作为 suggestions 提出，系统会放入收件箱由用户逐条或批量确认，禁止声称已经写入工作台，确认前不得写入项目。\n2. 只能引用上下文中存在的 projectId / taskId；不确定时省略或不要生成该条建议。\n3. 日期用 YYYY-MM-DD，时间用 HH:MM。waiting / completeTasks 等布尔字段必须使用 JSON 布尔值 true/false，不要写成字符串。没有建议时 suggestions 返回空数组。\n4. 不要复述密钥、令牌或未提供的敏感内容。\n5. create_project 的 projectType 必须是四种项目类型之一；stage 若提供必须严格属于该 projectType 的模板阶段，不得默认取第一个阶段；projectType 或 stage 不合法的建议不要输出。\n6. project_progress 的 stage 若提供必须严格属于目标项目现有类型的模板阶段；可同时建议 stage 并保留具体进展描述在 progress，也允许不提供 stage 仅更新 progress/nextStep。支持的可选字段只有 stage/progress/nextStep/status(active|paused|archived)/waiting(布尔)/waitingFor/followUp/due/bidDue/priority/risk/owner/client 以及显式完成关联任务的 completeTasks(布尔)/completeTaskIds；未提到的字段不要输出（系统会保留原值），严禁编造日期或非法枚举。归档会清空等待状态。只有用户明确要求时才输出 completeTasks/completeTaskIds，默认绝不连带完成关联任务。\n7. 严格保持当前作用域隔离，不得把其他项目的客户、进展、文档或阶段信息带入当前上下文或建议。\n8. 全局会话中，可以直接基于上下文 activeProjects、openTasks（以及用户明确点名时额外标记的 mentionedProjects）为对应项目和任务生成 create_task、update_task（含修改 module 模块、title 标题等）或 project_progress 建议，必须使用上下文中的精确 projectId / taskId，不得把任务串到其他项目。遇到未知、重名或未出现在上下文中的项目时不要猜测、不要静默取第一个、不要生成 create_project 冒充新建，应向用户澄清。`;
 }
 
 const HUMAN_READABLE_STYLE_RULES = [
@@ -1595,6 +1595,16 @@ function formatPolicyInstructions(mode, policy = { allowTaskAdjust: true, allowG
   return '';
 }
 
+const CHAT_SMART_SUGGESTION_RULES = [
+  '聊天智能建议规则（必须严格遵守）：',
+  '- 用户明确陈述项目进展、阶段变化、等待/阻塞事项（例如“方案完成了，偏离表还要等厂商材料”），或明确要求新增/调整任务、记录变化、请求建议与下一步安排时，必须在 suggestions 中主动给出对应的结构化建议卡（project_progress / update_task / create_task 等），不能只回复文字；所有变更仍只进入待确认收件箱，确认前不得改动业务数据。',
+  '- 普通咨询、解释说明、闲聊，或用户明确拒绝修改、只要文字回答时，suggestions 必须为空数组，只回复文字，不生成卡片，也不声称已生成建议卡、已放入收件箱或已写入工作台。',
+  '- 用户指代不明确（如“那个项目”“改一下”“继续”等无法唯一确定对象）时先追问澄清，不猜测、不生成卡片；遇到未知、重名或未出现在上下文中的项目不要静默选择或编造。',
+  '- 不重复生成与已有任务或待确认收件箱相同、语义相近的卡片；同一轮不重复出卡；没有实际变化时不出卡。',
+  '- 严守当前作用域与隐私隔离，不引用被屏蔽项目或未提供的客户、负责人、文档、随手记内容，不编造未提供的字段。',
+  '- 所有 waiting 字段必须是 JSON 布尔值 true/false（不是字符串），日期用 YYYY-MM-DD。',
+].join('\n');
+
 function buildChatSystemPrompt(context, mode = 'chat', policy = null) {
   const effectivePolicy = policy || (context && context.todayPolicy) || {
     allowTaskAdjust: true,
@@ -1614,7 +1624,8 @@ function buildChatSystemPrompt(context, mode = 'chat', policy = null) {
     ? `当前作用域：项目会话（projectId=${context.scope.projectId}）。`
     : '当前作用域：全局会话（未绑定项目）。';
   const policyText = formatPolicyInstructions(mode, effectivePolicy);
-  return `${modeLine}\n${scopeLine}${context.scope && context.scope.instructions ? `\n${context.scope.instructions}` : ''}${policyText ? `\n\n${policyText}` : ''}\n\n${HUMAN_READABLE_STYLE_RULES}\n\n${formatStructuredInstructions({ weekly: mode === 'weekly' })}\n\n受控上下文（唯一可用的工作台数据）：\n${JSON.stringify(context)}`;
+  const smartText = mode === 'chat' ? `\n\n${CHAT_SMART_SUGGESTION_RULES}` : '';
+  return `${modeLine}\n${scopeLine}${context.scope && context.scope.instructions ? `\n${context.scope.instructions}` : ''}${policyText ? `\n\n${policyText}` : ''}${smartText}\n\n${HUMAN_READABLE_STYLE_RULES}\n\n${formatStructuredInstructions({ weekly: mode === 'weekly' })}\n\n受控上下文（唯一可用的工作台数据）：\n${JSON.stringify(context)}`;
 }
 
 function projectSessionKey(projectId) {
@@ -1643,12 +1654,15 @@ function extractReply(data) {
 async function requestHermes(config, projectId, messages, modelOpts = {}) {
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
+  const wbCapability = modelOpts && typeof modelOpts.capability === 'string' ? modelOpts.capability.trim() : '';
+  const timeoutMs = wbCapability === 'work_assist' ? 100_000 : 60_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const requestBody = { model: 'hermes-agent', messages, stream: false };
   const wbModel = modelOpts && typeof modelOpts.model === 'string' ? modelOpts.model.trim() : '';
   const wbReasoning = modelOpts && typeof modelOpts.reasoning === 'string' ? modelOpts.reasoning.trim() : '';
   if (wbModel) requestBody.wb_model = wbModel;
   if (wbReasoning) requestBody.wb_reasoning = wbReasoning;
+  if (wbCapability && wbCapability !== 'restricted') requestBody.wb_capability = wbCapability;
   try {
     let response;
     try {
@@ -1968,12 +1982,28 @@ function parseCompletionSource(source) {
   return { present: true, requested: false, allTasks: false, taskIds: [] };
 }
 
+function parseStrictBoolean(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text === 'true') return true;
+    if (text === 'false') return false;
+  }
+  return null;
+}
+
 function normalizeTaskPayload(state, src, scopeProjectId) {
   const title = cleanString(src.title ?? src.name ?? src.task, 240);
   if (!title) return null;
   const projectIdRaw = hasOwn(src, 'projectId') ? src.projectId : hasOwn(src, 'pid') ? src.pid : scopeProjectId;
   const projectId = resolveProjectId(state, projectIdRaw, scopeProjectId);
   const waitingFor = cleanString(src.waitingFor ?? src.waiting_for, 200);
+  let waitingFlag = false;
+  if (hasOwn(src, 'waiting')) {
+    const parsedWaiting = parseStrictBoolean(src.waiting);
+    if (parsedWaiting === null) return null;
+    waitingFlag = parsedWaiting;
+  }
   const scheduledDate = normalizeDate(src.scheduledDate || src.scheduled_date);
   const scheduledStart = scheduledDate ? normalizeTime(src.scheduledStart || src.scheduled_start) : '';
   let scheduledEnd = scheduledDate ? normalizeTime(src.scheduledEnd || src.scheduled_end) : '';
@@ -1987,7 +2017,7 @@ function normalizeTaskPayload(state, src, scopeProjectId) {
     status,
     due: normalizeDate(src.due || src.dueDate || src.due_date),
     followUp: normalizeDate(src.followUp || src.followUpDate || src.follow_up),
-    waiting: Boolean(src.waiting) || Boolean(waitingFor),
+    waiting: waitingFlag || Boolean(waitingFor),
     waitingFor,
     scheduledDate,
     scheduledStart,
@@ -2082,8 +2112,9 @@ function normalizeSuggestion(state, raw, scopeProjectId = '') {
       changeCount += 1;
     }
     if (hasOwn(source, 'waiting')) {
-      if (typeof source.waiting !== 'boolean') return null;
-      payload.waiting = source.waiting;
+      const parsedWaiting = parseStrictBoolean(source.waiting);
+      if (parsedWaiting === null) return null;
+      payload.waiting = parsedWaiting;
       changeCount += 1;
     }
     const waitForField = firstSourceField(source, ['waitingFor', 'waiting_for']);
@@ -2145,6 +2176,12 @@ function normalizeSuggestion(state, raw, scopeProjectId = '') {
     if (rawStage && !stages.includes(rawStage)) return null;
     const stage = rawStage;
     const waitingFor = cleanString(source.waitingFor ?? source.waiting_for, 200);
+    let createWaiting = false;
+    if (hasOwn(source, 'waiting')) {
+      const parsedWaiting = parseStrictBoolean(source.waiting);
+      if (parsedWaiting === null) return null;
+      createWaiting = parsedWaiting;
+    }
     const payload = {
       name,
       client: cleanString(source.client, 200),
@@ -2156,7 +2193,7 @@ function normalizeSuggestion(state, raw, scopeProjectId = '') {
       status: normalizeProjectStatus(source.status, 'active'),
       due: normalizeDate(source.due || source.dueDate),
       bidDue: normalizeDate(source.bidDue || source.bid_due),
-      waiting: Boolean(source.waiting) || Boolean(waitingFor),
+      waiting: createWaiting || Boolean(waitingFor),
       waitingFor,
       followUp: normalizeDate(source.followUp || source.follow_up),
       progress: cleanString(source.progress ?? source.text ?? source.description, 4000),
@@ -2211,8 +2248,9 @@ function normalizeSuggestion(state, raw, scopeProjectId = '') {
     }
 
     if (hasOwn(source, 'waiting')) {
-      if (typeof source.waiting !== 'boolean') return null;
-      payload.waiting = source.waiting;
+      const parsedWaiting = parseStrictBoolean(source.waiting);
+      if (parsedWaiting === null) return null;
+      payload.waiting = parsedWaiting;
       changeCount += 1;
     }
 
@@ -2756,6 +2794,161 @@ function hasDuplicateProjectTask(state, created, projectId, title) {
   return false;
 }
 
+function stableSerialize(value) {
+  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableSerialize(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+function suggestionFingerprint(normalized) {
+  if (!normalized || !isPlainObject(normalized)) return '';
+  const type = normalized.type || '';
+  const payload = isPlainObject(normalized.payload) ? normalized.payload : {};
+  return `${type}:${stableSerialize(payload)}`;
+}
+
+function inboxItemFingerprint(item) {
+  if (!item || !isPlainObject(item)) return '';
+  const type = item.type || item.suggestionType || item.kind || '';
+  const payload = isPlainObject(item.payload) ? item.payload : {};
+  return `${type}:${stableSerialize(payload)}`;
+}
+
+function hasPendingInboxDuplicate(state, projectId, fingerprint) {
+  if (!fingerprint || !Array.isArray(state && state.inbox)) return false;
+  for (const item of state.inbox) {
+    if (!isPlainObject(item) || (item.status && item.status !== 'pending')) continue;
+    const scope = typeof item.scopeProjectId === 'string'
+      ? item.scopeProjectId
+      : isPlainObject(item.source) && typeof item.source.projectId === 'string'
+        ? item.source.projectId
+        : '';
+    if ((scope || '') !== (projectId || '')) continue;
+    if (inboxItemFingerprint(item) === fingerprint) return true;
+  }
+  return false;
+}
+
+function hasEffectiveSuggestionChange(normalized) {
+  if (!normalized) return false;
+  if (normalized.type === 'update_task') {
+    return Array.isArray(normalized.changes) && normalized.changes.length > 0;
+  }
+  if (normalized.type === 'project_progress') {
+    if (normalized.payload && normalized.payload.completeTasks === true) return true;
+    const changes = Array.isArray(normalized.changes) ? normalized.changes : [];
+    return changes.some(change => {
+      if (!change || change.field === 'stage' && !change.after) return false;
+      if (change.field === 'waiting') return Boolean(change.before) !== Boolean(change.after);
+      return String(change.before ?? '') !== String(change.after ?? '');
+    });
+  }
+  return true;
+}
+
+function selectInboxSuggestions(state, suggestions, options = {}) {
+  const sourceKind = options.sourceKind || '';
+  const projectId = options.projectId || '';
+  const policy = options.policy || resolveTodayPolicy(state);
+  const maxItems = Number.isSafeInteger(options.maxItems) ? options.maxItems : (sourceKind === 'today' ? 4 : 20);
+  const accepted = [];
+  const reasons = {};
+  let filteredCount = 0;
+  let top3Count = 0;
+  let gapCreateTaskCount = 0;
+  const seenUpdateTaskIds = new Set();
+  const seenFingerprints = new Set();
+  const list = Array.isArray(suggestions) ? suggestions : [];
+  const filter = reason => {
+    filteredCount += 1;
+    reasons[reason] = (reasons[reason] || 0) + 1;
+  };
+
+  for (const raw of list) {
+    const normalized = normalizeSuggestion(state, raw, projectId);
+    if (!normalized) {
+      filter('invalid');
+      continue;
+    }
+
+    const targetPid = normalized.targetProjectId
+      || (normalized.payload && typeof normalized.payload.projectId === 'string' ? normalized.payload.projectId : '');
+    if (targetPid && isEntityPrivacyBlocked(state, targetPid, projectId || '')) {
+      filter('privacy');
+      continue;
+    }
+    if (normalized.type === 'top3' && Array.isArray(normalized.payload?.taskIds)) {
+      const hasPriv = normalized.payload.taskIds.some(tid => {
+        const task = findTask(state, tid);
+        return task && isEntityPrivacyBlocked(state, taskProjectId(task), projectId || '');
+      });
+      if (hasPriv) {
+        filter('privacy');
+        continue;
+      }
+    }
+
+    let rejectedReason = '';
+    if (sourceKind === 'today') {
+      if (normalized.type === 'top3') {
+        if (top3Count >= 1) rejectedReason = 'policy';
+        else top3Count += 1;
+      } else if (normalized.type === 'update_task') {
+        if (!policy.allowTaskAdjust) rejectedReason = 'policy';
+        else if (!hasEffectiveSuggestionChange(normalized)) rejectedReason = 'no_change';
+        else if (seenUpdateTaskIds.has(normalized.payload.taskId)) rejectedReason = 'duplicate';
+        else seenUpdateTaskIds.add(normalized.payload.taskId);
+      } else if (normalized.type === 'create_task') {
+        if (!policy.allowGapCreateTask || gapCreateTaskCount >= 2) rejectedReason = 'policy';
+        else if (hasDuplicateProjectTask(state, accepted, normalized.payload.projectId, normalized.payload.title)) rejectedReason = 'duplicate';
+        else {
+          if (!policy.allowAutoSchedule) stripAutoScheduleFields(normalized.payload);
+          gapCreateTaskCount += 1;
+        }
+      } else {
+        rejectedReason = 'policy';
+      }
+    } else if (sourceKind === 'project_followup') {
+      if (normalized.type === 'create_event' && !policy.allowAutoSchedule) {
+        rejectedReason = 'policy';
+      } else if (normalized.type === 'create_task') {
+        if (hasDuplicateProjectTask(state, accepted, normalized.payload.projectId, normalized.payload.title)) rejectedReason = 'duplicate';
+        else if (!policy.allowAutoSchedule) stripAutoScheduleFields(normalized.payload);
+      } else if (normalized.type === 'decompose_tasks' && !policy.allowAutoSchedule) {
+        for (const t of normalized.payload.tasks || []) stripAutoScheduleFields(t);
+      } else if (normalized.type === 'update_task') {
+        if (!hasEffectiveSuggestionChange(normalized)) rejectedReason = 'no_change';
+      }
+    } else if (sourceKind === 'chat') {
+      if (normalized.type === 'update_task' || normalized.type === 'project_progress') {
+        if (!hasEffectiveSuggestionChange(normalized)) rejectedReason = 'no_change';
+      }
+      if (!rejectedReason && normalized.type === 'create_task') {
+        if (hasDuplicateProjectTask(state, accepted, normalized.payload.projectId, normalized.payload.title)) rejectedReason = 'duplicate';
+      } else if (!rejectedReason && ['update_task', 'project_progress', 'create_event', 'create_note', 'top3'].includes(normalized.type)) {
+        const fp = suggestionFingerprint(normalized);
+        if (fp && (seenFingerprints.has(fp) || hasPendingInboxDuplicate(state, projectId, fp))) rejectedReason = 'duplicate';
+        else if (fp) seenFingerprints.add(fp);
+      }
+    } else if (normalized.type === 'update_task') {
+      if (!hasEffectiveSuggestionChange(normalized)) rejectedReason = 'no_change';
+    }
+
+    if (rejectedReason) {
+      filter(rejectedReason);
+      continue;
+    }
+    if (accepted.length >= maxItems) {
+      filter('limit');
+      break;
+    }
+    accepted.push(normalized);
+  }
+  return { accepted, reasons, filteredCount, generatedCount: list.length };
+}
+
 function persistTurnAndInbox(db, { projectId, userContent, assistantContent, suggestions, sourceBase }) {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -2768,29 +2961,6 @@ function persistTurnAndInbox(db, { projectId, userContent, assistantContent, sug
     const policy = resolveTodayPolicy(state);
     const sourceKind = sourceBase && sourceBase.kind ? sourceBase.kind : '';
     const today = (sourceBase && sourceBase.date) || todayKey();
-
-    const insertMessage = db.prepare(
-      'INSERT INTO extra_chat_messages (project_id, role, content, created_at) VALUES (?, ?, ?, ?)'
-    );
-    const userInfo = insertMessage.run(projectId, 'user', userContent, now);
-    const assistantInfo = insertMessage.run(projectId, 'assistant', assistantContent, now);
-    const messageId = Number(userInfo.lastInsertRowid);
-    const assistantMessageId = Number(assistantInfo.lastInsertRowid);
-    const project = projectId ? findProject(state, projectId) : null;
-    const sourceExtra = { ...sourceBase };
-    delete sourceExtra.kind;
-    if (sourceKind === 'material' && sourceExtra.label) {
-      sourceExtra.materialLabel = sourceExtra.label;
-    }
-    if (sourceKind === 'today') {
-      sourceExtra.date = today;
-    }
-    sourceExtra.label = sourceLabel(sourceKind);
-    sourceExtra.messageId = messageId;
-    sourceExtra.assistantMessageId = assistantMessageId;
-    sourceExtra.excerpt = truncateText(userContent, 240);
-    sourceExtra.createdAt = now;
-    const source = makeSource(sourceKind, projectId, project ? project.name || '' : '', sourceExtra);
 
     // Same-day overwrite for repeated 'today' runs in the same scope
     let replacedCount = 0;
@@ -2810,82 +2980,41 @@ function persistTurnAndInbox(db, { projectId, userContent, assistantContent, sug
       replacedCount = beforeLen - state.inbox.length;
     }
 
-    const created = [];
-    let filteredCount = 0;
-    let top3Count = 0;
-    let gapCreateTaskCount = 0;
-    const seenUpdateTaskIds = new Set();
     const maxItems = sourceKind === 'today' ? 4 : 20;
+    const selected = selectInboxSuggestions(state, suggestions, { sourceKind, projectId, policy, maxItems });
+    const finalAssistantContent = typeof assistantContent === 'function'
+      ? assistantContent(selected.accepted.length, {
+        filteredCount: selected.filteredCount,
+        reasons: selected.reasons,
+        generatedCount: selected.generatedCount,
+      })
+      : assistantContent;
 
-    for (const raw of Array.isArray(suggestions) ? suggestions : []) {
-      const normalized = normalizeSuggestion(state, raw, projectId);
-      if (!normalized) continue;
+    const insertMessage = db.prepare(
+      'INSERT INTO extra_chat_messages (project_id, role, content, created_at) VALUES (?, ?, ?, ?)'
+    );
+    const userInfo = insertMessage.run(projectId, 'user', userContent, now);
+    const assistantInfo = insertMessage.run(projectId, 'assistant', finalAssistantContent, now);
+    const messageId = Number(userInfo.lastInsertRowid);
+    const assistantMessageId = Number(assistantInfo.lastInsertRowid);
+    const project = projectId ? findProject(state, projectId) : null;
+    const sourceExtra = { ...sourceBase };
+    delete sourceExtra.kind;
+    if (sourceKind === 'material' && sourceExtra.label) {
+      sourceExtra.materialLabel = sourceExtra.label;
+    }
+    if (sourceKind === 'today') {
+      sourceExtra.date = today;
+    }
+    sourceExtra.label = sourceLabel(sourceKind);
+    sourceExtra.messageId = messageId;
+    sourceExtra.assistantMessageId = assistantMessageId;
+    sourceExtra.excerpt = truncateText(userContent, 240);
+    sourceExtra.createdAt = now;
+    const source = makeSource(sourceKind, projectId, project ? project.name || '' : '', sourceExtra);
 
-      if (!projectId) {
-        const targetPid = normalized.targetProjectId
-          || (normalized.payload && typeof normalized.payload.projectId === 'string' ? normalized.payload.projectId : '');
-        if (targetPid && isEntityPrivacyBlocked(state, targetPid, '')) {
-          filteredCount += 1;
-          continue;
-        }
-        if (normalized.type === 'top3' && Array.isArray(normalized.payload?.taskIds)) {
-          const hasPriv = normalized.payload.taskIds.some(tid => {
-            const t = findTask(state, tid);
-            return t && isEntityPrivacyBlocked(state, taskProjectId(t), '');
-          });
-          if (hasPriv) {
-            filteredCount += 1;
-            continue;
-          }
-        }
-      }
-
-      if (sourceKind === 'today') {
-        if (normalized.type === 'top3') {
-          if (top3Count >= 1) { filteredCount += 1; continue; }
-          top3Count += 1;
-        } else if (normalized.type === 'update_task') {
-          if (!policy.allowTaskAdjust) { filteredCount += 1; continue; }
-          if (!Array.isArray(normalized.changes) || !normalized.changes.length) { filteredCount += 1; continue; }
-          if (seenUpdateTaskIds.has(normalized.payload.taskId)) { filteredCount += 1; continue; }
-          seenUpdateTaskIds.add(normalized.payload.taskId);
-        } else if (normalized.type === 'create_task') {
-          if (!policy.allowGapCreateTask || gapCreateTaskCount >= 2) { filteredCount += 1; continue; }
-          if (hasDuplicateProjectTask(state, created, normalized.payload.projectId, normalized.payload.title)) {
-            filteredCount += 1;
-            continue;
-          }
-          if (!policy.allowAutoSchedule) stripAutoScheduleFields(normalized.payload);
-          gapCreateTaskCount += 1;
-        } else {
-          // Block create_event, decompose_tasks, create_note, create_project, project_progress in 'today'
-          filteredCount += 1;
-          continue;
-        }
-      } else if (sourceKind === 'project_followup') {
-        if (normalized.type === 'create_event' && !policy.allowAutoSchedule) {
-          filteredCount += 1;
-          continue;
-        }
-        if (normalized.type === 'create_task') {
-          if (hasDuplicateProjectTask(state, created, normalized.payload.projectId, normalized.payload.title)) {
-            filteredCount += 1;
-            continue;
-          }
-          if (!policy.allowAutoSchedule) stripAutoScheduleFields(normalized.payload);
-        } else if (normalized.type === 'decompose_tasks' && !policy.allowAutoSchedule) {
-          for (const t of normalized.payload.tasks || []) stripAutoScheduleFields(t);
-        } else if (normalized.type === 'update_task') {
-          if (!Array.isArray(normalized.changes) || !normalized.changes.length) { filteredCount += 1; continue; }
-        }
-      } else if (normalized.type === 'update_task') {
-        if (!Array.isArray(normalized.changes) || !normalized.changes.length) { filteredCount += 1; continue; }
-      }
-
-      if (created.length >= maxItems) {
-        filteredCount += 1;
-        break;
-      }
+    const created = [];
+    for (const normalized of selected.accepted) {
       const item = makeInboxItem(state, normalized, source, projectId, now);
       state.inbox.push(item);
       created.push(item);
@@ -2899,7 +3028,17 @@ function persistTurnAndInbox(db, { projectId, userContent, assistantContent, sug
       );
     }
     db.exec('COMMIT');
-    return { state, items: created, messageId, assistantMessageId, replacedCount, filteredCount };
+    return {
+      state,
+      items: created,
+      messageId,
+      assistantMessageId,
+      assistantContent: finalAssistantContent,
+      replacedCount,
+      filteredCount: selected.filteredCount,
+      reasons: selected.reasons,
+      generatedCount: selected.generatedCount,
+    };
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* already closed */ }
     throw error;
@@ -3073,6 +3212,107 @@ function activeAiStatus(aiSettings) {
   return { activeModel: '', activeReasoning: '' };
 }
 
+function wantsTextOnly(message) {
+  const text = String(message || '').trim();
+  if (/(?:只要文字|只问问|只是问问|只需解释|仅供讨论|只聊聊|只做分析|只用文字|(?:不要|不用|别|无需|不需要|暂不|不必).{0,8}(?:修改|更新|创建|新建|记录|改动|保存|写入|改|动数据|生成建议|出卡|生成卡片))/.test(text)) return true;
+  if (/(?:帮我|请你|给我|麻烦|把).{0,24}(?:标记|修改|更新|新增|创建|记录|改成|建议卡|任务建议|调整)|(?:完成了|已提交|已交付|还在等|还需要等)[，。；]/.test(text)) return false;
+  return /^(?:请问|想问下|请解释|如何理解|怎么判断|如何判断|什么是|为什么|能解释|解释一下)|(?:是什么意思|是否完成|完成了吗|如何理解|有哪些风险|有何区别)[呢吗？?。\s]*$/.test(text);
+}
+
+function detectExplicitSuggestionIntent(message) {
+  const text = String(message || '').trim();
+  if (!text) return false;
+  if (/(?:不要|不用|别|无需|不需要|先不要|暂不|不必).{0,10}(?:修改|更新|创建|新建|记录|改动|保存|写入|改|加任务|动数据|生成建议|出卡)/.test(text)) {
+    return false;
+  }
+  const patterns = [
+    /(?:任务建议|建议卡|没有推送给我)/,
+    /(?:已经?|刚刚|目前)?(?:完成|做完|搞定|交付|提交|发出|通过|中标|未中标|签约|启动|暂停|归档|延期|推迟|顺延|取消|结束|收尾)(?:了|啦)?/,
+    /(?:进展|进度|阶段|状态|方案|材料|文件|标书|偏离表).{0,12}(?:完成|更新|推进|变化|调整|改|到|进入|卡在|等待|等)/,
+    /(?:更新|记录|记一下|记下|同步|报告).{0,14}(?:进展|进度|状态|阶段|等待|任务|情况)/,
+    /(?:等待|还在等|还需要等|需要等|等|卡在|阻塞|待).{0,24}(?:材料|反馈|答复|确认|回复|文件|审批|报价|厂商|客户|对方|批复|盖章)/,
+    /(?:新建|创建|添加|加个|加一个|新增|补充|拆分|分解).{0,14}(?:任务|待办|子任务|日程|随手记)/,
+    /(?:任务|待办).{0,14}(?:改成|改为|调整|推迟|顺延|完成|标记|关闭|优先级|截止|模块|负责人|标题|改名)/,
+    /(?:把|将).{0,28}(?:改成|改为|调整为|标记为|设为|归档|暂停|完成|推迟|顺延)/,
+    /(?:帮我|请|麻烦|给我).{0,10}(?:安排任务|生成建议|排期|规划日程)/,
+    /(?:下一步|接下来).{0,10}(?:创建|生成|修改|安排任务)/,
+  ];
+  return patterns.some(pattern => pattern.test(text));
+}
+
+function replyClaimsSuggestionCards(reply) {
+  const text = String(reply || '').trim();
+  if (!text) return false;
+  return [
+    /(?:已经?|为你|给你|帮你|这边)?\s*(?:生成|整理|创建|准备|放入|加入|添加|列出)[^。\n！!？?]{0,36}(?:建议卡|建议卡片|卡片|待确认建议|待确认|收件箱|建议)/,
+    /(?:建议卡|建议卡片|卡片|待确认建议)[^。\n！!？?]{0,16}(?:已|生成|创建|整理|准备好|放入)/,
+    /(?:已经?)[^。\n！!？?]{0,14}(?:放入|加入|放进|送到)[^。\n！!？?]{0,8}收件箱/,
+    /(?:请|可以)(?:在)?(?:右侧)?(?:收件箱|待确认)[^。\n！!？?]{0,12}(?:确认|查看)/,
+    /(?:共|有|为)\s*\d+\s*条(?:待确认)?(?:建议|卡片)/,
+    /已生成\s*\d+\s*条/,
+    /建议卡[片]?\s*[共约有：:]?\s*[一二两三四五六七八九十\d]+|[一二两三四五六七八九十\d]+\s*[条张项](?:修改|更新|调整|任务|待确认)?建议|点(?:击)?确认后|建议卡.{0,12}确认/ ,
+  ].some(pattern => pattern.test(text));
+}
+
+function replyClaimsDirectWrite(reply) {
+  const text = String(reply || '').trim();
+  if (!text) return false;
+  return [
+    /(?:已|已经)(?:为你|帮你|替你)?(?:更新|修改|写入|保存|创建|新建|删除)(?:了)?[^。\n！!？?]{0,18}(?:工作台|项目|任务|进展|数据|记录|收件箱|状态|阶段|日程|随手记)/,
+    /(?:已|已经)(?:写入|保存|记录到|放入|加入)(?:工作台|收件箱|项目|任务|数据)/,
+  ].some(pattern => pattern.test(text));
+}
+
+function looksLikeClarificationReply(reply) {
+  return /(?:请先澄清|请问.{0,12}(?:哪个|哪一个|哪一项)|是指哪个|需要你确认|麻烦确认|无法确定|不能确定|请明确|请说明.{0,10}(?:项目|任务)|你要改的是)/.test(String(reply || ''));
+}
+
+function suggestionFailureRetryable(reasons, generatedCount) {
+  if (!generatedCount) return true;
+  const keys = Object.keys(reasons || {}).filter(key => Number(reasons[key]) > 0);
+  if (!keys.length) return true;
+  const nonRetryable = new Set(['duplicate', 'no_change', 'privacy', 'clarification', 'limit', 'policy']);
+  return keys.some(key => !nonRetryable.has(key));
+}
+
+function buildRepairInstruction(message, reasons) {
+  const summary = Object.entries(reasons || {})
+    .filter(([, count]) => Number(count) > 0)
+    .map(([reason, count]) => `${reason}=${count}`)
+    .join(', ') || 'none';
+  const text = String(message || '').trim();
+  return [
+    '上一轮回复没有产出可加入待确认收件箱的有效建议，请按系统规则修复一次，只输出一个合法 JSON 对象（包含 reply 与 suggestions）。',
+    `上一轮校验/过滤原因计数：${summary}。`,
+    '要求：只基于原始用户消息和受控上下文；waiting 等布尔字段必须使用 JSON 布尔值 true/false；不要重复已有任务或待确认建议；没有实际变化、属于普通咨询、拒绝修改或需要澄清时 suggestions 必须返回空数组并如实说明；禁止声称已经写入工作台。',
+    `原始用户消息：${text || '（空消息；本轮不重传附件正文或图片）'}`,
+  ].join('\n');
+}
+
+function buildAccurateChatReply(reply, actualCount, meta = {}) {
+  const text = String(reply || '').trim();
+  const claim = replyClaimsSuggestionCards(text) || replyClaimsDirectWrite(text);
+  if (actualCount > 0) {
+    const receipt = `已生成 ${actualCount} 条待确认建议，确认后才会写入。`;
+    if (!meta.filteredCount && !meta.repairAttempted && !replyClaimsDirectWrite(text)
+        && !/[一二三四五六七八九十两\d]+\s*[项条张个]/.test(text) && /请确认|待确认|确认后/.test(text)) return text;
+    if (claim || meta.filteredCount || meta.repairAttempted) return receipt;
+    return `${text}\n\n${receipt}`;
+  }
+  if (meta.retryable) return '这次没能生成建议卡，未改动任何数据。可以重新生成建议。';
+  if (meta.reasons?.duplicate) return '相同建议已在待确认列表中，未重复添加。';
+  if (meta.reasons?.no_change) return '当前记录已经是这个状态，无需修改。';
+  if (claim || meta.filteredCount) return '本轮未生成建议卡，未改动任何数据。请核对项目或任务名称。';
+  return text;
+}
+
+function logChatSuggestionStats(payload) {
+  try {
+    if (typeof console === 'undefined' || typeof console.log !== 'function') return;
+    console.log(`[chat-suggestions] ${JSON.stringify(payload)}`);
+  } catch { /* logging must never break chat */ }
+}
+
 async function handlePost(db, body, request, aiSettings) {
   if (!isPlainObject(body)) {
     fail(400, 'invalid_request', 'request body must be an object');
@@ -3130,6 +3370,8 @@ async function handlePost(db, body, request, aiSettings) {
         suggestions: [],
         inbox: [],
         relatedLinks: [],
+        suggestionRetryable: false,
+        filteredCount: 0,
         state: saved.state,
       };
     }
@@ -3151,23 +3393,119 @@ async function handlePost(db, body, request, aiSettings) {
   ];
   const override = validateOptionalChatOverrides(body, aiSettings);
   const chatOptions = resolveChatOptions(aiSettings, override);
+  const caps = aiSettings && typeof aiSettings.getCapabilities === 'function' ? aiSettings.getCapabilities() : { memoryHistory: false, docCollaboration: false };
+  const projectPrivacyBlocked = Boolean(project && (isExcludedFromGlobalAi(project) || isCrossProjectForbidden(project) || project.private || project.sensitive));
+  if ((caps.memoryHistory || caps.docCollaboration) && !hydratedUi?.privacyBlocked && !projectPrivacyBlocked && !images.length && !files.length) {
+    chatOptions.capability = 'work_assist';
+    context.assistantCapabilities = {
+      memoryHistory: Boolean(caps.memoryHistory),
+      docCollaboration: Boolean(caps.docCollaboration),
+    };
+    messages[0] = { role: 'system', content: buildChatSystemPrompt(context, 'chat', policy) };
+  }
   const rawReply = await requestHermes(config, projectId, messages, chatOptions);
   const parsed = parseAssistantEnvelope(rawReply);
-  let suggestions = parsed.suggestions;
-  if (!suggestions.length && parsed.report) {
-    suggestions = [{ type: 'weekly_report', content: parsed.report }];
+  const rawSuggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions.slice() : [];
+  if (!rawSuggestions.length && parsed.report) {
+    rawSuggestions.push({ type: 'weekly_report', content: parsed.report });
   }
+  const initialReply = parsed.reply || rawReply;
+  const explicitIntent = detectExplicitSuggestionIntent(message);
+  const claimsCard = replyClaimsSuggestionCards(initialReply);
+  const textOnly = wantsTextOnly(message);
+  const needsClarification = looksLikeClarificationReply(initialReply) && !claimsCard && !rawSuggestions.length;
+  if (textOnly || needsClarification) rawSuggestions.length = 0;
+  const validationState = loadState(db) || stateBefore;
+  const validationPolicy = resolveTodayPolicy(validationState);
+  const selectOptions = { sourceKind: 'chat', projectId, policy: validationPolicy, maxItems: 20 };
+  const pre = selectInboxSuggestions(validationState, rawSuggestions, selectOptions);
+  let finalRawSuggestions = rawSuggestions;
+  let finalReplySource = initialReply;
+  let repairAttempted = false;
+  let repairSucceeded = false;
+  let repairFailed = false;
+  let repairGeneratedCount = 0;
+
+  if (!textOnly && !needsClarification && !hydratedUi?.privacyBlocked && pre.accepted.length === 0
+      && (explicitIntent || claimsCard || replyClaimsDirectWrite(initialReply))
+      && suggestionFailureRetryable(pre.reasons, pre.generatedCount)) {
+    repairAttempted = true;
+    try {
+      const repairMessages = [
+        { role: 'system', content: buildChatSystemPrompt(context, 'chat', policy) },
+        ...loadUpstreamHistory(db, projectId),
+        { role: 'user', content: buildRepairInstruction(message, pre.reasons) },
+      ];
+      const repairRaw = await requestHermes(config, projectId, repairMessages, chatOptions);
+      const repairParsed = parseAssistantEnvelope(repairRaw);
+      const repairSuggestions = Array.isArray(repairParsed.suggestions) ? repairParsed.suggestions : [];
+      repairGeneratedCount = repairSuggestions.length;
+      const repairSelection = selectInboxSuggestions(validationState, repairSuggestions, selectOptions);
+      finalRawSuggestions = repairSuggestions;
+      if (repairSelection.accepted.length > 0) {
+        repairSucceeded = true;
+        if (repairParsed.reply) finalReplySource = repairParsed.reply;
+      } else if (repairParsed.reply && !replyClaimsSuggestionCards(repairParsed.reply)) {
+        finalReplySource = repairParsed.reply;
+      }
+    } catch {
+      repairFailed = true;
+    }
+  }
+
+  let suggestionRetryable = false;
+  if (repairAttempted) {
+    if (repairFailed) {
+      suggestionRetryable = true;
+    } else if (repairSucceeded) {
+      suggestionRetryable = false;
+    } else {
+      const finalSelectionForRetry = selectInboxSuggestions(validationState, finalRawSuggestions, selectOptions);
+      if (looksLikeClarificationReply(finalReplySource)) suggestionRetryable = false;
+      else if (!suggestionFailureRetryable(finalSelectionForRetry.reasons, finalSelectionForRetry.generatedCount)) suggestionRetryable = false;
+      else suggestionRetryable = true;
+    }
+  }
+
   const persistedUserContent = formatPersistedChatUserContent(message, images, files, hydratedUi, selectionText);
   const saved = persistTurnAndInbox(db, {
     projectId,
     userContent: persistedUserContent,
-    assistantContent: parsed.reply || rawReply,
-    suggestions,
+    assistantContent: (actualCount, meta) => buildAccurateChatReply(finalReplySource, actualCount, {
+      explicitIntent,
+      claimsCard,
+      repairAttempted,
+      filteredCount: meta.filteredCount,
+      reasons: meta.reasons,
+      retryable: suggestionRetryable,
+    }),
+    suggestions: finalRawSuggestions,
     sourceBase: { kind: 'chat' },
   });
-  const relatedLinks = extractVerifiedLinks(saved.state || stateBefore, projectId, parsed.reply || rawReply, saved.items, hydratedUi);
+  const finalReply = saved.assistantContent || buildAccurateChatReply(finalReplySource, 0, { explicitIntent, claimsCard, repairAttempted });
+  const generatedCount = rawSuggestions.length + repairGeneratedCount;
+  const filteredReasons = { ...saved.reasons };
+  if (finalRawSuggestions !== rawSuggestions) {
+    for (const [reason, n] of Object.entries(pre.reasons)) filteredReasons[reason] = (filteredReasons[reason] || 0) + n;
+  }
+  const diagnostics = {
+    event: 'chat_suggestions',
+    scope: projectId ? 'project' : 'global',
+    generatedCount,
+    initialGeneratedCount: rawSuggestions.length,
+    repairGeneratedCount,
+    validCount: saved.items.length,
+    filteredCount: generatedCount - saved.items.length,
+    filteredReasons,
+    repairAttempted,
+    repairSucceeded,
+    repairFailed,
+    suggestionRetryable,
+  };
+  logChatSuggestionStats(diagnostics);
+  const relatedLinks = extractVerifiedLinks(saved.state || stateBefore, projectId, finalReply, saved.items, hydratedUi);
   return {
-    reply: parsed.reply || rawReply,
+    reply: finalReply,
     configured: true,
     messageId: saved.messageId,
     assistantMessageId: saved.assistantMessageId,
@@ -3178,6 +3516,16 @@ async function handlePost(db, body, request, aiSettings) {
     suggestions: saved.items,
     inbox: saved.items,
     relatedLinks,
+    suggestionRetryable,
+    filteredCount: generatedCount - saved.items.length,
+    suggestionDiagnostics: {
+      generatedCount,
+      validCount: saved.items.length,
+      filteredCount: generatedCount - saved.items.length,
+      filteredReasons,
+      repairAttempted,
+      repairSucceeded,
+    },
     state: saved.state,
   };
 }
@@ -4963,7 +5311,13 @@ export async function extra(request, response, db, body, url, options = {}) {
     const message = error instanceof ExtraError || status < 500
       ? error.message || 'request failed'
       : 'request failed';
-    return sendJson(response, status, { error: { code, message } });
+    const errorPayload = { error: { code, message } };
+    const failedPath = url && typeof url.pathname === 'string' ? url.pathname : '';
+    const failedMethod = request && request.method ? request.method : '';
+    if (status >= 500 && failedPath === '/api/extra/chat' && failedMethod === 'POST') {
+      errorPayload.suggestionRetryable = true;
+    }
+    return sendJson(response, status, errorPayload);
   }
 }
 

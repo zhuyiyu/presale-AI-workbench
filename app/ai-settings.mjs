@@ -35,6 +35,20 @@ function emptyOverrides() {
   };
 }
 
+function defaultCapabilities() {
+  return {
+    memoryHistory: false,
+    docCollaboration: false,
+  };
+}
+
+function defaultModules() {
+  return {
+    news: true,
+    learning: true,
+  };
+}
+
 function defaultsView() {
   return {
     chatModel: DEFAULT_CHAT_MODEL,
@@ -143,6 +157,8 @@ export function createAiSettings({
       row = null;
     }
     const overrides = emptyOverrides();
+    const capabilities = defaultCapabilities();
+    const modules = defaultModules();
     let updatedAt = '';
     if (row) {
       updatedAt = typeof row.updated_at === 'string' ? row.updated_at : '';
@@ -152,13 +168,21 @@ export function createAiSettings({
           for (const key of OVERRIDE_KEYS) {
             if (typeof parsed[key] === 'string') overrides[key] = parsed[key];
           }
+          if (isPlainObject(parsed.capabilities)) {
+            if (typeof parsed.capabilities.memoryHistory === 'boolean') capabilities.memoryHistory = parsed.capabilities.memoryHistory;
+            if (typeof parsed.capabilities.docCollaboration === 'boolean') capabilities.docCollaboration = parsed.capabilities.docCollaboration;
+          }
+          if (isPlainObject(parsed.modules)) {
+            if (typeof parsed.modules.news === 'boolean') modules.news = parsed.modules.news;
+            if (typeof parsed.modules.learning === 'boolean') modules.learning = parsed.modules.learning;
+          }
         }
       } catch {
         // Corrupted JSON is treated as no overrides.
       }
     }
     validateStoredOverrides(overrides);
-    return { overrides, updatedAt };
+    return { overrides, capabilities, modules, updatedAt };
   }
 
   function validateStoredOverrides(overrides) {
@@ -172,7 +196,10 @@ export function createAiSettings({
     }
   }
 
-  function writeStored(overrides) {
+  function writeStored(overrides, capabilities = null, modules = null) {
+    const prev = readStored();
+    const caps = capabilities || prev.capabilities;
+    const mods = modules || prev.modules;
     const updatedAt = new Date().toISOString();
     const data = {
       chatModel: overrides.chatModel || '',
@@ -180,6 +207,8 @@ export function createAiSettings({
       newsModel: overrides.newsModel || '',
       newsReasoning: overrides.newsReasoning || '',
     };
+    if (caps.memoryHistory || caps.docCollaboration) data.capabilities = caps;
+    if (mods.news === false || mods.learning === false) data.modules = mods;
     db.prepare(`
       INSERT INTO ai_settings (id, data_json, updated_at)
       VALUES (1, ?, ?)
@@ -310,7 +339,7 @@ export function createAiSettings({
   }
 
   function getView() {
-    const { overrides } = readStored();
+    const { overrides, capabilities, modules } = readStored();
     const catalog = readCatalog();
     const chat = resolveSlotInternal('chat', {}, overrides, catalog);
     const news = resolveSlotInternal('news', {}, overrides, catalog);
@@ -351,16 +380,26 @@ export function createAiSettings({
         defaultModel: catalog.defaultModel,
         updatedAt: catalog.updatedAt,
       },
+      capabilities,
+      modules,
       online,
       newsStats,
     };
+  }
+
+  function getCapabilities() {
+    return readStored().capabilities;
+  }
+
+  function getModules() {
+    return readStored().modules;
   }
 
   function update(body) {
     if (!isPlainObject(body)) {
       fail(400, 'invalid_request', '请求体必须是对象');
     }
-    const { overrides } = readStored();
+    const { overrides, capabilities, modules } = readStored();
     const catalog = readCatalog();
     let touched = false;
 
@@ -398,8 +437,28 @@ export function createAiSettings({
       overrides.newsReasoning = validateReasoning(body.newsReasoning);
       touched = true;
     }
+    if (isPlainObject(body.capabilities)) {
+      if (typeof body.capabilities.memoryHistory === 'boolean') {
+        capabilities.memoryHistory = body.capabilities.memoryHistory;
+        touched = true;
+      }
+      if (typeof body.capabilities.docCollaboration === 'boolean') {
+        capabilities.docCollaboration = body.capabilities.docCollaboration;
+        touched = true;
+      }
+    }
+    if (isPlainObject(body.modules)) {
+      if (typeof body.modules.news === 'boolean') {
+        modules.news = body.modules.news;
+        touched = true;
+      }
+      if (typeof body.modules.learning === 'boolean') {
+        modules.learning = body.modules.learning;
+        touched = true;
+      }
+    }
 
-    if (touched) writeStored(overrides);
+    if (touched) writeStored(overrides, capabilities, modules);
     return getView();
   }
 
@@ -555,9 +614,11 @@ export function createAiSettings({
   }
 
   return {
-    resolveSlot,
     getView,
     update,
+    resolveSlot,
+    getCapabilities,
+    getModules,
     testConnection,
     handle,
   };

@@ -1,4 +1,4 @@
-import collect as c, tempfile, http.client, shutil, pathlib, unittest, sys
+import collect as c, tempfile, http.client, shutil, pathlib, unittest, sys, datetime as dt, json
 from unittest.mock import patch
 # Disallow all SSH or child process delivery from unit tests.
 def setUpModule():
@@ -23,8 +23,56 @@ class Feed(unittest.TestCase):
   with patch.object(c.socket,'getaddrinfo',return_value=[(0,0,0,0,('192.168.1.1',443))]),patch.object(c.subprocess,'run') as f:
    c.image({'id':'bad','_src':'https://invalid.example.com/data'});f.assert_not_called()
  def test_retry_keeps_cache(self):
-  with tempfile.TemporaryDirectory() as t,patch.object(c,'root',pathlib.Path(t)),patch.object(c,'feed',pathlib.Path(t)),patch.object(c,'feeds',[('source',c.A,15,'https://invalid.example.org')]),patch.object(c,'pull',return_value=('source',[],'timeout')),patch.object(c,'publish'):
-   pk=c.root/'sources.json';data=c.item('source',c.A,'test','https://invalid.example.org/page',c.stamp(c.now-1000));data['checked']=c.now;c.save(pk,{'source':dict(time=c.now-1000,ok=c.now-1000,rows=[data])});c.main();r=c.load(c.feed/'current.json');self.assertEqual(r['updatedAt'],c.stamp(c.now-1000));self.assertEqual(r['errors'],['source']);self.assertEqual(r['items'][0]['id'],data['id'])
+  slot=int(dt.datetime(2026,12,23,10,0,tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())
+  with patch.object(c,'now',slot),tempfile.TemporaryDirectory() as t,patch.object(c,'root',pathlib.Path(t)),patch.object(c,'feed',pathlib.Path(t)),patch.object(c,'feeds',[('source',c.A,15,'https://invalid.example.org')]),patch.object(c,'sys',argv=['collect.py']),patch.object(c,'pull',return_value=('source',[],'timeout')),patch.object(c,'publish'):
+   pk=c.root/'sources.json';data=c.item('source',c.A,'test','https://invalid.example.org/page',c.stamp(slot-1000));data['checked']=slot;c.save(pk,{'source':dict(time=slot-1000,ok=slot-1000,rows=[data])});c.main();r=c.load(c.feed/'current.json');self.assertEqual(r['updatedAt'],c.stamp(slot-1000));self.assertEqual(r['errors'],['source']);self.assertEqual(r['items'][0]['id'],data['id'])
+ def test_beijing_collection_schedule(self):
+  tz=dt.timezone(dt.timedelta(hours=8))
+  allowed=[(0,0),(4,0),(8,0),(9,0),(10,0),(10,30),(11,0),(11,30),(12,0),(12,30),(13,0),(13,30),(14,0),(14,30),(15,0),(15,30),(16,0),(16,30),(17,0),(19,0),(21,0)]
+  for h,m in allowed:
+   ts=int(dt.datetime(2026,12,23,h,m,tzinfo=tz).timestamp());self.assertTrue(c.is_collection_time(ts),(h,m));self.assertTrue(c.collection_slot(ts))
+  for h,m in [(0,30),(1,0),(3,30),(4,30),(5,0),(7,30),(8,30),(9,30),(10,15),(10,45),(16,45),(17,30),(18,0),(20,0),(21,30),(22,0),(23,59)]:
+   ts=int(dt.datetime(2026,12,23,h,m,tzinfo=tz).timestamp());self.assertFalse(c.is_collection_time(ts),(h,m));self.assertEqual(c.collection_slot(ts),'')
+  # UTC date differs from Beijing date.
+  self.assertTrue(c.is_collection_time(int(dt.datetime(2026,12,22,16,0,tzinfo=dt.timezone.utc).timestamp())))
+ def test_auto_collection_gated_by_beijing_schedule_and_manual_bypasses(self):
+  tz=dt.timezone(dt.timedelta(hours=8))
+  off=int(dt.datetime(2026,12,23,3,0,tzinfo=tz).timestamp())
+  on=int(dt.datetime(2026,12,23,10,0,tzinfo=tz).timestamp())
+  row=c.item('source',c.A,'新文章','https://example.org/new',c.stamp(off-100));row['checked']=off
+  with tempfile.TemporaryDirectory() as t:
+   root=pathlib.Path(t)/'state';feed=pathlib.Path(t)/'feed';root.mkdir();feed.mkdir()
+   with patch.object(c,'sys',argv=['collect.py','--tick']),patch.object(c,'root',root),patch.object(c,'feed',feed),patch.object(c,'feeds',[('source',c.A,15,'https://example.org/feed')]),patch.object(c,'read_refresh_request',return_value=None),patch.object(c,'ack_refresh_request') as ack,patch.object(c,'publish'),patch.object(c,'pull',return_value=('source',[row],'')) as pull:
+    with patch.object(c,'now',off):
+     c.run_cycle()
+     pull.assert_not_called()
+     self.assertFalse((feed/'current.json').exists())
+    with patch.object(c,'now',on):
+     c.run_cycle()
+     self.assertEqual(pull.call_count,1)
+     self.assertTrue((feed/'current.json').exists())
+     c.run_cycle()
+     self.assertEqual(pull.call_count,1)
+    # Metadata persisted in sources.json keeps the slot idempotent.
+    self.assertEqual(c.load(root/'sources.json').get('_collect_slot'),'2026-12-23 10:00')
+    # Manual refresh works outside schedule.
+    req={'id':'rf_night','requestId':'rf_night','requestedAt':c.stamp(off-5),'raw':'{"id":"rf_night"}'}
+    with patch.object(c,'now',off):
+     with patch.object(c,'read_refresh_request',return_value=None):
+      c.run_cycle();self.assertEqual(pull.call_count,1)
+     with patch.object(c,'read_refresh_request',return_value=req):
+      c.run_cycle()
+      self.assertEqual(pull.call_count,2)
+      ack.assert_called_once()
+ def test_collector_never_calls_ai(self):
+  self.assertFalse(hasattr(c,'ai'));self.assertFalse(hasattr(c,'enrich'))
+  response={'results':[{'title':f'新闻{i}','url':f'https://example.org/{i}','content':'内容','publishedDate':'2026-12-23T00:00:00Z'} for i in range(6)]}
+  with tempfile.TemporaryDirectory() as t,patch.dict(c.os.environ,{'WB_SEARCH_URL':'https://search.example.test/search'}),patch.object(c,'now',int(dt.datetime(2026,12,23,10,0,tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())),patch.object(c,'requests') as req:
+   req.get.return_value.json.return_value=response
+   name,rows,err=c.pull(('主动搜索',c.A,480,''))
+   self.assertEqual((name,err),( '主动搜索',''))
+   self.assertEqual(len(rows),4)
+   req.get.assert_called_once();req.post.assert_not_called();req.Session.assert_not_called()
  def test_formats(self):
   self.assertTrue(c.date('Sat, 19 Dec 2026 05:53:10 GMT'));self.assertTrue(c.date('2026-12-19T05:53:10Z'))
  def test_parse_refresh_request_json_and_legacy(self):

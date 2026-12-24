@@ -44,13 +44,15 @@ This workbench keeps all data in a local SQLite database and sticks to three pra
 
 ## AI and Agent Highlights
 
-New in `v0.2.0` (V2.4.2 baseline), built around working alongside an AI agent without giving up control:
+Synced from personal baseline **V2.5.4**, built around working alongside an AI agent without giving up control:
 
 - **Point-and-do context (`Ctrl/⌘ + I`)**: Click **问 AI** on any task or note, send an unsaved weekly review draft with **交给 AI**, or highlight text anywhere on the page and press `Ctrl/⌘ + I`. Replies and suggestion cards include a verified `↗ 定位` link that jumps straight back to the item and highlights it.
+- **Smart chat suggestions with auto-repair**: Explicit progress updates, waiting blockers, or task changes trigger structured confirmation cards with strict boolean/date validation, deduplication, one-shot auto-repair if cards are missed, and a draft-safe retry button — while general Q&A stays text-only.
 - **Global console with project privacy fences**: Global chat sees active projects, existing modules, and open tasks so you can review progress across deals or reorganize task modules and titles. Mark a sensitive client project as private to keep it completely out of global AI context and cross-project references; client names, owners, and project docs are never injected automatically.
 - **Field-level diff, receipts, and safe undo**: Every suggestion shows `old → new` values before you confirm, and you can edit fields inline. Confirmed batches leave a persistent receipt in chat plus a top-bar **变更** drawer with one-click undo. If you have made newer edits since then, undo returns a `409` conflict instead of overwriting your work.
+- **Daily Learning cards (每日一知)**: A dedicated card-stream learning tab generating 4 daily topic cards via the Relay channel (Markdown reader, 3 self-check questions, adaptive difficulty, bookmarks, highlights, and draft export), toggleable in Settings.
 - **Silent hot-sync from external agents**: When WorkBuddy or `wb` CLI updates data in the background, the page syncs automatically while idle. If a modal or editor is open, it waits and shows a top-bar **有新变更 · 同步** button so your typing is never interrupted.
-- **Shared action registry & Skill + CLI**: End-of-day rollover, AI suggestion confirmation, and `wb action` all run through the same 6 persisted actions (`task.create`, `task.update`, `task.postpone`, `task.to_waiting`, `note.create`, `project.update_progress`) with identical permissions and optimistic locking — no MCP server needed. When connected via [Relay](channels/PROTOCOL.md), the right-side panel also supports pasting screenshots, attaching text files, and CSP-safe Markdown tables with code copy.
+- **Shared actions, single Relay channel & instant-save Settings**: End-of-day rollover, AI suggestion confirmation, and `wb action` share the same 6 persisted actions — no MCP server needed. The optional [Relay channel](channels/PROTOCOL.md) converges all capabilities through one bridge with pluggable agent drivers (`drivers.py`), Settings auto-saves on change with plugin toggles, and the optional News Reader uses time-windowed batch overviews to control LLM usage.
 
 ---
 
@@ -59,6 +61,7 @@ New in `v0.2.0` (V2.4.2 baseline), built around working alongside an AI agent wi
 | Module | What it does |
 | --- | --- |
 | **Today Focus** | TOP 3 priorities, due/overdue tasks, waiting items sorted by urgency, and a daily schedule timeline. |
+| **Daily Learning** | 4 daily topic cards with Markdown reader, 3 self-check questions, adaptive difficulty, and bookmarks/notes; toggleable in Settings. |
 | **Local Rule Alerts** | Flags overdue tasks, missed follow-ups, approaching deadlines without tasks, and stale projects locally with zero LLM calls. |
 | **Projects & Stage Kanban** | Table and Kanban views with built-in ICT pre-sales templates (bidding, proposals, POC, demos, specs) plus a general project workflow. |
 | **Versioned Markdown Docs** | Project and subtask Markdown editor with version history, optimistic locking, and CSP-safe table alignment. |

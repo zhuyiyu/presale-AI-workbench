@@ -787,6 +787,7 @@
     review: ['周月复盘', '每周复盘与每月分析草稿'],
     project: ['项目详情', '项目资料、子任务与 Markdown 文档'],
     news: ['新闻', '个性化信息中心'],
+    learning: ['每日一知', '阅读与练习'],
     settings: ['设置', '调整助手与新闻整理模型'],
     apps: ['应用导航', '原有应用卡片与访问入口'],
   };
@@ -879,11 +880,13 @@
     else if (ui.view === 'notes') html = renderNotesView();
     else if (ui.view === 'review') html = renderReviewView();
     else if (ui.view === 'apps') html = renderAppsView();
+    else if (ui.view === 'learning') html = '<div id="lesson"></div>';
     else if (ui.view === 'news') html = window.wbNews && typeof window.wbNews.render === 'function' ? window.wbNews.render() : '<div class="card card-pad"><p class="muted">新闻模块加载中…</p></div>';
     else if (ui.view === 'settings') html = window.wbSettings && typeof window.wbSettings.render === 'function' ? window.wbSettings.render() : '<div class="card card-pad"><p class="muted">设置加载中…</p></div>';
     else html = renderTodayView();
     root.innerHTML = html;
     if (ui.view !== 'news') root.onscroll = null;
+    if (ui.view === 'learning') window.wbLearning?.open();
     if (ui.view === 'news' && window.wbNews && typeof window.wbNews.afterRender === 'function') {
       window.wbNews.afterRender(root);
     }

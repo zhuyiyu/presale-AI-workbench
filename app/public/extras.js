@@ -427,6 +427,7 @@
 
     setMessageContent(contentEl, safeRole, content);
     messageEl.append(contentEl);
+    if (safeRole === 'user') messagesEl.querySelectorAll('.assistant-retry').forEach(button => button.remove());
     messagesEl.append(messageEl);
     scrollToBottom();
     return { messageEl, contentEl };
@@ -2267,7 +2268,7 @@
     }
   }
 
-  async function loadScope(projectId, version) {
+  async function loadScope(projectId, version, taskId = '') {
     historyLoading = true;
     projectReady = false;
     sending = false;
@@ -2281,7 +2282,7 @@
     const controller = new AbortController();
     historyController = controller;
     try {
-      const response = await fetch(`/api/extra/chat?projectId=${encodeURIComponent(projectId)}`, {
+      const response = await fetch(`/api/extra/chat?projectId=${encodeURIComponent(projectId)}${taskId ? '&taskId=' + encodeURIComponent(taskId) : ''}`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         cache: 'no-store',
@@ -2816,6 +2817,23 @@
       await applyBackendResult(data, version, data && Array.isArray(data.suggestions) ? data.suggestions : [], { newRound: true });
       if (version !== viewVersion) return;
       if (configured) setStatus(defaultStatus());
+      if (data?.suggestionRetryable === true && !data.suggestions?.length && message &&
+          !files.length && !images.length && !selectionSnapshot && !refSnapshot) {
+        const retry = makeElement('button', 'assistant-btn assistant-retry', '重新生成建议');
+        retry.type = 'button';
+        retry.addEventListener('click', () => {
+          if (version !== viewVersion || currentProjectId !== projectId || sending || !configured || generatingKind || historyLoading || !projectReady) return;
+          if (inputEl.value.trim() || pendingImages.length || pendingFiles.length || activeReference || pendingSelectionText || activeScreenFocus) {
+            setStatus('请先处理输入框里的草稿或附件，再重新生成建议。');
+            return;
+          }
+          retry.remove();
+          activeScreenFocus = focusSnapshot;
+          inputEl.value = message;
+          void sendMessage();
+        });
+        pending.messageEl.append(retry);
+      }
       scrollToBottom();
     } catch (error) {
       if (error && error.name === 'AbortError') return;

@@ -314,14 +314,11 @@
       '</div>' +
       '<div class="settings-footer">' +
         '<div class="settings-footer-info">' +
-          '<span class="' + unsavedClass + '" data-settings-unsaved>有未保存的更改</span>' +
+          '<span class="muted small">选择即自动保存，仅对新对话与后续新闻整理生效</span>' +
           feedbackHtml() +
         '</div>' +
         '<div class="settings-footer-actions">' +
-          '<button type="button" class="btn" data-settings-action="reset-all"' + disabledAttr + '>恢复全部默认</button>' +
-          '<button type="button" class="btn primary" data-settings-action="save"' + disabledAttr + '>' +
-            (state.busyAction === 'save' ? '保存中…' : '保存更改') +
-          '</button>' +
+          '<button type="button" class="btn small ghost" data-settings-action="reset-all"' + disabledAttr + '>恢复全部默认</button>' +
         '</div>' +
       '</div>' +
     '</section>';
@@ -377,12 +374,115 @@
     '</section>';
 
     return '<div class="settings-page">' +
+      renderCapabilitiesCard() +
+      renderPrefsCard() +
       modelCard +
       statusCard +
-      renderPrefsCard() +
       renderAgentCard() +
       renderPortabilityCard() +
     '</div>';
+  }
+
+  function applyModuleNavVisibility(modules) {
+    const m = modules && typeof modules === 'object' ? modules : { news: true, learning: true };
+    const newsNav = document.querySelector('.nav-item[data-view="news"]');
+    const learnNav = document.querySelector('.nav-item[data-view="learning"]');
+    const newsPluginEnabled = document.body.classList.contains('news-enabled');
+    if (newsNav) newsNav.classList.toggle('hidden', !newsPluginEnabled || m.news === false);
+    if (learnNav) learnNav.classList.toggle('hidden', m.learning === false);
+  }
+
+  function renderCapabilitiesCard() {
+    const data = state.data || {};
+    const caps = data.capabilities && typeof data.capabilities === 'object'
+      ? data.capabilities
+      : { memoryHistory: false, docCollaboration: false };
+    const mods = data.modules && typeof data.modules === 'object'
+      ? data.modules
+      : { news: true, learning: true };
+    const disabled = state.saving || state.loading;
+    return '<section class="card card-pad settings-card" id="assistant-capabilities-card">' +
+      '<div class="settings-card-head">' +
+        '<div><h2>助手协作能力与功能插件</h2><p class="muted small">统一经由工作台助手通道生效，可随时按需开关，无需修改配置文件或重启服务。</p></div>' +
+      '</div>' +
+      '<div class="settings-v22-row">' +
+        '<div>' +
+          '<div class="settings-v22-label">参考记忆与过往工作记录</div>' +
+          '<div class="muted small">开启后，助手会自动结合你的长期记忆、个人偏好和已授权的项目历史记录回答，无需反复交代背景；私密项目仍严格隔离。</div>' +
+        '</div>' +
+        '<label class="settings-switch">' +
+          '<input type="checkbox" data-ai-cap="memoryHistory"' + (caps.memoryHistory ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+          '<span class="settings-switch-track" aria-hidden="true"></span>' +
+          '<span class="small settings-switch-text">' + (caps.memoryHistory ? '已开启' : '仅当前页') + '</span>' +
+        '</label>' +
+      '</div>' +
+      '<div class="settings-v22-row">' +
+        '<div>' +
+          '<div class="settings-v22-label">项目文档协作与草稿续写</div>' +
+          '<div class="muted small">开启后，助手可读取授权项目目录里的文档并生成新版草稿（不覆盖原文件）；工作台任务与进度变更仍需你点击确认。</div>' +
+        '</div>' +
+        '<label class="settings-switch">' +
+          '<input type="checkbox" data-ai-cap="docCollaboration"' + (caps.docCollaboration ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+          '<span class="settings-switch-track" aria-hidden="true"></span>' +
+          '<span class="small settings-switch-text">' + (caps.docCollaboration ? '已开启' : '已关闭') + '</span>' +
+        '</label>' +
+      '</div>' +
+      '<div class="settings-v22-row">' +
+        '<div>' +
+          '<div class="settings-v22-label">每日一知</div>' +
+          '<div class="muted small">每天 10:00 自动生成 4 张认知拓展卡片；停用后隐藏侧栏入口并停跑，不消耗额度。</div>' +
+        '</div>' +
+        '<label class="settings-switch">' +
+          '<input type="checkbox" data-ai-module="learning"' + (mods.learning !== false ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+          '<span class="settings-switch-track" aria-hidden="true"></span>' +
+          '<span class="small settings-switch-text">' + (mods.learning !== false ? '已启用' : '已停用') + '</span>' +
+        '</label>' +
+      '</div>' +
+      (mods.learning !== false ? (window.wbLearning?.inlineControls?.() || '') : '') +
+      '<div class="settings-v22-row" data-settings-module-row="news">' +
+        '<div>' +
+          '<div class="settings-v22-label">新闻</div>' +
+          '<div class="muted small">资讯聚合、AI 概述与收藏归档；停用后隐藏侧栏入口。</div>' +
+        '</div>' +
+        '<label class="settings-switch">' +
+          '<input type="checkbox" data-ai-module="news"' + (mods.news !== false ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+          '<span class="settings-switch-track" aria-hidden="true"></span>' +
+          '<span class="small settings-switch-text">' + (mods.news !== false ? '已启用' : '已停用') + '</span>' +
+        '</label>' +
+      '</div>' +
+      '<div class="settings-v22-row">' +
+        '<div>' +
+          '<div class="settings-v22-label">应用导航</div>' +
+          '<div class="muted small">在左侧边栏显示常用应用与快捷入口。</div>' +
+        '</div>' +
+        '<label class="settings-switch">' +
+          '<input type="checkbox" data-prefs-field="showAppsNav"' + (readWbState().settings?.showAppsNav !== false ? ' checked' : '') + (state.prefs.busy ? ' disabled' : '') + '>' +
+          '<span class="settings-switch-track" aria-hidden="true"></span>' +
+          '<span class="small settings-switch-text">' + (readWbState().settings?.showAppsNav !== false ? '已启用' : '已停用') + '</span>' +
+        '</label>' +
+      '</div>' +
+    '</section>';
+  }
+
+  async function saveAiToggle(payload, successText) {
+    state.saving = true;
+    rerender();
+    try {
+      const data = await requestJson('/api/settings/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      state.data = data;
+      applyModuleNavVisibility(data.modules);
+      showSaveToast('已保存 · ' + successText, 'success');
+    } catch (error) {
+      if (error && error.unauthorized) return;
+      showSaveToast('保存失败：' + (error.message || '请稍后重试'), 'error');
+    } finally {
+      state.saving = false;
+      rerender();
+    }
   }
 
   function readWbState() {
@@ -452,10 +552,7 @@
           '</label>' +
         '</div>' +
       '</div>' +
-      '<div class="settings-v22-footer">' +
-        '<label class="checkbox-row"><input type="checkbox" data-prefs-field="showAppsNav"' + (showAppsNav ? ' checked' : '') + '>在左侧显示「应用导航」</label>' +
-        '<button type="button" class="btn primary" data-settings-action="save-prefs"' + (state.prefs.busy ? ' disabled' : '') + '>' + (state.prefs.busy ? '保存中…' : '保存') + '</button>' +
-      '</div>' +
+
     '</section>';
   }
 
@@ -475,7 +572,7 @@
       : '';
     return '<section class="card card-pad settings-card">' +
       '<div class="settings-card-head">' +
-        '<div><h2>外部助手接入</h2><p class="muted small">让 WorkBuddy 或本机 CLI 读写工作台，默认先进入「待确认建议」由你把关。</p></div>' +
+        '<div><h2>外部助手接入</h2><p class="muted small">让自己的 Agent 读写工作台，默认先进入「待确认建议」由你把关。</p></div>' +
         '<button type="button" class="btn small ghost" data-settings-action="agent-refresh"' + (ag.loading ? ' disabled' : '') + '>刷新</button>' +
       '</div>' +
       (fb ? '<div class="settings-feedback ' + escapeHtml(fb.kind || 'info') + '" role="status">' + escapeHtml(fb.text) + '</div>' : '') +
@@ -584,6 +681,28 @@
     '</section>';
   }
 
+  let saveToastEl = null;
+  let saveToastTimer = null;
+  function showSaveToast(text, kind = 'success') {
+    if (!text) return;
+    if (!saveToastEl || !saveToastEl.isConnected) {
+      saveToastEl = document.createElement('div');
+      saveToastEl.id = 'settings-save-toast';
+      saveToastEl.className = 'settings-save-toast';
+      saveToastEl.setAttribute('role', 'status');
+      saveToastEl.setAttribute('aria-live', 'polite');
+      (document.querySelector('.main') || document.body).appendChild(saveToastEl);
+    }
+    saveToastEl.textContent = text;
+    saveToastEl.className = 'settings-save-toast is-visible' + (kind === 'error' ? ' is-error' : kind === 'pending' ? ' is-pending' : '');
+    clearTimeout(saveToastTimer);
+    if (kind !== 'pending') {
+      saveToastTimer = setTimeout(function () {
+        if (saveToastEl) saveToastEl.classList.remove('is-visible');
+      }, 2400);
+    }
+  }
+
   function rerender() {
     const root = document.getElementById('view-root');
     if (!root || !root.querySelector('.settings-page')) return;
@@ -685,7 +804,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      applySaved(data, '设置已保存');
+      applySaved(data, '');
+      showSaveToast('已保存 · AI 模型设置', 'success');
     } catch (error) {
       if (error && error.unauthorized) return;
       state.busyAction = '';
@@ -802,9 +922,9 @@
       current.settings.showAppsNav = showAppsNav;
       current.settings.todayPolicy = todayPolicy;
       await window.wb.save(current);
-      state.prefs.feedback = { kind: 'success', text: '已保存提醒与建议设置。' };
+      showSaveToast('已保存 · 提醒与建议设置', 'success');
     } catch (error) {
-      state.prefs.feedback = { kind: 'error', text: '保存失败：' + (error && error.message ? error.message : '请稍后重试') };
+      showSaveToast('保存失败：' + (error && error.message ? error.message : '请稍后重试'), 'error');
     } finally {
       state.prefs.busy = false;
       rerender();
@@ -1021,10 +1141,25 @@
       });
       root.addEventListener('change', function (event) {
         const target = event.target;
-        if (target && target.matches && target.matches('[data-prefs-field][type="checkbox"]')) {
-          const wrap = target.closest('.settings-switch');
-          const label = wrap ? wrap.querySelector('.settings-switch-text') : null;
-          if (label) label.textContent = target.checked ? '已开启' : '已关闭';
+        if (target && target.matches && target.matches('[data-prefs-field]')) {
+          if (target.type === 'checkbox') {
+            const wrap = target.closest('.settings-switch');
+            const label = wrap ? wrap.querySelector('.settings-switch-text') : null;
+            if (label) label.textContent = target.checked ? (target.dataset.prefsField === 'showAppsNav' ? '已启用' : '已开启') : (target.dataset.prefsField === 'showAppsNav' ? '已停用' : '已关闭');
+          }
+          savePrefs(root);
+          return;
+        }
+        if (target && target.matches && target.matches('[data-ai-cap]')) {
+          const capKey = target.dataset.aiCap;
+          const label = capKey === 'memoryHistory' ? '参考记忆与过往工作记录' : '项目文档协作与草稿续写';
+          saveAiToggle({ capabilities: { [capKey]: Boolean(target.checked) } }, label + (target.checked ? '已开启' : '已关闭'));
+          return;
+        }
+        if (target && target.matches && target.matches('[data-ai-module]')) {
+          const modKey = target.dataset.aiModule;
+          const label = modKey === 'learning' ? '每日一知插件' : '新闻插件';
+          saveAiToggle({ modules: { [modKey]: Boolean(target.checked) } }, label + (target.checked ? '已启用' : '已停用'));
           return;
         }
         if (target && target.matches && target.matches('[data-agent-direct-write]')) {
@@ -1063,16 +1198,23 @@
         const key = field.dataset.settingsField;
         if (!FIELDS.includes(key)) return;
         state.draft[key] = field.value;
-        updateDirtyUi(root);
+        saveSettings();
       });
     }
     if (!state.data && !state.loading) loadSettings({});
     if (!state.agent.data && !state.agent.loading) loadAgentSettings();
   }
 
+  // Sync optional plugin visibility on initial load without waiting to open Settings
+  fetch('/api/settings/ai', { cache: 'no-store' })
+    .then(r => r.ok ? r.json() : null)
+    .then(d => { if (d && d.modules) applyModuleNavVisibility(d.modules); })
+    .catch(() => {});
+
   window.wbSettings = {
     render: render,
     afterRender: afterRender,
     refresh: refresh,
+    toast: showSaveToast,
   };
 })();

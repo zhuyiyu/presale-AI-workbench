@@ -69,7 +69,7 @@ function copyCoreApp(destRoot) {
   const appDest = join(destRoot, 'app');
   mkdirSync(appDest, { recursive: true });
   const appFiles = [
-    'server.mjs', 'actions.mjs', 'v22-services.mjs', 'extra.mjs', 'relay.mjs', 'stages.mjs',
+    'server.mjs', 'actions.mjs', 'v22-services.mjs', 'extra.mjs', 'learning.mjs', 'relay.mjs', 'stages.mjs',
     'documents.mjs', 'operations.mjs', 'ai-settings.mjs', 'connectors.mjs',
     'http-adapters.mjs', 'migrate.mjs', 'backup.mjs', 'sync-service.mjs',
   ];

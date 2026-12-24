@@ -431,6 +431,25 @@ test('relay catalog authentication, normalization, wb_model forwarding and stric
   }, AGENT_AUTH);
   assert.equal((await modelChatPromise).status, 200);
 
+  const noneChatPromise = chat({
+    model: 'hermes-agent',
+    stream: false,
+    messages: [{ role: 'user', content: 'auto overview' }],
+    wb_model: 'agent-provider/auto/default-news',
+    wb_reasoning: 'none',
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+  const noneTake = await post(`${relay.publicUrl}/take`, {}, AGENT_AUTH);
+  assert.equal(noneTake.status, 200);
+  const noneTask = await noneTake.json();
+  assert.equal(noneTask.wb_model, 'agent-provider/auto/default-news');
+  assert.equal(noneTask.wb_reasoning, 'none');
+  await post(`${relay.publicUrl}/reply`, {
+    id: noneTask.id,
+    session: SESSION,
+    text: 'ok3',
+  }, AGENT_AUTH);
+  assert.equal((await noneChatPromise).status, 200);
+
   const emptyTake = await post(`${relay.publicUrl}/take`, {}, AGENT_AUTH);
   assert.equal(emptyTake.status, 204);
   await emptyTake.arrayBuffer();
@@ -629,26 +648,48 @@ test('worker fast-drains remaining queued jobs with chained timeout and exposes 
       summary: `已有摘要${index}`,
       tags: ['中文'],
     }));
-    const fetchImpl = async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        choices: [{ message: { role: 'assistant', content: longOverview('快速') } }],
-      }),
-    });
+    const fetchImpl = async (url, init = {}) => {
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+      const userMessage = Array.isArray(body.messages)
+        ? body.messages.find(message => message.role === 'user')
+        : null;
+      const payload = userMessage ? JSON.parse(userMessage.content) : {};
+      const articles = Array.isArray(payload.articles) ? payload.articles : [];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                overviews: articles.map(article => ({
+                  id: article.id,
+                  overview: longOverview('快速'),
+                })),
+              }),
+            },
+          }],
+        }),
+      };
+    };
+    let currentNow = Date.parse('2026-12-23T09:00:00+08:00');
     const service = createNewsService({
       db: ctx.db,
       dataDir: ctx.dataDir,
       env: {
         NEWS_DIR: ctx.newsDir,
-        HERMES_URL: 'http://hermes.test',
+        HERMES_URL: 'http://127.0.0.1:18090',
         HERMES_TOKEN: 'test-news-token',
       },
       fetchImpl,
+      now: () => currentNow,
     });
     const defaultStart = service.startWorker({ intervalMs: 60_000 });
-    assert.equal(defaultStart.batchLimit, 10);
+    assert.equal(defaultStart.batchLimit, 100);
     await service.stopWorker();
+
+    currentNow = Date.parse('2026-12-23T10:00:00+08:00');
 
     writeFeed(ctx.newsDir, items);
     const started = service.startWorker({ intervalMs: 60_000, batchLimit: 1 });
@@ -724,7 +765,7 @@ test('frontend V2.1 settings page, quick switcher and static assets expose expec
       'AI 模型', '调整后只对新的对话和新闻整理生效，不影响已有项目与笔记。',
       '日常助手', '用于日常问答、项目跟进、看图和文章讨论',
       '新闻整理', '用于自动整理新闻要点、翻译标题和补充标签',
-      '思考深度', '测试一下', '恢复默认', '保存更改', '恢复全部默认',
+      '思考深度', '测试一下', '恢复默认', '选择即自动保存', 'settings-save-toast', '恢复全部默认',
       '已自定义', '默认配置', '使用默认',
       '运行状态', '助手在线', '助手离线', '刷新',
       '已整理', '待整理', '整理中', '异常',
