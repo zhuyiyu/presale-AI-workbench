@@ -1,4 +1,4 @@
-FROM node:22-slim
+FROM node:26-slim
 
 RUN mkdir -p /app /data /snapshots && chown -R 1000:1000 /app /data /snapshots && chmod 700 /snapshots
 WORKDIR /app
