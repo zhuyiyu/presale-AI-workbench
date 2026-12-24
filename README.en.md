@@ -23,11 +23,9 @@
   <a href="docs/migration.md">Migration</a>
 </p>
 
-<br/>
-
-<img src="docs/today.png" alt="Presale AI Workbench Today View" width="960">
-
 </div>
+
+![Presale AI Workbench Today View with AI suggestion cards](docs/today.png)
 
 ---
 
@@ -56,6 +54,8 @@ This workbench keeps every record in a local SQLite file and sticks to three sim
 - **Silent hot-sync from external agents**: When an external agent updates data via `wb`, an idle browser tab refreshes quietly. If you have a modal or document editor open, it waits and lights up a top-bar **有新变更 · 同步** button so your typing is never interrupted.
 - **Global console with project privacy fences**: Global chat sees non-private active projects, existing modules, and open tasks so you can review deals or reorganize modules across projects. Flagging a sensitive project keeps it out of global AI context and cross-project references; client names, owners, and project docs are never injected automatically.
 - **Daily Learning cards & instant-save Settings**: Includes a toggleable **每日一知** card stream (4 daily topic cards with Markdown reader, 3 self-check questions, and adaptive difficulty when a Relay channel is connected). Settings auto-save on change with bottom-right toast feedback and plugin switches.
+
+![Presale AI Workbench Daily Learning view with anonymized demo data](docs/learning.png)
 
 ---
 
