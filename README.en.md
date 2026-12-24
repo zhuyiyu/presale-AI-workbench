@@ -160,6 +160,13 @@ See [docs/security.md](docs/security.md), [docs/getting-started.md](docs/getting
 - **Project Privacy**: Mark sensitive projects to keep them out of global AI context and cross-project references.
 - **Optional Plugins**: SiYuan two-way sync (`plugins/siyuan-sync/`) and time-windowed News Reader (`plugins/news-reader/`) are disabled by default.
 
+## Contributing
+
+Pull requests, optional plugins, agent drivers, workflow templates, docs, and manual client test reports are welcome on **GitHub** (the single source of truth; Gitee is a read-only mirror):
+
+- [Contributing Guide (CONTRIBUTING.en.md)](CONTRIBUTING.en.md) · [中文贡献指南](CONTRIBUTING.md) · [Architecture Guide](docs/architecture.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md)
+
 ## License
 
 Licensed under [Apache-2.0](LICENSE).

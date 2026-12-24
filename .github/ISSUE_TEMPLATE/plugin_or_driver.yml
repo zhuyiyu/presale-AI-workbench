@@ -1,0 +1,41 @@
+name: "🔌 插件或 Agent 驱动提案（Plugin / Driver）"
+description: "提议新增 plugins/ 可选插件或 channels/hermes/drivers.py 驱动"
+title: "[Plugin/Driver]: "
+labels: ["enhancement", "plugin"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本项目优先欢迎**默认关闭的可选插件**与基于 `BaseAgentDriver` / Relay Protocol v1 的轻量驱动。
+        参考：[docs/architecture.md](https://github.com/zhuyiyu/presale-AI-workbench/blob/main/docs/architecture.md)
+  - type: dropdown
+    id: kind
+    attributes:
+      label: "扩展类型"
+      options:
+        - "可选插件（plugins/）"
+        - "Agent 驱动（channels/hermes/drivers.py）"
+        - "独立 Relay 桥接示例（channels/）"
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: "目标场景与接入方式"
+      description: "打算对接什么工具/Agent？需要哪些环境变量或开关？是否能保持默认关闭、零核心侵入？"
+    validations:
+      required: true
+  - type: textarea
+    id: deps
+    attributes:
+      label: "外部依赖与安全边界"
+      description: "是否需要 Python / 第三方包或外部 Token？凭据如何隔离存储？"
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: "参与意愿"
+      options:
+        - label: "我愿意在对齐设计后提交 PR 实现"
+          required: false

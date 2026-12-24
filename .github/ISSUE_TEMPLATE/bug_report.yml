@@ -1,0 +1,60 @@
+name: "🐛 Bug 反馈（Bug Report）"
+description: "报告功能异常、报错或界面问题（安全漏洞请走私密通道）"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有类似 Issue，并确保截图和日志已**移除真实客户名、口令、Token 与私有域名**。
+        如涉及安全漏洞，请改用 [私密安全公告](https://github.com/zhuyiyu/presale-AI-workbench/security/advisories/new)。
+  - type: dropdown
+    id: deploy_mode
+    attributes:
+      label: "部署方式"
+      options:
+        - "Windows 绿色便携包"
+        - "Docker / Docker Compose"
+        - "Linux / macOS 原生"
+        - "源码开发"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "版本与环境"
+      placeholder: "例如：v0.3.1 / Windows 11 / Node 22.24.0 / Chrome 131"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题现象与预期行为"
+      description: "简要说明发生了什么，以及你预期应该发生什么。"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: "复现步骤"
+      placeholder: |
+        1. 启动工作台...
+        2. 打开...
+        3. 点击...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "相关日志或报错（可选）"
+      description: "请脱敏后再粘贴，会自动包裹为代码块。"
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认"
+      options:
+        - label: "我已确认日志与截图中不包含真实客户信息、Token 或口令"
+          required: true

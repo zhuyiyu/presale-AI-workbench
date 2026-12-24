@@ -1,0 +1,30 @@
+name: "📚 模板、文档与客户端实测（Template / Docs / Test）"
+description: "新增场景工作流模板、改进文档/翻译，或反馈客户端真机实测结果"
+title: "[Docs/Template]: "
+labels: ["documentation"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: "内容类别"
+      options:
+        - "项目工作流模板（app/public/catalog.js）"
+        - "每日一知公共知识源样例"
+        - "文档 / 双语翻译"
+        - "桌面客户端真机实测（如 WorkBuddy 上传界面）"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: "具体内容或实测结论"
+      description: "模板请列出类型名与阶段顺序；实测请注明客户端版本、操作系统及脱敏截图/结果。"
+    validations:
+      required: true
+  - type: checkboxes
+    id: sanitization
+    attributes:
+      label: "脱敏确认"
+      options:
+        - label: "所提供的内容与链接均为公开或脱敏示例，不包含私有客户资料"
+          required: true

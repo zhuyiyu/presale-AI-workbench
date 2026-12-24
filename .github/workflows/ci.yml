@@ -28,10 +28,11 @@ jobs:
       - name: Run CLI & A1/B1 integration tests
         working-directory: cli
         run: node --test ./wb.test.mjs
-      - name: Run optional plugin unit tests
+      - name: Run optional plugin & relay unit tests
         run: |
           node --test plugins/siyuan-sync/*.test.mjs
           node --test plugins/news-reader/*.test.mjs
+          node --test channels/hermes/relay.test.mjs
       - name: Verify CLI and Skill copy are in sync
         shell: bash
         run: |

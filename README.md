@@ -198,6 +198,13 @@ presale-AI-workbench/
 
 </details>
 
+## 参与贡献
+
+欢迎通过 **GitHub**（唯一 PR 源站；Gitee 仅作只读镜像）提交插件、Agent 驱动、场景模板、文档改进或真机实测反馈：
+
+- [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md) · [架构导读（docs/architecture.md）](docs/architecture.md)
+- [社区行为准则（CODE_OF_CONDUCT.md）](CODE_OF_CONDUCT.md) · [安全漏洞私密上报（SECURITY.md）](SECURITY.md)
+
 ## License
 
 本项目基于 [Apache-2.0](LICENSE) 协议开源。
