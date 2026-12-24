@@ -16,6 +16,7 @@
   <a href="README.md">简体中文</a> ·
   <strong>English</strong> ·
   <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">Download v0.3.1</a> ·
+  <a href="https://gitee.com/xian-yi/presale-AI-workbench/releases/tag/v0.3.1">Gitee Releases</a> ·
   <a href="https://gitee.com/xian-yi/presale-AI-workbench">Gitee Mirror</a> ·
   <a href="docs/getting-started.md">Setup &amp; Agent Init Guide (ZH)</a> ·
   <a href="#how-agents-work-with-it">Agent Interaction</a> ·

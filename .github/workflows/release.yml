@@ -75,3 +75,12 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+      - name: Mirror Release & Assets to Gitee
+        if: github.repository_owner == 'zhuyiyu'
+        env:
+          GITEE_OWNER: ${{ secrets.GITEE_USERNAME }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: presale-AI-workbench
+        run: |
+          set -euo pipefail
+          python3 deploy/sync-gitee-release.py --tag "$GITHUB_REF_NAME" --dir dist --wait-tag 120

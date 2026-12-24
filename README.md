@@ -16,6 +16,7 @@
   <strong>简体中文</strong> ·
   <a href="README.en.md">English</a> ·
   <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">下载 v0.3.1 发行版</a> ·
+  <a href="https://gitee.com/xian-yi/presale-AI-workbench/releases/tag/v0.3.1">Gitee 发行版下载</a> ·
   <a href="https://gitee.com/xian-yi/presale-AI-workbench">Gitee 镜像</a> ·
   <a href="docs/getting-started.md">新手与 Agent 初始化教程</a> ·
   <a href="#agent-交互设计">Agent 交互设计</a> ·
