@@ -18,8 +18,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Run core app unit tests
@@ -71,7 +71,7 @@ jobs:
   sanitization-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check tracked paths and private credentials
         run: |
           if git ls-files | grep -Ei '(^|/)(private|data|backups|auth|runtime|dist)/|\.(pem|sqlite|key|db)$|(^|/)\.env$'; then exit 1; fi
@@ -86,7 +86,7 @@ jobs:
     name: Docker Build & Healthcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compose build, health, authentication and restart
         working-directory: deploy
         run: |
