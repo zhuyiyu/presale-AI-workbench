@@ -11,7 +11,7 @@
 | 方式 | 怎么启动 | 首次登录 |
 | --- | --- | --- |
 | **Windows 绿色便携包** | 下载 `*-win-x64-portable.zip` 解压，双击 `start.bat` | 自动打开 `http://127.0.0.1:8080/`，本机默认免登录 |
-| **Docker** | `docker run -d --name presale-wb -p 127.0.0.1:8080:8080 -v presale-data:/data -v presale-backups:/snapshots ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.0` | 执行 `docker exec presale-wb cat /data/.wb-login` 查看自动生成的口令 |
+| **Docker** | `docker run -d --name presale-wb -p 127.0.0.1:8080:8080 -v presale-data:/data -v presale-backups:/snapshots ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.1` | 执行 `docker exec presale-wb cat /data/.wb-login` 查看自动生成的口令 |
 | **Linux / macOS 原生** | 需要 Node.js 22.14+，解压 `*-linux.tar.gz` 后运行 `./start.sh` | 访问 `http://127.0.0.1:8080/`，本机默认免登录 |
 
 > 安全提示：只有监听 `127.0.0.1` 或 `localhost` 时才免登录。如果你把 `HOST` 改成 `0.0.0.0` 或准备放内网/公网访问，系统会要求至少 24 位的随机口令（`WB_PASSWORD_FILE` 或 `WB_PASSWORD`），不会裸奔启动。详细说明见 [security.md](security.md)。

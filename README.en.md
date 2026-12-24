@@ -15,7 +15,7 @@
 <p>
   <a href="README.md">简体中文</a> ·
   <strong>English</strong> ·
-  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">Download v0.3.0</a> ·
+  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">Download v0.3.1</a> ·
   <a href="https://gitee.com/xian-yi/presale-AI-workbench">Gitee Mirror</a> ·
   <a href="docs/getting-started.md">Setup &amp; Agent Init Guide (ZH)</a> ·
   <a href="#how-agents-work-with-it">Agent Interaction</a> ·
@@ -43,7 +43,7 @@ This workbench keeps every record in a local SQLite file and sticks to three sim
 
 ## How Agents Work With It
 
-`v0.3.0` (synced from personal baseline V2.5.4) focuses on practical human-agent collaboration without giving up control of your data:
+`v0.3.1` (based on `v0.3.0` / personal baseline V2.5.4, with generalized Daily Learning defaults and updated anonymized screenshots) focuses on practical human-agent collaboration without giving up control of your data:
 
 - **Two paths, one shared action layer**:
   - **External agents via `Skill + CLI` (no MCP daemon needed)**: One standard `skills/presale-ai-workbench/` package plus the zero-dependency `cli/wb.mjs` works across desktop and terminal agents. Web end-of-day rollover, suggestion confirmation, and `wb action` all execute the same 6 actions with identical permission checks and optimistic locking.
@@ -86,7 +86,7 @@ This workbench keeps every record in a local SQLite file and sticks to three sim
 
 ### 1. Windows Portable ZIP
 
-1. Download `presale-ai-workbench-v0.3.0-win-x64-portable.zip` from [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) and extract it.
+1. Download `presale-ai-workbench-v0.3.1-win-x64-portable.zip` from [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) and extract it.
 2. Double-click `start.bat`. It starts at `http://127.0.0.1:8080/` (passwordless on loopback) and opens your browser.
 3. On an empty database, pick **Start from scratch**, **Import history**, or **Load demo data** (fictional sanitized records). Double-click `stop.bat` to stop.
 
@@ -95,7 +95,7 @@ This workbench keeps every record in a local SQLite file and sticks to three sim
 ```bash
 docker run -d --name presale-wb -p 127.0.0.1:8080:8080 \
   -v presale-data:/data -v presale-backups:/snapshots \
-  ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.0
+  ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.1
 
 # View the auto-generated first-run login password
 docker exec presale-wb cat /data/.wb-login
@@ -129,7 +129,7 @@ cd presale-AI-workbench
 
 1. **Generate an access token** in **设置 → 外部助手接入** and save it to a private file (for example `~/.wb-agent`). Even when loopback web access is passwordless, CLI calls still require a token.
 2. **Import the Skill**:
-   - **WorkBuddy**: Upload `presale-ai-workbench-skill-v0.3.0.zip` under **Experts / Skills / Connectors → Skills → Add Skill → Upload Skill**, and point it to `cli\wb.cmd`.
+   - **WorkBuddy**: Upload `presale-ai-workbench-skill-v0.3.1.zip` under **Experts / Skills / Connectors → Skills → Add Skill → Upload Skill**, and point it to `cli\wb.cmd`.
    - **Claude Code / Codex / OpenCode / Hermes / OpenClaw**: Load `skills/presale-ai-workbench/`.
 3. **Run the agent preflight sequence** (or paste the ready-to-use prompt from [docs/getting-started.md](docs/getting-started.md)):
 

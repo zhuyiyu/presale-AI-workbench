@@ -15,7 +15,7 @@
 <p>
   <strong>简体中文</strong> ·
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">下载 v0.3.0 发行版</a> ·
+  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">下载 v0.3.1 发行版</a> ·
   <a href="https://gitee.com/xian-yi/presale-AI-workbench">Gitee 镜像</a> ·
   <a href="docs/getting-started.md">新手与 Agent 初始化教程</a> ·
   <a href="#agent-交互设计">Agent 交互设计</a> ·
@@ -43,7 +43,7 @@
 
 ## Agent 交互设计
 
-`v0.3.0`（同步个人自用 V2.5.4 基线）围绕「让 Agent 真能帮着推进日常工作，但不越权、不打断人」补齐了完整的人机交互体验：
+`v0.3.1`（基于 `v0.3.0` / 个人自用 V2.5.4 基线，含「每日一知」通用化清理与最新脱敏截图）围绕「让 Agent 真能帮着推进日常工作，但不越权、不打断人」补齐了完整的人机交互体验：
 
 - **两套入口，共用一套动作与护栏**：
   - **外部 Agent 接入（Skill + CLI，不用折腾 MCP）**：一份标准 `skills/presale-ai-workbench/` + 单文件零依赖 `cli/wb.mjs`，同时覆盖桌面 Agent 上传 Skill ZIP 和终端 Agent。网页下班结转、建议箱确认和 `wb action` 共用同一套 6 个底层动作与乐观锁。
@@ -86,7 +86,7 @@
 
 ### 1. Windows 绿色便携包
 
-1. 从 [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 下载 `presale-ai-workbench-v0.3.0-win-x64-portable.zip` 并解压。
+1. 从 [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 下载 `presale-ai-workbench-v0.3.1-win-x64-portable.zip` 并解压。
 2. 双击 `start.bat`，服务在 `http://127.0.0.1:8080/` 启动并自动打开浏览器（仅监听本机时默认免登录）。
 3. 退出时双击 `stop.bat` 或关闭命令行窗口。
 
@@ -95,7 +95,7 @@
 ```bash
 docker run -d --name presale-wb -p 127.0.0.1:8080:8080 \
   -v presale-data:/data -v presale-backups:/snapshots \
-  ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.0
+  ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.1
 
 # 查看首次自动生成的登录口令（请仅在本人终端查看）
 docker exec presale-wb cat /data/.wb-login
@@ -139,7 +139,7 @@ cd presale-AI-workbench
 
 1. **生成访问密钥**：进「设置 → 外部助手接入」生成专用令牌，存到本地仅自己可读的文件（如 `~/.wb-agent`）。即使本机网页免登录，CLI 仍需要令牌授权。
 2. **导入 Skill**：
-   - **WorkBuddy**：在「专家 · 技能 · 连接器 → 技能 → 添加技能 → 上传技能」上传 `presale-ai-workbench-skill-v0.3.0.zip`，并告知助手便携目录下 `cli\wb.cmd` 路径。
+   - **WorkBuddy**：在「专家 · 技能 · 连接器 → 技能 → 添加技能 → 上传技能」上传 `presale-ai-workbench-skill-v0.3.1.zip`，并告知助手便携目录下 `cli\wb.cmd` 路径。
    - **Claude Code / Codex / OpenCode / Hermes / OpenClaw**：直接导入仓库里的 `skills/presale-ai-workbench/`。
 3. **跑一次初始化核验**：把下面这段发给你的助手：
 

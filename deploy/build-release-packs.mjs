@@ -17,7 +17,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 
 function parseArgs(argv) {
-  const opts = { version: 'v0.3.0', out: join(ROOT, 'dist'), winNode: '' };
+  const opts = { version: 'v0.3.1', out: join(ROOT, 'dist'), winNode: '' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--version' && argv[i + 1]) opts.version = argv[++i];
     else if (argv[i] === '--out' && argv[i + 1]) opts.out = resolve(argv[++i]);
