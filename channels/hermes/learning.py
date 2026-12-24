@@ -129,7 +129,7 @@ def generate(job, sources, skill, model, read=request, single_pass=False):
     profile_data['interests']=job.get('interests',[])
     outside = (profile_data['outside'] and job['settings']['explore']=='混合') or job['settings']['explore']=='跨界'
     if not skill.strip():
-        raise ValueError('missing humanizer-zh')
+        raise ValueError('missing style guide')
     candidates = [s for s in sources if s['outside']==outside]
     if candidates:
         start = dt.date.fromisoformat(job['day']).toordinal() % len(candidates)
@@ -167,7 +167,7 @@ def generate(job, sources, skill, model, read=request, single_pass=False):
                 if bounds and not max(400, int(bounds[0]*0.6)) <= total_chars <= int(bounds[1]*1.35):
                     continue
             else:
-                edits = model('humanizer-zh', skill+length_rule+'\n只润色中文，不新增事实，去掉“这里标事实”“原文说”“我先猜”“推论是”等编辑说明。保留假设、限制和数字。返回JSON对象 texts 为同序等长段落字符串数组。',
+                edits = model('style', skill+length_rule+'\n只润色中文，不新增事实，去掉“这里标事实”“原文说”“我先猜”“推论是”等编辑说明。保留假设、限制和数字。返回JSON对象 texts 为同序等长段落字符串数组。',
                               [p['text'] for p in draft['paragraphs']])['texts']
                 if len(edits) == len(draft['paragraphs']):
                     for p, edited in zip(draft['paragraphs'], edits):
@@ -209,7 +209,7 @@ answers是独立计算三题的零基答案数组，duplicate是布尔值。''',
                 q['answer']=q['options'].index(correct)
                 review['answers'][i]=q['answer']
             meta.update(verified=True, profile=profile_data, coverage=f'本站 {len(history)} 篇，语义复核最近 {min(120,len(history))} 篇',
-                        verification=review, editor='humanizer-zh')
+                        verification=review, editor='style-guide')
             return dict(action='publish',article=draft)
         except (ValueError, KeyError, TypeError, OSError, IndexError, AttributeError):
             continue
@@ -265,16 +265,17 @@ def generate_batch(job, sources, skill, model, count=4, read=request):
 def main():
     os.umask(0o077)
     sources=json.loads(Path(os.environ['WB_SOURCES']).read_text())
-    skill=Path(os.environ['WB_HUMANIZER_ZH']).read_text()
-    job=relay('learning',{'action':'claim'})
+    style_path = os.getenv('WB_STYLE_GUIDE') or os.getenv('WB_HUMANIZER_ZH')
+    skill = Path(style_path).read_text(encoding='utf-8') if style_path else '请使用自然平实的中文，去掉套话、机械排比和编辑腔，不新增事实。'
+    job = relay('learning', {'action': 'claim'})
     if job:
         if os.getenv('WB_LEARNING_PROFILE'):
-            cfg=json.loads(trusted(os.environ['WB_LEARNING_PROFILE']).read_text())
-            job['interests']=preferences(cfg)['signals']
-        job['discover']=os.getenv('WB_DISCOVER','1')=='1'
-        count=max(1,min(6,int(os.getenv('WB_LEARNING_COUNT','4'))))
-        result=generate_batch(job,sources,skill.split('## 用户心得')[0],model,count=count)
-        relay('learning',dict(day=job['day'],lease=job['lease'],**result))
+            cfg = json.loads(trusted(os.environ['WB_LEARNING_PROFILE']).read_text(encoding='utf-8'))
+            job['interests'] = preferences(cfg)['signals']
+        job['discover'] = os.getenv('WB_DISCOVER', '1') == '1'
+        count = max(1, min(6, int(os.getenv('WB_LEARNING_COUNT', '4'))))
+        result = generate_batch(job, sources, skill, model, count=count)
+        relay('learning', dict(day=job['day'], lease=job['lease'], **result))
 
 
 if __name__=='__main__':

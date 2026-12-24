@@ -3,16 +3,30 @@ import json, os, re, sqlite3, urllib.request
 from contextlib import closing
 from pathlib import Path
 
-TAGS = {
-    '网络工程':r'网络工程|网工|路由器|交换机','ICT 售前':r'ICT|售前|技术标书',
-    'AI 应用':r'人工智能|AI |大模型|智能体','行业信息化':r'医疗信息化|制造信息化|行业解决方案|系统集成',
-    '云计算与存储':r'云计算|分布式存储|虚拟化|容器','网络安全':r'网络安全|等保|零信任|防火墙',
-    '学习时逐步讲解并核对单位':r'不跳步|逐步推导|单位核验|循序渐进',
-    '结论和证据优先':r'结论先行|结论与建议先行|先给结论|核验来源',
-    '保留原稿语气':r'保留原语气|保留原文|最小改动','简洁直接':r'简洁直接|简洁偏好|自然、直接'}
+DEFAULT_TAGS = {
+    '项目规划': r'项目管理|里程碑|排期|风险控制',
+    '架构设计': r'系统架构|网络架构|云计算|分布式|虚拟化|容器',
+    '工程实践': r'软件工程|自动化|测试|运维|性能优化',
+    '数据分析': r'数据分析|人工智能|机器学习|大模型|智能体',
+    '安全合规': r'网络安全|安全合规|零信任|权限控制|隐私保护',
+    '逐步推导': r'循序渐进|分步拆解|先原理后案例',
+    '证据优先': r'先给结论|依据充分|引用来源|可验证',
+    '简洁表达': r'简洁|直白|去套话',
+}
+TAGS = DEFAULT_TAGS
 
-def tags(text):
-    return [name for name, pattern in TAGS.items() if re.search(pattern,text,re.I)]
+def tags(text, custom_tags=None):
+    mapping = custom_tags if isinstance(custom_tags, dict) and custom_tags else DEFAULT_TAGS
+    out = []
+    for name, pattern in mapping.items():
+        if not isinstance(name, str) or not isinstance(pattern, str) or not pattern:
+            continue
+        try:
+            if re.search(pattern, text, re.I):
+                out.append(name)
+        except re.error:
+            continue
+    return out
 
 def trusted(path):
     p=Path(path).expanduser()
@@ -41,15 +55,16 @@ def mem0(cfg):
 
 def preferences(cfg):
     found=set(); missing=[]
+    custom_tags=cfg.get('tags') if isinstance(cfg, dict) else None
     for file in cfg.get('profiles',[]):
         try:
             p=trusted(file)
             if p.name not in ('USER.md','MEMORY.md','SOUL.md','LEARNING.md') or p.stat().st_size>150000:raise ValueError('profile')
-            found.update(tags(p.read_text()))
+            found.update(tags(p.read_text(), custom_tags))
         except (OSError,ValueError):missing.append('偏好文件')
     if cfg.get('mem0'):
         try:
-            for line in mem0(json.loads(trusted(cfg['mem0']).read_text())):found.update(tags(line))
+            for line in mem0(json.loads(trusted(cfg['mem0']).read_text())):found.update(tags(line, custom_tags))
         except (OSError,ValueError,KeyError,TypeError):missing.append('长期记忆')
     return dict(signals=sorted(found),unavailable=sorted(set(missing)))
 

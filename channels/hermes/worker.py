@@ -170,10 +170,20 @@ def _run_learning_generate(job, model_name):
     used_urls = set(payload.get('excludeUrls') or [])
     pool = [s for s in sources if s.get('url') not in used_urls] or sources
     skill_text = '请使用自然平实的中文，去掉套话、机械排比和编辑腔，不新增事实。'
-    if uh:
-        sp = uh / '.hermes/skills/creative/humanizer-zh/SKILL.md'
+    style_env = os.environ.get('WB_STYLE_GUIDE', '').strip()
+    if style_env:
+        sp = Path(style_env).expanduser()
         if sp.is_file():
-            skill_text = sp.read_text(encoding='utf-8').split('## 用户心得')[0]
+            skill_text = sp.read_text(encoding='utf-8')
+    profile_env = os.environ.get('WB_LEARNING_PROFILE', '').strip()
+    if profile_env:
+        try:
+            from work_context import trusted
+            cfg = json.loads(trusted(profile_env).read_text(encoding='utf-8'))
+            payload['interests'] = preferences(cfg).get('signals', [])
+        except Exception:
+            payload['interests'] = []
+    elif uh:
         try:
             cfg = dict(
                 profiles=[str(p) for p in [uh / '.hermes/memories/USER.md', uh / '.hermes/memories/MEMORY.md', uh / '.hermes/SOUL.md'] if p.is_file()],

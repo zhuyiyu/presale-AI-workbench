@@ -197,7 +197,7 @@
           ${p.rating ? `<span>·</span><span>自评：${html(p.rating)}</span>` : ''}
         </div>
         ${actionsHtml}
-        ${p.saved ? `<div class="news-success-note">已存草稿：<code>trial-vault/learning/${html(p.saved)}</code>（本地试用目录，不直接改动正式 Obsidian 库）</div>` : ''}
+        ${p.saved ? `<div class="news-success-note">已存草稿：<code>trial-vault/learning/${html(p.saved)}</code>（本地试用目录，不直接改动正式知识库）</div>` : ''}
         <div class="news-article-body learn-body">${richParagraphs}</div>
         ${(p.notes || []).length ? `<section class="news-section"><h3>我的批注</h3>${(p.notes || []).map(n => `<blockquote class="md-quote"><p>${html(n.quote)}</p><p class="learn-note-val">${html(n.value)}</p></blockquote>`).join('')}</section>` : ''}
         ${p.draft ? `<section class="news-section"><h3>知识库草稿</h3><textarea id="learning-draft" class="input" rows="10" aria-label="知识库草稿">${html(p.draft)}</textarea><div class="learn-quiz-actions">${btn('confirm', '确认保存到试用库', '', 'btn small primary')}</div></section>` : ''}
