@@ -1,0 +1,62 @@
+name: Sync to Gitee
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  schedule:
+    # 每日 UTC 18:00（北京时间 02:00）兜底同步一次
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: false
+
+env:
+  GITEE_REPO: presale-AI-workbench
+
+jobs:
+  mirror:
+    name: Mirror GitHub → Gitee
+    # 仅在主仓库运行，避免其他人 Fork 后因缺少 Secrets 导致 Actions 报错
+    if: github.repository_owner == 'zhuyiyu'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history of main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch all tags
+        run: git fetch --tags --force origin
+
+      - name: Push main branch and tags to Gitee
+        env:
+          GITEE_USERNAME: ${{ secrets.GITEE_USERNAME }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEE_USERNAME}" ] || [ -z "${GITEE_TOKEN}" ]; then
+            echo "::error::Missing GITEE_USERNAME or GITEE_TOKEN secret"
+            exit 1
+          fi
+
+          AUTH_B64="$(printf '%s:%s' "${GITEE_USERNAME}" "${GITEE_TOKEN}" | base64 -w 0)"
+          echo "::add-mask::${AUTH_B64}"
+
+          REMOTE_URL="https://gitee.com/${GITEE_USERNAME}/${GITEE_REPO}.git"
+
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://gitee.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic ${AUTH_B64}" \
+          git push --force "${REMOTE_URL}" "HEAD:refs/heads/main" "refs/tags/*:refs/tags/*"
+
+          echo "Synced HEAD ($(git rev-parse --short HEAD)) and tags to ${REMOTE_URL}"
