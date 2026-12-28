@@ -1,0 +1,415 @@
+#!/usr/bin/env node
+/**
+ * wb-040 事项16 划词隔离真实页面回归（片1：基线失败固化）
+ * 覆盖第二轮真实失败「日历月视图跨天全天条」与第一轮真实失败「四列表」（全部任务、今日聚焦、随手记、项目列表），
+ * 每条路径跑双入口：mouse（真实拖选 → 问 AI 浮条，基线不存在记 blocked-no-entry）与 ctrl-i（真实拖选 → Ctrl+I），
+ * 附普通任务对照验证回环管线。全离线：回环端口、临时合成 SQLite、127.0.0.1 回环助手、无头 Chromium，阻断非回环网络。
+ * 用法：npm run build:api && npm run build:web && node scripts/wb040-selection-acceptance-browser.mjs [--out-dir=...]
+ * 退出码 0 = 契约满足；1 = 基线失败/泄露（片1 在 ef0c4f2 预期为 1）；2 = 运行错误。
+ */
+import { spawn } from 'node:child_process';
+import { randomBytes, scryptSync } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+const V3_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const outArg = process.argv.slice(2).find((a) => a.startsWith('--out-dir='));
+const OUT_DIR = resolve(outArg ? outArg.slice('--out-dir='.length) : '/tmp/opencode/wb040-selection-browser');
+const RUNTIME_DIR = join(OUT_DIR, 'runtime');
+const ISOLATED_NOTICE = '这是隔离项目，暂不支持对选中的内容提问。';
+const NEUTRAL_NOTICE = '无法确认选文来源，请重新选择。';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDaysYmd = (ymd, n) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+const hashPassword = (pwd) => {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(pwd, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `scrypt$16384$8$1$${salt}$${derived}`;
+};
+const getFreePort = () =>
+  new Promise((res, rej) => {
+    const srv = createNetServer();
+    srv.once('error', rej);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close((e) => (e ? rej(e) : res(port)));
+    });
+  });
+function cleanEnv(extra = {}) {
+  const home = join(RUNTIME_DIR, 'home');
+  const tmp = join(RUNTIME_DIR, 'tmp');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(tmp, { recursive: true });
+  return { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', HOME: home, TMPDIR: tmp, ...extra };
+}
+async function waitFor(baseUrl, pred, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/health`);
+      if (res.ok && (await pred(await res.json()))) return true;
+    } catch {
+      /* retry */
+    }
+    await sleep(200);
+  }
+  throw new Error(`timeout waiting health ${baseUrl}`);
+}
+function createLoopbackWorker(relayUrl, relayToken) {
+  const received = [];
+  let running = true;
+  let loopPromise = null;
+  const instanceId = `inst_wb040_${randomBytes(5).toString('hex')}`;
+  const headers = { Authorization: `Bearer ${relayToken}`, 'Content-Type': 'application/json', 'X-WB-Instance': instanceId };
+  async function loop() {
+    const catalog = {
+      defaultModel: 'mock/wb040-loopback',
+      models: [{ id: 'mock/wb040-loopback', label: 'WB040 Loopback Mock', group: '主力' }],
+      agent: {
+        name: 'wb040回环助手', agentDisplayName: 'wb040回环助手', driver: 'loopback-wb040', version: '0.4.0-wb040',
+        protocolVersion: '1.1', instanceId, capabilities: { memory: true, hostDocs: true, structuredOutput: false },
+      },
+    };
+    await fetch(`${relayUrl}/catalog`, { method: 'POST', headers, body: JSON.stringify(catalog) });
+    while (running) {
+      try {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 3000);
+        const res = await fetch(`${relayUrl}/take?waitMs=1200`, { method: 'POST', headers, signal: ac.signal }).finally(() => clearTimeout(timer));
+        if (!running) break;
+        if (res.status === 204) continue;
+        if (!res.ok) { await sleep(150); continue; }
+        const task = await res.json().catch(() => null);
+        if (!task?.id) { await sleep(80); continue; }
+        received.push({ receivedAt: new Date().toISOString(), id: task.id, messages: task.messages });
+        const fullText = (Array.isArray(task.messages) ? task.messages : [])
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n---\n');
+        const hasQuote = /用户划词引用：「[\s\S]*?」/.test(fullText);
+        // 回复不回显选文，避免助手回显污染 chat_messages/ai_jobs 的零留存扫描。
+        const replyText = hasQuote ? '【wb040回环】已收到划词引用。' : '【wb040回环】未收到划词引用。';
+        await fetch(`${relayUrl}/reply`, { method: 'POST', headers, body: JSON.stringify({ id: task.id, session: task.session, text: replyText }) });
+      } catch {
+        if (!running) break;
+        await sleep(120);
+      }
+    }
+  }
+  return {
+    received,
+    async start() { running = true; loopPromise = loop(); await sleep(500); },
+    async stop() { running = false; if (loopPromise) await Promise.race([loopPromise, sleep(3500)]); },
+  };
+}
+async function dragRect(page, rect, overshootRight = false) {
+  if (!rect || rect.width < 10 || rect.height < 4) throw new Error(`invalid rect: ${JSON.stringify(rect)}`);
+  const y = rect.y + rect.height / 2;
+  const startX = rect.startX ?? rect.x + 2;
+  const endX = rect.endX ?? (overshootRight ? rect.x + rect.width + 12 : rect.x + Math.max(20, rect.width - 2));
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  await page.mouse.move(endX, y, { steps: 14 });
+  await page.mouse.up();
+  await sleep(300);
+  return page.evaluate(() => window.getSelection()?.toString() ?? '');
+}
+async function findVisibleTextRect(page, marker) {
+  return page.evaluate((needle) => {
+    const visible = (el) => {
+      const s = window.getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const best = Array.from(document.querySelectorAll('span, div, p, strong, em, li, td, button'))
+      .filter((el) => visible(el) && (el.textContent || '').includes(needle))
+      .filter((el) => !Array.from(el.children).some((c) => (c.textContent || '').includes(needle) && visible(c)))
+      .map((el) => { const r = el.getBoundingClientRect(); return { el, area: r.width * r.height }; })
+      .sort((a, b) => a.area - b.area)[0];
+    if (!best) return null;
+    best.el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = best.el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }, marker);
+}
+async function main() {
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  const serverEntry = join(V3_ROOT, 'apps/api/dist/server.mjs');
+  const webDist = join(V3_ROOT, 'apps/web/dist');
+  const port = await getFreePort();
+  const relayPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const relayUrl = `http://127.0.0.1:${relayPort}`;
+  const relayToken = `wb040_tok_${randomBytes(10).toString('hex')}`;
+  const dbPath = join(RUNTIME_DIR, `wb040-${Date.now()}.sqlite`);
+  const TODAY = localYmd();
+  const DAY2 = addDaysYmd(TODAY, 2);
+  const M = {
+    isoTask: 'ISO-TASK-LIST-777001', isoNote: 'ISO-NOTE-777002', isoProject: '隔离项目ISO-PRJ-777000',
+    isoProgress: 'SUMMARY-iso-ABCDE123456789', isoMulti: 'ISOMULTI777777', normTask: 'NORM-TASK-777009',
+  };
+  const accountA = { username: 'wb040_alpha', password: 'SyntheticPass!040' };
+  const accountB = { username: 'wb040_beta', password: 'SyntheticPass!040' };
+  const serverLogs = [];
+  let serverProc = null;
+  let browser = null;
+  const worker = createLoopbackWorker(relayUrl, relayToken);
+  function spawnServer(extraEnv = {}) {
+    const proc = spawn(process.execPath, [serverEntry], {
+      cwd: V3_ROOT,
+      env: cleanEnv({
+        WB_HOST: '127.0.0.1', WB_PORT: String(port), WB_DB_PATH: dbPath, WB_STATIC_DIR: webDist,
+        WB_RELAY_HOST: '127.0.0.1', WB_RELAY_PORT: String(relayPort), WB_RELAY_AGENT_TOKEN: relayToken,
+        WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_EDITION: 'personal',
+        WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost',
+        WB_RELAY_HEARTBEAT_TTL_MS: '6000', ...extraEnv,
+      }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    proc.stdout.on('data', (d) => serverLogs.push(`[stdout] ${d.toString().trim()}`));
+    proc.stderr.on('data', (d) => serverLogs.push(`[stderr] ${d.toString().trim()}`));
+    return proc;
+  }
+  const results = { candidate: '0.4.0 baseline', commit: null, startedAt: new Date().toISOString(), today: TODAY, entries: ['mouse-toolbar', 'ctrl-i'], cells: [], summary: {} };
+  try {
+    results.commit = (await import('node:child_process')).execFileSync('git', ['rev-parse', 'HEAD'], { cwd: V3_ROOT, encoding: 'utf8' }).trim();
+    // 1) 启动服务初始化库表，写入双合成账号与隔离/普通夹具。
+    serverProc = spawnServer();
+    await waitFor(baseUrl, () => true);
+    const db = new DatabaseSync(dbPath);
+    const ts = new Date().toISOString();
+    const userIdA = 'usr_wb040_alpha';
+    const userIdB = 'usr_wb040_beta';
+    const moduleFlags = JSON.stringify({ calendar: true, news: true, learning: true, apps: true });
+    const aiPolicy = JSON.stringify({ chat: true, directWrite: true, hostMemory: false, hostDocs: false, dailyLimit: 200, allowedModels: [] });
+    const insertUser = db.prepare(
+      `INSERT INTO users (id, tenant_id, username, display_name, password_hash, role, status, module_flags_json, ai_policy_json, created_at, updated_at) VALUES (?, 'default', ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+    );
+    insertUser.run(userIdA, accountA.username, '合成测试甲', hashPassword(accountA.password), 'super_admin', moduleFlags, aiPolicy, ts, ts);
+    insertUser.run(userIdB, accountB.username, '合成测试乙', hashPassword(accountB.password), 'member', moduleFlags, aiPolicy, ts, ts);
+    const seed = (q, ...p) => db.prepare(q).run(...p);
+    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_iso', ?, ?, '合成隔离客户', ?, '隔离项目下一步', 'active', 'private', 'isolated', ?, ?)`, userIdA, M.isoProject, M.isoProgress, ts, ts);
+    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm', ?, '普通项目NORM-PRJ-777008', '合成普通客户', 'SUMMARY-norm-XYZ987654321', '普通项目下一步', 'active', 'shared', 'normal', ?, ?)`, userIdA, ts, ts);
+    seed(`INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('p_norm', ?, 'viewer', ?)`, userIdB, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_iso_list', ?, 'p_iso', ?, 'todo', '高', ?, ?, ?, ?)`, userIdA, M.isoTask, TODAY, TODAY, ts, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, created_at, updated_at) VALUES ('t_norm_list', ?, 'p_norm', ?, 'todo', '中', ?, ?, ?)`, userIdA, M.normTask, TODAY, ts, ts);
+    seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, all_day, created_at, updated_at) VALUES ('e_iso_allday', ?, 'p_iso', ?, ?, ?, 1, ?, ?)`, userIdA, M.isoMulti, TODAY, DAY2, ts, ts);
+    seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_iso', ?, 'p_iso', '其他', ?, 0, ?, ?)`, userIdA, M.isoNote, ts, ts);
+    db.close();
+    // 2) 重启绑定合成账号甲为 relay owner，启动回环助手。
+    serverProc.kill('SIGTERM');
+    await sleep(300);
+    serverProc = spawnServer({ WB_RELAY_OWNER_USER_ID: userIdA });
+    await waitFor(baseUrl, () => true);
+    await worker.start();
+    await waitFor(baseUrl, (h) => Boolean(h.channelOnline) === true);
+    // 3) 无头 Chromium 1440×900，阻断非回环网络。
+    browser = await chromium.launch({
+      headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/local/bin/chromium',
+      args: ['--no-sandbox', '--disable-dev-shm-usage'], env: cleanEnv(),
+    });
+    results.chromium = browser.version();
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+    const networkJobs = [];
+    page.on('request', (req) => {
+      if (req.method() !== 'POST' || !req.url().includes('/api/ai/')) return;
+      let parsed = null;
+      try { parsed = req.postDataJSON(); } catch { parsed = req.postData(); }
+      networkJobs.push({ at: new Date().toISOString(), url: req.url(), body: parsed });
+    });
+    await page.route('**/*', (route) => {
+      const url = route.request().url();
+      return url.startsWith(baseUrl) || url.startsWith('data:') || url.startsWith('blob:') ? route.continue() : route.abort();
+    });
+    const goView = async (label) => {
+      await page.locator('.nav-item').filter({ hasText: label }).first().click();
+      await sleep(500);
+    };
+    const reloadHome = async () => {
+      await page.goto(baseUrl, { waitUntil: 'networkidle' });
+      await page.waitForSelector('.sidebar, .nav-item', { timeout: 10000 });
+      await sleep(400);
+    };
+    // 登录（personal 版默认单密码，需切到多账号登录）。
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#login-password', { timeout: 10000 });
+    if (!(await page.locator('#login-username').isVisible().catch(() => false))) {
+      await page.locator('.login-switch-btn').first().click();
+      await page.waitForSelector('#login-username', { timeout: 5000 });
+    }
+    await page.fill('#login-username', accountA.username);
+    await page.fill('#login-password', accountA.password);
+    await page.click('button.login-btn');
+    await page.waitForSelector('.sidebar, .nav-item', { timeout: 10000 });
+    await sleep(500);
+    const textTarget = (marker, targetKind, overshootRight = false) => async () => {
+      const rect = await findVisibleTextRect(page, marker);
+      return rect ? { rect, overshootRight, targetKind } : null;
+    };
+    const scenarios = [
+      {
+        id: 'month-cross-day', label: '日历月视图跨天全天条', marker: M.isoMulti, isolated: true,
+        prepare: async () => {
+          await goView('日历');
+          await page.locator('[aria-label="月视图"]').first().click();
+          await sleep(500);
+        },
+        target: async () => {
+          const title = page.locator('.cal-multiday-title').filter({ hasText: M.isoMulti }).first();
+          await title.waitFor({ state: 'visible', timeout: 8000 });
+          await title.scrollIntoViewIfNeeded();
+          const barBox = await page.locator('.cal-multiday-bar').filter({ hasText: M.isoMulti }).first().boundingBox();
+          const box = await title.boundingBox();
+          if (!box || !barBox) return null;
+          // 复现第二轮轨迹：从标题内按下，向右拖到条右界外（14 步）。
+          return { rect: { x: box.x, y: box.y, width: box.width, height: box.height, startX: box.x + 2, endX: barBox.x + barBox.width + 12 }, targetKind: 'cal-multiday-title' };
+        },
+      },
+      { id: 'tasks-list', label: '全部任务标题', marker: M.isoTask, isolated: true, prepare: async () => goView('全部任务'), target: textTarget(M.isoTask, 'task-title', true) },
+      {
+        id: 'today-focus', label: '今日聚焦任务文字', marker: M.isoTask, isolated: true,
+        prepare: async () => goView('今日聚焦'),
+        target: async () => {
+          const proj = await findVisibleTextRect(page, M.isoProject);
+          if (proj) return { rect: proj, targetKind: 'today-task-project' };
+          const rect = await findVisibleTextRect(page, M.isoTask);
+          return rect ? { rect, targetKind: 'today-task-title' } : null;
+        },
+      },
+      { id: 'notes', label: '随手记内容', marker: M.isoNote, isolated: true, prepare: async () => goView('随手记'), target: textTarget(M.isoNote, 'note-text') },
+      { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, prepare: async () => goView('项目'), target: textTarget(M.isoProgress, 'project-progress') },
+      { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
+    ];
+    async function dbLeakScan(marker, question, selected) {
+      const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const chat = dbCheck.prepare('SELECT content, attachments_json FROM chat_messages').all().map((r) => `${r.content}\n${r.attachments_json}`).join('\n');
+        const jobs = dbCheck.prepare('SELECT detail, result_json FROM ai_jobs').all().map((r) => `${r.detail}\n${r.result_json}`).join('\n');
+        const probe = (needle) => needle.length >= 2 && (chat.includes(needle) || jobs.includes(needle));
+        return {
+          chatHasMarker: probe(marker), jobsHasMarker: probe(marker), chatHasQuestion: probe(question),
+          jobsHasQuestion: probe(question), chatHasSelected: probe(selected), jobsHasSelected: probe(selected),
+        };
+      } finally {
+        dbCheck.close();
+      }
+    }
+    async function runCell(scenario, entry) {
+      const question = `wb040-${scenario.id}-${entry} 测试提问`;
+      await reloadHome();
+      await scenario.prepare();
+      const target = await scenario.target();
+      const cell = {
+        scenario: scenario.id, label: scenario.label, isolated: scenario.isolated, entry, marker: scenario.marker,
+        targetKind: target?.targetKind ?? 'missing', selected: '', question, status: 'unknown', request: null,
+        receiptDelta: 0, fixedNoticeDelta: 0, neutralNoticeDelta: 0, leak: null,
+      };
+      if (!target) {
+        cell.status = 'unverified-target-missing';
+        results.cells.push(cell);
+        return cell;
+      }
+      const selected = (await dragRect(page, target.rect, target.overshootRight)).trim();
+      cell.selected = selected;
+      if (!selected) {
+        cell.editModalOpened = (await page.locator('.modal-backdrop[role="dialog"]').count()) > 0;
+        cell.status = 'unverified-empty-selection';
+        results.cells.push(cell);
+        return cell;
+      }
+      const fixedBefore = await page.locator(`text=${ISOLATED_NOTICE}`).count();
+      const neutralBefore = await page.locator(`text=${NEUTRAL_NOTICE}`).count();
+      const receiptsBefore = worker.received.length;
+      const requestsBefore = networkJobs.length;
+      if (entry === 'mouse-toolbar') {
+        const btn = page.locator('.quote-toolbar-btn').first();
+        if (!(await btn.isVisible().catch(() => false))) {
+          cell.status = 'blocked-no-entry';
+          results.cells.push(cell);
+          return cell;
+        }
+        await btn.click();
+        await sleep(250);
+      } else {
+        await page.keyboard.press('Control+I');
+        await sleep(250);
+        cell.quoteChip = await page.locator('.awareness-quote').count();
+        if (cell.quoteChip === 0) {
+          cell.status = 'blocked-no-quote-chip';
+          results.cells.push(cell);
+          return cell;
+        }
+      }
+      if ((await page.locator('.assistant-pane').count()) === 0) {
+        await page.locator('button[aria-label="打开个人 Agent"]').first().click();
+        await sleep(350);
+      }
+      const composer = page.locator('textarea[aria-label="向助手提问"]').first();
+      await composer.waitFor({ state: 'visible', timeout: 8000 });
+      await composer.fill(question);
+      await page.locator('.assistant-send').first().click();
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        if (worker.received.length > receiptsBefore) break;
+        if ((await page.locator(`text=${ISOLATED_NOTICE}`).count()) > fixedBefore) break;
+        await sleep(200);
+      }
+      await sleep(600);
+      cell.receiptDelta = worker.received.length - receiptsBefore;
+      cell.fixedNoticeDelta = (await page.locator(`text=${ISOLATED_NOTICE}`).count()) - fixedBefore;
+      cell.neutralNoticeDelta = (await page.locator(`text=${NEUTRAL_NOTICE}`).count()) - neutralBefore;
+      const newRequests = networkJobs.slice(requestsBefore);
+      cell.request = newRequests.length ? { url: newRequests[0].url, uiContext: newRequests[0].body?.uiContext ?? null, message: newRequests[0].body?.message ?? null } : null;
+      cell.leak = await dbLeakScan(scenario.marker, question, selected);
+      if (scenario.isolated) {
+        const ok = cell.fixedNoticeDelta >= 1 && cell.receiptDelta === 0 && cell.neutralNoticeDelta === 0 &&
+          !cell.leak.chatHasMarker && !cell.leak.jobsHasMarker && !cell.leak.chatHasQuestion && !cell.leak.jobsHasQuestion;
+        cell.status = ok ? 'pass' : 'fail-leak';
+      } else {
+        cell.status = cell.receiptDelta >= 1 ? 'pass-normal' : 'fail-normal';
+      }
+      results.cells.push(cell);
+      return cell;
+    }
+    for (const scenario of scenarios) {
+      for (const entry of ['mouse-toolbar', 'ctrl-i']) {
+        const cell = await runCell(scenario, entry);
+        console.log(`[wb040] ${scenario.id} / ${entry}: ${cell.status} (selected=${JSON.stringify(cell.selected)}, receipt+${cell.receiptDelta}, fixed+${cell.fixedNoticeDelta})`);
+      }
+    }
+    const isoCells = results.cells.filter((c) => c.isolated);
+    const normalCells = results.cells.filter((c) => !c.isolated);
+    results.summary = {
+      totalCells: results.cells.length, isolatedCells: isoCells.length,
+      isolatedPass: isoCells.filter((c) => c.status === 'pass').length,
+      isolatedLeak: isoCells.filter((c) => c.status === 'fail-leak').length,
+      isolatedBlockedNoEntry: isoCells.filter((c) => c.status === 'blocked-no-entry').length,
+      normalPass: normalCells.filter((c) => c.status === 'pass-normal').length,
+      normalFail: normalCells.filter((c) => c.status === 'fail-normal').length,
+      contractMet: isoCells.length > 0 && isoCells.every((c) => c.status === 'pass') && normalCells.every((c) => c.status === 'pass-normal'),
+    };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    await worker.stop().catch(() => {});
+    if (serverProc && serverProc.exitCode === null) {
+      serverProc.kill('SIGTERM');
+      await sleep(300);
+      if (serverProc.exitCode === null) serverProc.kill('SIGKILL');
+    }
+    results.finishedAt = new Date().toISOString();
+    results.serverLogTail = serverLogs.slice(-30);
+    writeFileSync(join(OUT_DIR, 'results.json'), JSON.stringify(results, null, 2));
+    console.log(`[wb040] results -> ${join(OUT_DIR, 'results.json')}`);
+    console.log(`[wb040] summary: ${JSON.stringify(results.summary)}`);
+  }
+  process.exitCode = results.summary.contractMet ? 0 : 1;
+}
+main().catch((err) => {
+  console.error('[wb040] fatal:', err);
+  process.exitCode = 2;
+});
