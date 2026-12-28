@@ -9,6 +9,7 @@
  * Relay credentials and model credentials are kept in separate requests and never logged.
  */
 import { randomBytes } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -81,11 +82,15 @@ export function loadConfig(env = process.env) {
     catalogIntervalMs: positiveInt(env.WB_AGENT_CATALOG_INTERVAL_MS, 20_000, 50),
     heartbeatIntervalMs: positiveInt(env.WB_AGENT_HEARTBEAT_INTERVAL_MS, 10_000, 50),
     taskTimeoutMs: positiveInt(env.WB_AGENT_TASK_TIMEOUT_MS, 120_000, 50),
-    learningTimeoutMs: positiveInt(env.WB_AGENT_LEARNING_TIMEOUT_MS, 55_000, 50),
+    learningTimeoutMs: Math.min(
+      55_000,
+      positiveInt(env.WB_AGENT_LEARNING_TIMEOUT_MS, 55_000, 50)
+    ),
     pollWaitMs: Math.min(20_000, positiveInt(env.WB_AGENT_POLL_WAIT_MS, 15_000, 1)),
     relayRequestTimeoutMs: positiveInt(env.WB_AGENT_RELAY_TIMEOUT_MS, 15_000, 100),
     backoffBaseMs,
     backoffMaxMs: Math.max(backoffBaseMs, positiveInt(env.WB_AGENT_BACKOFF_MAX_MS, 10_000, 10)),
+    healthFile: clean(env.WB_AGENT_HEALTH_FILE),
   };
 }
 
@@ -221,6 +226,46 @@ async function relayFetch(config, path, options = {}) {
   }
 }
 
+function clearHealthFile(config) {
+  if (!config.healthFile) return;
+  try {
+    rmSync(config.healthFile, { force: true });
+  } catch {
+    // best-effort marker cleanup; healthcheck will report missing
+  }
+}
+
+function recordHealthy(config) {
+  if (!config.healthFile) return;
+  try {
+    writeFileSync(config.healthFile, String(Date.now()), { mode: 0o600 });
+  } catch {
+    // best-effort marker update; healthcheck will report stale
+  }
+}
+
+function hasOwnModelField(task, key) {
+  return Object.prototype.hasOwnProperty.call(task, key) && task[key] !== undefined;
+}
+
+function resolveTaskModel(task, config) {
+  const snakePresent = hasOwnModelField(task, 'wb_model');
+  const camelPresent = hasOwnModelField(task, 'wbModel');
+  if (!snakePresent && !camelPresent) return config.model;
+  if (snakePresent && (typeof task.wb_model !== 'string' || !task.wb_model.trim())) {
+    throw new ModelError('任务模型配置无效');
+  }
+  if (camelPresent && (typeof task.wbModel !== 'string' || !task.wbModel.trim())) {
+    throw new ModelError('任务模型配置无效');
+  }
+  const snake = snakePresent ? task.wb_model.trim() : '';
+  const camel = camelPresent ? task.wbModel.trim() : '';
+  if (snakePresent && camelPresent && snake !== camel) {
+    throw new ModelError('任务模型配置无效');
+  }
+  return snake || camel;
+}
+
 async function pushCatalog(config, signal) {
   const res = await relayFetch(config, '/catalog', { body: buildCatalogPayload(config), signal });
   if (res.status !== 200) {
@@ -232,6 +277,7 @@ async function pushCatalog(config, signal) {
     err.relayStatus = res.status;
     throw err;
   }
+  recordHealthy(config);
   return res.body;
 }
 
@@ -311,12 +357,6 @@ async function processTask(config, task, { signal, log }) {
   const session = String(task.session);
   const capability = task.wb_capability ?? task.wbCapability ?? task.capabilityMode ?? 'restricted';
   const isLearning = capability === 'learning_generate';
-  const taskModelRaw =
-    (typeof task.wb_model === 'string' && task.wb_model.trim()) ||
-    (typeof task.wbModel === 'string' && task.wbModel.trim()) ||
-    '';
-  const model =
-    isLearning && config.learningModel ? config.learningModel : taskModelRaw || config.model;
   const timeoutMs = isLearning ? config.learningTimeoutMs : config.taskTimeoutMs;
 
   const controller = new AbortController();
@@ -399,6 +439,7 @@ async function processTask(config, task, { signal, log }) {
 
   let reply = null;
   try {
+    const model = resolveTaskModel(task, config);
     const messages = normalizeMessages(task.messages);
     const text = await callModel(config, messages, model, controller.signal);
     if (!cancelled && !stopped) reply = { id: taskId, session, text };
@@ -435,6 +476,7 @@ async function processTask(config, task, { signal, log }) {
 export async function runWorker(config, options = {}) {
   const log = options.log ?? defaultLog;
   const externalSignal = options.signal;
+  clearHealthFile(config);
   const root = new AbortController();
   const onExternalAbort = () => root.abort();
   if (externalSignal) {
@@ -462,8 +504,9 @@ export async function runWorker(config, options = {}) {
     }
   }
 
-  let renewalDelay = config.catalogIntervalMs;
+  let failureDelay = config.backoffBaseMs;
   const renewalTask = (async () => {
+    let renewalDelay = config.catalogIntervalMs;
     while (!stopped()) {
       try {
         await sleep(renewalDelay, root.signal);
@@ -473,11 +516,13 @@ export async function runWorker(config, options = {}) {
       if (stopped()) return;
       try {
         await pushCatalog(config, root.signal);
+        failureDelay = config.backoffBaseMs;
         renewalDelay = config.catalogIntervalMs;
       } catch (err) {
         if (stopped()) return;
         log(`catalog renewal failed: ${safeReason(err)}`);
-        renewalDelay = Math.min(config.backoffMaxMs, Math.max(500, Math.floor(renewalDelay / 2)));
+        renewalDelay = failureDelay;
+        failureDelay = Math.min(config.backoffMaxMs, failureDelay * 2);
       }
     }
   })();

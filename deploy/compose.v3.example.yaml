@@ -103,6 +103,8 @@ services:
   # Configure WB_RELAY_AGENT_TOKEN plus WB_MODEL_BASE_URL/WB_MODEL_KEY/WB_MODEL in .env.
   # When WB_RELAY_PORT=8081 is enabled, set WB_AGENT_RELAY_BASE_URL=http://workbench-v3:8081.
   # The worker is outbound-only, declares text capability only, and publishes no ports.
+  # Its healthcheck verifies the freshness of a marker under /tmp written after successful relay
+  # registration/renewal; it indicates recent relay registration, not model availability.
   agent-worker:
     profiles: ["agent-worker"]
     build:
@@ -139,9 +141,36 @@ services:
       WB_AGENT_CATALOG_INTERVAL_MS: "${WB_AGENT_CATALOG_INTERVAL_MS:-20000}"
       WB_AGENT_TASK_TIMEOUT_MS: "${WB_AGENT_TASK_TIMEOUT_MS:-120000}"
       WB_AGENT_LEARNING_TIMEOUT_MS: "${WB_AGENT_LEARNING_TIMEOUT_MS:-55000}"
+      WB_AGENT_RELAY_TIMEOUT_MS: "${WB_AGENT_RELAY_TIMEOUT_MS:-15000}"
+      WB_AGENT_BACKOFF_BASE_MS: "${WB_AGENT_BACKOFF_BASE_MS:-500}"
+      WB_AGENT_BACKOFF_MAX_MS: "${WB_AGENT_BACKOFF_MAX_MS:-10000}"
+      WB_AGENT_HEALTH_FILE: "${WB_AGENT_HEALTH_FILE:-/tmp/wb-agent-worker.health}"
     depends_on:
       workbench-v3:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const fs = require('node:fs');
+          const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+          const file = process.env.WB_AGENT_HEALTH_FILE || '/tmp/wb-agent-worker.health';
+          const interval = num(process.env.WB_AGENT_CATALOG_INTERVAL_MS, 20000);
+          const requestTimeout = num(process.env.WB_AGENT_RELAY_TIMEOUT_MS, 15000);
+          const backoffMax = num(process.env.WB_AGENT_BACKOFF_MAX_MS, 10000);
+          const maxAge = interval * 2 + requestTimeout + backoffMax + 5000;
+          try {
+            const ts = Number(fs.readFileSync(file, 'utf8').trim());
+            process.exit(Number.isFinite(ts) && ts > 0 && Date.now() - ts <= maxAge ? 0 : 1);
+          } catch {
+            process.exit(1);
+          }
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
 volumes:
   wb_v3_data:

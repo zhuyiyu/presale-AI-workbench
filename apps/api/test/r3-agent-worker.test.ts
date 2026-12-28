@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -61,6 +62,7 @@ interface ModelRecord {
 async function startModelServer() {
   const requests: ModelRecord[] = [];
   let delayMs = 0;
+  let hang = false;
   let mode: 'ok' | 'error' | 'empty' = 'ok';
   const server = createServer((req, res) => {
     let raw = '';
@@ -84,6 +86,11 @@ async function startModelServer() {
         res.on('close', () => {
           if (!res.writableEnded) record.aborted = true;
         });
+        if (hang) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.write('{"choices":[{"message":{"role":"assistant","content":');
+          return;
+        }
         if (delayMs > 0) await sleep(delayMs);
         if (record.aborted || res.destroyed) return;
         if (mode === 'error') {
@@ -99,7 +106,8 @@ async function startModelServer() {
           typeof lastUser?.content === 'string'
             ? lastUser.content
             : JSON.stringify(lastUser?.content ?? '');
-        let content = `模型回复：${userText.slice(0, 30)}`;
+        let content = '';
+        let isGeneration = false;
         try {
           const parsed = JSON.parse(userText) as Record<string, unknown>;
           if (
@@ -108,6 +116,7 @@ async function startModelServer() {
             typeof parsed.day === 'string' &&
             typeof parsed.explore === 'string'
           ) {
+            isGeneration = true;
             content = JSON.stringify({
               title: `每日一知-${parsed.explore}-${String(parsed.index)}`,
               summary: `摘要-${parsed.day}-${String(parsed.index)}`,
@@ -117,6 +126,18 @@ async function startModelServer() {
           }
         } catch {
           // normal chat content
+        }
+        if (!isGeneration) {
+          const systemMessage = msgs.find((m) => m.role === 'system');
+          const systemText = typeof systemMessage?.content === 'string' ? systemMessage.content : '';
+          if (systemText.includes('文章标题：')) {
+            const title = systemText.match(/文章标题：([^\n]+)/)?.[1] ?? '';
+            const summary = systemText.match(/文章摘要：([^\n]+)/)?.[1] ?? '';
+            const articleBody = systemText.match(/文章正文：\n([^\n]+)/)?.[1] ?? '';
+            content = `模型回复：${title}｜${summary}｜${articleBody}`;
+          } else {
+            content = `模型回复：${userText.slice(0, 30)}`;
+          }
         }
         if (mode === 'empty') content = '';
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -131,6 +152,9 @@ async function startModelServer() {
     requests,
     setDelay(ms: number) {
       delayMs = ms;
+    },
+    setHang(next: boolean) {
+      hang = next;
     },
     setMode(next: 'ok' | 'error' | 'empty') {
       mode = next;
@@ -236,6 +260,139 @@ function workerEnv(
   };
 }
 
+function readHealthFile(file: string): number | null {
+  try {
+    const value = Number(readFileSync(file, 'utf8').trim());
+    return Number.isFinite(value) && value > 1 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function scriptedWorkerEnv(
+  relayBaseUrl: string,
+  healthFile: string,
+  extra: Record<string, string> = {}
+): Record<string, string> {
+  return {
+    WB_RELAY_BASE_URL: relayBaseUrl,
+    WB_AGENT_KEY: 'test-token',
+    WB_MODEL_BASE_URL: 'http://127.0.0.1:1/v1',
+    WB_MODEL: 'm',
+    WB_AGENT_RELAY_TIMEOUT_MS: '1000',
+    WB_AGENT_POLL_WAIT_MS: '100',
+    WB_AGENT_HEALTH_FILE: healthFile,
+    ...extra,
+  };
+}
+
+interface ScriptedCatalogRecord {
+  arrivedAt: number;
+  completedAt: number;
+  status: number;
+}
+
+async function startScriptedRelay(options: {
+  catalogStatuses: number[];
+  firstCatalogDelayMs?: number;
+  takeDelayMs?: number;
+  takeReject409Once?: boolean;
+  take409DelayMs?: number;
+}) {
+  const records: ScriptedCatalogRecord[] = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let catalogIndex = 0;
+  let takeCount = 0;
+  let finishDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finishDone = resolve;
+  });
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      void (async () => {
+        const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+        if (req.method !== 'POST' || path !== '/catalog') {
+          if (path !== '/take') {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          takeCount += 1;
+          if (options.takeReject409Once && takeCount === 1) {
+            if (options.take409DelayMs) await sleep(options.take409DelayMs);
+            if (!res.destroyed && !res.writableEnded) {
+              res.writeHead(409, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, code: 'instance_mismatch' }));
+            }
+            return;
+          }
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            if (!res.destroyed && !res.writableEnded) {
+              res.writeHead(204);
+              res.end();
+            }
+          }, options.takeDelayMs ?? 50);
+          timers.add(timer);
+          return;
+        }
+        let body: Record<string, unknown> = {};
+        try {
+          body = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+        if (body.agent === null) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{}');
+          return;
+        }
+        const current = catalogIndex++;
+        const status =
+          options.catalogStatuses[Math.min(current, options.catalogStatuses.length - 1)] ?? 200;
+        const record: ScriptedCatalogRecord = {
+          arrivedAt: Date.now(),
+          completedAt: 0,
+          status,
+        };
+        records.push(record);
+        if (current === 0 && options.firstCatalogDelayMs) {
+          await sleep(options.firstCatalogDelayMs);
+        }
+        if (res.destroyed) return;
+        if (status === 200) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{}', () => {
+            record.completedAt = Date.now();
+            if (records.length === options.catalogStatuses.length) finishDone();
+          });
+        } else {
+          res.writeHead(status, { 'content-type': 'text/plain' });
+          res.end('fail', () => {
+            record.completedAt = Date.now();
+          });
+        }
+      })();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    records,
+    done,
+    async close() {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 test('R3 item 4: independent worker registers 1.1, chats, answers article, fails fast, cancels, and generates learning cards', async () => {
   const h = await startHarness();
   const worker = startWorker(workerEnv(h));
@@ -289,7 +446,7 @@ test('R3 item 4: independent worker registers 1.1, chats, answers article, fails
     const expectedTitles: string[] = [];
     for (let i = 0; i < 4; i += 1) {
       const req = learningReqs[i]!;
-      assert.equal(req.body.model, 'mock-learning-model');
+      assert.equal(req.body.model, 'mock-model');
       const msgs = req.body.messages as Array<{ role: string; content: string }>;
       assert.equal(msgs.length, 2);
       assert.equal(msgs[0]!.role, 'system');
@@ -331,7 +488,23 @@ test('R3 item 4: independent worker registers 1.1, chats, answers article, fails
     assert.equal(askBody.ok, true);
     assert.match(askBody.reply, /模型回复/);
     assert.equal(h.model.requests.length, 6);
-    assert.equal(JSON.stringify(h.model.requests[5]!.body).includes('这篇文章讲了什么'), true);
+    const askReqBody = h.model.requests[5]!.body;
+    assert.equal(JSON.stringify(askReqBody).includes('这篇文章讲了什么'), true);
+    const askMessages = askReqBody.messages as Array<{ role: string; content: string }>;
+    const askSystem = askMessages.find((m) => m.role === 'system')?.content ?? '';
+    const firstCard = article.items[0]!;
+    assert.ok(askSystem.includes(`文章标题：${String(firstCard.title)}`));
+    assert.ok(askSystem.includes(`文章摘要：${String(firstCard.summary)}`));
+    assert.ok(askSystem.includes(`文章正文：\n${String(firstCard.body)}`));
+    assert.ok(askBody.reply.includes(String(firstCard.title)));
+    assert.ok(askBody.reply.includes(String(firstCard.summary)));
+    assert.ok(askBody.reply.includes(String(firstCard.body)));
+    for (const other of article.items.slice(1)) {
+      assert.equal(askSystem.includes(String(other.title)), false);
+      assert.equal(askSystem.includes(String(other.summary)), false);
+    }
+    assert.equal(askBody.reply.includes('正文-混合'), false);
+    assert.equal(askBody.reply.includes('正文-跨界'), false);
 
     // Model error -> fast sanitized error reply
     h.model.setMode('error');
@@ -395,7 +568,7 @@ test('R3 item 4: independent worker registers 1.1, chats, answers article, fails
 });
 
 test(
-  'R3 item 4: worker heartbeats keep a default 40s watchdog chat alive beyond 40s and renew catalog',
+  'R3 item 4: worker heartbeats keep a default 40s watchdog chat alive beyond 55s and renew catalog during long reasoning',
   { timeout: 90000 },
   async () => {
     const h = await startHarness();
@@ -421,22 +594,29 @@ test(
       const renewedUpdatedAt = (renewed.body.catalog as { updatedAt?: string }).updatedAt ?? '';
       assert.notEqual(renewedUpdatedAt, initialUpdatedAt);
 
-      h.model.setDelay(41_200);
+      h.model.setDelay(56_000);
       const started = Date.now();
-      const reply = await h.bridge.ask({
+      const askPromise = h.bridge.ask({
         actor: h.actor,
         scopeId: 'global',
-        messages: [{ role: 'user', content: '超过四十秒的心跳任务' }],
+        messages: [{ role: 'user', content: '超过五十秒的心跳任务' }],
       });
+      await waitFor(() => (h.model.requests.length === 1 ? h.model.requests[0] : null), 3000);
+      await sleep(450);
+      assert.equal(h.model.requests.length, 1);
+      const during = await h.status();
+      const duringUpdatedAt = (during.body.catalog as { updatedAt?: string }).updatedAt ?? '';
+      assert.notEqual(duringUpdatedAt, renewedUpdatedAt);
+      const reply = await askPromise;
       const elapsed = Date.now() - started;
       assert.match(reply, /模型回复/);
-      assert.ok(elapsed >= 40_500, `expected >40s task, got ${elapsed}ms`);
+      assert.ok(elapsed >= 55_500, `expected >55s task, got ${elapsed}ms`);
       assert.ok(elapsed < 60_000, `task exceeded budget: ${elapsed}ms`);
       assert.equal(h.model.requests.length, 1);
       const after = await h.status();
       assert.equal(after.body.online, true);
       const afterUpdatedAt = (after.body.catalog as { updatedAt?: string }).updatedAt ?? '';
-      assert.notEqual(afterUpdatedAt, renewedUpdatedAt);
+      assert.notEqual(afterUpdatedAt, duringUpdatedAt);
     } finally {
       await worker.stop();
       await h.close();
@@ -498,12 +678,342 @@ test('R3 item 4: worker retries lease conflict with backoff and enforces learnin
   }
 });
 
+test('R3 item 4: worker uses task-authorized models, rejects conflicts, and forwards non-catalog models', async () => {
+  const h = await startHarness();
+  const taken: Array<Record<string, unknown>> = [];
+  const replies: Array<Record<string, unknown>> = [];
+  const mutations: Array<(task: Record<string, unknown>) => Record<string, unknown>> = [];
+  const originalTake = h.bridge.take.bind(h.bridge);
+  (h.bridge as unknown as { take: typeof h.bridge.take }).take = (async (...args: Parameters<typeof h.bridge.take>) => {
+    const task = await originalTake(...args);
+    if (!task) return task;
+    let delivered: Record<string, unknown> = { ...(task as unknown as Record<string, unknown>) };
+    const mutate = mutations.shift();
+    if (mutate) delivered = mutate(delivered);
+    const meta = { ...delivered };
+    delete meta.messages;
+    taken.push(meta);
+    return delivered as unknown as typeof task;
+  }) as typeof h.bridge.take;
+  const originalReply = h.bridge.reply.bind(h.bridge);
+  (h.bridge as unknown as { reply: typeof h.bridge.reply }).reply = ((payload: Parameters<typeof h.bridge.reply>[0]) => {
+    replies.push(payload as unknown as Record<string, unknown>);
+    return originalReply(payload);
+  }) as typeof h.bridge.reply;
+  const worker = startWorker(workerEnv(h));
+  try {
+    const online = await waitFor(async () => {
+      const s = await h.status();
+      return s.body.online === true ? s.body : null;
+    }, 5000);
+    assert.ok(online);
+    const member = createUser(h.db, {
+      username: 'member-model',
+      password: 'member-model-pass',
+      role: 'member',
+      aiPolicy: { chat: true, allowedModels: ['mock-model'] },
+    });
+    const memberToken = createUserApiToken(h.db, {
+      userId: member.id,
+      name: 'member-model',
+      scopes: ['full'],
+    }).plainToken;
+    const memberHeaders = {
+      authorization: `Bearer ${memberToken}`,
+      'content-type': 'application/json',
+    };
+    const memberChat = (model: string, message: string) =>
+      fetch(`${h.baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: memberHeaders,
+        body: JSON.stringify({ scopeId: 'global', message, model }),
+      });
+    const expectModel = (requestIndex: number, taskIndex: number, model: string) => {
+      const task = taken[taskIndex]!;
+      assert.equal(task.wb_model, model);
+      assert.equal(task.wbModel, model);
+      assert.equal(h.model.requests[requestIndex]!.body.model, model);
+      return task;
+    };
+
+    const learning = await runDailyLearningTick({
+      db: h.db,
+      relayBridge: h.bridge,
+      ownerActor: toActor(member),
+      now: new Date('2026-12-28T10:00:00+08:00'),
+      env: {},
+    });
+    assert.equal(learning.executed, true);
+    assert.equal(learning.generated, 4);
+    assert.equal(learning.error, undefined);
+    assert.equal(h.model.requests.length, 4);
+    assert.equal(taken.length, 4);
+    assert.equal(replies.length, 4);
+    for (let i = 0; i < 4; i += 1) expectModel(i, i, 'mock-model');
+
+    const denied = await memberChat('mock-learning-model', '受限账号显式请求 B');
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as Record<string, unknown>).code, 'model_not_allowed');
+    assert.equal(h.model.requests.length, 4);
+    assert.equal(taken.length, 4);
+    assert.equal(replies.length, 4);
+
+    const policyRow = h.db
+      .prepare('SELECT ai_policy_json FROM users WHERE id = ?')
+      .get(member.id) as { ai_policy_json: string };
+    const policy = JSON.parse(policyRow.ai_policy_json) as Record<string, unknown>;
+    h.db
+      .prepare('UPDATE users SET ai_policy_json = ? WHERE id = ?')
+      .run(
+        JSON.stringify({
+          ...policy,
+          allowedModels: ['mock-model', 'mock-learning-model', 'custom/non-catalog-model'],
+        }),
+        member.id
+      );
+
+    const allowedB = await memberChat('mock-learning-model', '允许 B 后显式聊天');
+    assert.equal(allowedB.status, 200);
+    assert.equal(((await allowedB.json()) as Record<string, unknown>).ok, true);
+    assert.equal(h.model.requests.length, 5);
+    assert.equal(taken.length, 5);
+    assert.equal(replies.length, 5);
+    expectModel(4, 4, 'mock-learning-model');
+
+    const custom = await memberChat('custom/non-catalog-model', '合法非目录模型转发');
+    assert.equal(custom.status, 200);
+    assert.equal(h.model.requests.length, 6);
+    assert.equal(taken.length, 6);
+    expectModel(5, 5, 'custom/non-catalog-model');
+
+    for (const field of ['wb_model', 'wbModel'] as const) {
+      mutations.push((task) => {
+        if (field === 'wb_model') delete task.wbModel;
+        else delete task.wb_model;
+        return task;
+      });
+      const res = await memberChat('mock-model', `单字段别名 ${field}`);
+      assert.equal(res.status, 200);
+      const lastTask = taken.at(-1)!;
+      if (field === 'wb_model') {
+        assert.equal(lastTask.wb_model, 'mock-model');
+        assert.equal('wbModel' in lastTask, false);
+      } else {
+        assert.equal(lastTask.wbModel, 'mock-model');
+        assert.equal('wb_model' in lastTask, false);
+      }
+      assert.equal(h.model.requests.at(-1)!.body.model, 'mock-model');
+    }
+
+    const beforeConflictReqs = h.model.requests.length;
+    const beforeConflictReplies = replies.length;
+    mutations.push((task) => ({ ...task, wb_model: 'mock-model', wbModel: 'mock-learning-model' }));
+    const conflict = await memberChat('mock-model', '双字段冲突');
+    assert.equal(conflict.status, 502);
+    const conflictBody = (await conflict.json()) as Record<string, unknown>;
+    assert.equal(conflictBody.ok, false);
+    const conflictError = String(conflictBody.error ?? '');
+    assert.match(conflictError, /上游模型调用失败/);
+    assert.equal(conflictError.includes('mock-model'), false);
+    assert.equal(conflictError.includes('mock-learning-model'), false);
+    assert.equal(conflictError.includes(MODEL_KEY), false);
+    assert.equal(h.model.requests.length, beforeConflictReqs);
+    assert.equal(replies.length, beforeConflictReplies + 1);
+    assert.equal(taken.at(-1)!.wb_model, 'mock-model');
+    assert.equal(taken.at(-1)!.wbModel, 'mock-learning-model');
+
+    mutations.push((task) => ({ ...task, wb_model: '   ', wbModel: '' }));
+    const invalid = await memberChat('mock-model', '无效显式模型');
+    assert.equal(invalid.status, 502);
+    assert.equal(h.model.requests.length, beforeConflictReqs);
+    const invalidBody = (await invalid.json()) as Record<string, unknown>;
+    assert.equal(String(invalidBody.error ?? '').includes('mock-model'), false);
+
+    mutations.push((task) => {
+      delete task.wb_model;
+      delete task.wbModel;
+      return task;
+    });
+    const legacy = await memberChat('mock-learning-model', '旧任务缺模型字段');
+    assert.equal(legacy.status, 200);
+    assert.equal(h.model.requests.length, beforeConflictReqs + 1);
+    assert.equal(h.model.requests.at(-1)!.body.model, 'mock-model');
+    assert.equal('wb_model' in taken.at(-1)!, false);
+    assert.equal('wbModel' in taken.at(-1)!, false);
+    assert.equal(replies.length, beforeConflictReplies + 3);
+    assert.equal(worker.getOutput().includes(MODEL_KEY), false);
+    assert.equal(worker.getOutput().includes(RELAY_TOKEN), false);
+  } finally {
+    await worker.stop();
+    await h.close();
+  }
+});
+
+test('R3 item 4: worker renewal backs off, caps, resets after success, and exits promptly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-agent-renewal-'));
+  const healthFile = join(dir, 'health');
+  try {
+    writeFileSync(healthFile, '1');
+    const failing = startWorker(
+      scriptedWorkerEnv('http://127.0.0.1:1/api/relay', healthFile, {
+        WB_AGENT_BACKOFF_BASE_MS: '100',
+        WB_AGENT_RELAY_TIMEOUT_MS: '500',
+      })
+    );
+    try {
+      await waitFor(() => (existsSync(healthFile) ? null : true), 1500);
+    } finally {
+      await failing.stop();
+    }
+
+    writeFileSync(healthFile, '1');
+    const relay = await startScriptedRelay({
+      catalogStatuses: [200, 500, 500, 500, 500, 200, 500, 200],
+      firstCatalogDelayMs: 160,
+      takeDelayMs: 80,
+    });
+    const worker = startWorker(
+      scriptedWorkerEnv(relay.baseUrl, healthFile, {
+        WB_AGENT_CATALOG_INTERVAL_MS: '900',
+        WB_AGENT_BACKOFF_BASE_MS: '150',
+        WB_AGENT_BACKOFF_MAX_MS: '600',
+      })
+    );
+    try {
+      await waitFor(() => (readHealthFile(healthFile) === null ? true : null), 1400);
+      const initialTimestamp = await waitFor(async () => {
+        const first = relay.records[0];
+        if (!first || first.completedAt === 0) return null;
+        return readHealthFile(healthFile);
+      }, 3000);
+      assert.ok(initialTimestamp);
+      await Promise.race([
+        relay.done,
+        sleep(12000).then(() => {
+          throw new Error('renewal sequence timed out');
+        }),
+      ]);
+      const finalTimestamp = await waitFor(async () => {
+        const value = readHealthFile(healthFile);
+        return value && value > initialTimestamp ? value : null;
+      }, 1500);
+      assert.ok(finalTimestamp && finalTimestamp > initialTimestamp);
+      const beforeStop = Date.now();
+      await worker.stop();
+      const stopElapsed = Date.now() - beforeStop;
+      assert.ok(stopElapsed < 650, `worker exit took ${stopElapsed}ms while waiting to renew`);
+      assert.deepEqual(
+        relay.records.map((r) => r.status),
+        [200, 500, 500, 500, 500, 200, 500, 200]
+      );
+      const intervals = relay.records.slice(1).map((record, index) => {
+        const previous = relay.records[index]!;
+        return record.arrivedAt - previous.completedAt;
+      });
+      const expected = [900, 150, 300, 600, 600, 900, 150];
+      for (let i = 0; i < expected.length; i += 1) {
+        const actual = intervals[i]!;
+        const want = expected[i]!;
+        assert.ok(
+          actual >= want - 40 && actual <= want + 80,
+          `renewal interval ${i}: got ${actual}ms, expected around ${want}ms`
+        );
+      }
+    } finally {
+      await worker.stop();
+      await relay.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R3 item 4: worker refreshes health timestamp on 409 re-registration', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-agent-reregister-'));
+  const healthFile = join(dir, 'health');
+  const relay = await startScriptedRelay({
+    catalogStatuses: [200, 200],
+    takeReject409Once: true,
+    take409DelayMs: 160,
+    takeDelayMs: 100,
+  });
+  const worker = startWorker(
+    scriptedWorkerEnv(relay.baseUrl, healthFile, { WB_AGENT_CATALOG_INTERVAL_MS: '5000' })
+  );
+  try {
+    const initialTimestamp = await waitFor(async () => {
+      const first = relay.records[0];
+      if (!first || first.completedAt === 0) return null;
+      return readHealthFile(healthFile);
+    }, 3000);
+    assert.ok(initialTimestamp);
+    await waitFor(async () => {
+      const second = relay.records[1];
+      if (!second || second.completedAt === 0) return null;
+      const value = readHealthFile(healthFile);
+      return value && value > initialTimestamp ? value : null;
+    }, 3000);
+    assert.equal(relay.records.length, 2);
+  } finally {
+    await worker.stop();
+    await relay.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  'R3 item 4: learning generation timeout caps at 55s with a hanging model response body',
+  { timeout: 80000 },
+  async () => {
+    const h = await startHarness();
+    const worker = startWorker(workerEnv(h, { WB_AGENT_LEARNING_TIMEOUT_MS: '90000' }));
+    try {
+      const online = await waitFor(async () => {
+        const s = await h.status();
+        return s.body.online === true ? s.body : null;
+      }, 5000);
+      assert.ok(online);
+      h.model.setHang(true);
+      const started = Date.now();
+      const res = await runDailyLearningTick({
+        db: h.db,
+        relayBridge: h.bridge,
+        now: new Date('2026-12-28T10:00:00+08:00'),
+        env: {},
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(res.executed, true);
+      assert.equal(res.generated, 0);
+      assert.match(String(res.error ?? ''), /超时|timed out/i);
+      assert.ok(elapsed >= 54_000, `learning timeout fired too early: ${elapsed}ms`);
+      assert.ok(elapsed < 59_000, `learning timeout must precede server 60s deadline: ${elapsed}ms`);
+      assert.equal(h.model.requests.length, 1);
+      await waitFor(() => (h.model.requests[0]!.aborted === true ? true : null), 1500);
+      await sleep(300);
+      assert.equal(h.model.requests.length, 1);
+      const row = h.db
+        .prepare('SELECT article_json FROM learning_days WHERE user_id = ? AND day = ?')
+        .get(h.owner.id, '2026-12-28') as { article_json:string } | undefined;
+      assert.equal(row, undefined);
+      assert.equal(worker.getOutput().includes(MODEL_KEY), false);
+      assert.equal(worker.getOutput().includes(RELAY_TOKEN), false);
+    } finally {
+      await worker.stop();
+      await h.close();
+    }
+  }
+);
+
 test('R3 item 4: worker without configuration exits cleanly and defaults learning timeout below 60s', async () => {
   const mod = (await import(pathToFileURL(WORKER_PATH).href)) as {
     loadConfig: (env: Record<string, string>) => {
       learningTimeoutMs: number;
       heartbeatIntervalMs: number;
       instanceId: string;
+      catalogIntervalMs: number;
+      backoffBaseMs: number;
+      backoffMaxMs: number;
+      healthFile: string;
     };
   };
   const cfg = mod.loadConfig({
@@ -514,7 +1024,34 @@ test('R3 item 4: worker without configuration exits cleanly and defaults learnin
   });
   assert.equal(cfg.learningTimeoutMs, 55_000);
   assert.equal(cfg.heartbeatIntervalMs, 10_000);
+  assert.equal(cfg.catalogIntervalMs, 20_000);
+  assert.equal(cfg.backoffBaseMs, 500);
+  assert.equal(cfg.backoffMaxMs, 10_000);
+  assert.equal(cfg.healthFile, '');
   assert.match(cfg.instanceId, /^[A-Za-z0-9._-]{16,64}$/);
+  assert.equal(mod.loadConfig({
+    WB_RELAY_BASE_URL: 'http://127.0.0.1:1/api/relay',
+    WB_AGENT_KEY: 'placeholder-token',
+    WB_MODEL_BASE_URL: 'http://127.0.0.1:2/v1',
+    WB_MODEL: 'm',
+  }).learningTimeoutMs, 55_000);
+  for (const [raw, expected] of [
+    ['', 55_000],
+    ['50', 50],
+    ['200', 200],
+    ['55000', 55_000],
+    ['55001', 55_000],
+    ['90000', 55_000],
+  ] as const) {
+    const configured = mod.loadConfig({
+      WB_RELAY_BASE_URL: 'http://127.0.0.1:1/api/relay',
+      WB_AGENT_KEY: 'placeholder-token',
+      WB_MODEL_BASE_URL: 'http://127.0.0.1:2/v1',
+      WB_MODEL: 'm',
+      WB_AGENT_LEARNING_TIMEOUT_MS: raw,
+    });
+    assert.equal(configured.learningTimeoutMs, expected, `learning timeout ${raw || 'empty'}`);
+  }
   const child = spawn(process.execPath, [WORKER_PATH], {
     cwd: ROOT,
     env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir() },
