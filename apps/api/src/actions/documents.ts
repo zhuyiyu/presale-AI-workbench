@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { DomainError } from '../db/repositories.js';
 import {
-  assertVersion,
   projectRecipients,
   resolveProjectContext,
   type ActionHandler,
@@ -43,22 +42,49 @@ export const documentActionHandlers: Record<string, ActionHandler> = {
       });
       ownerId = project.owner_id;
       projectIdForAcl = project.id;
-      displayDocName = `「${project.name}」项目文档`;
+      displayDocName = d.taskId
+        ? `「${project.name}」子任务文档`
+        : `「${project.name}」项目文档`;
+
+      if (d.taskId) {
+        const task = ctx.db
+          .prepare('SELECT id, project_id FROM tasks WHERE id = ?')
+          .get(d.taskId) as { id: string; project_id: string | null } | undefined;
+        if (!task) throw new DomainError(404, 'not_found', 'Referenced task not found');
+        if (task.project_id !== d.projectId) {
+          throw new DomainError(400, 'validation_error', '任务不属于该项目');
+        }
+      }
     } else {
       ctx.assertCan('doc.save', { ownerId: ctx.actor.userId });
     }
 
     const latest = ctx.db
       .prepare(
-        `SELECT version, markdown FROM document_versions
+        `SELECT version, markdown, updated_by, created_at FROM document_versions
          WHERE owner_id = ? AND project_id = ? AND task_id = ?
          ORDER BY version DESC LIMIT 1`
       )
-      .get(ownerId, d.projectId, d.taskId) as { version: number; markdown: string } | undefined;
+      .get(ownerId, d.projectId, d.taskId) as
+      | { version: number; markdown: string; updated_by: string; created_at: string }
+      | undefined;
 
     const currentVersion = latest ? latest.version : 0;
     const expectedBase = d.baseVersion ?? ctx.baseVersion;
-    assertVersion(expectedBase, currentVersion, `doc:${d.projectId}:${d.taskId}`);
+    if (expectedBase !== undefined && expectedBase !== currentVersion) {
+      throw new DomainError(409, 'version_conflict', '数据已被更新，请刷新后重试', {
+        label: `doc:${d.projectId}:${d.taskId}`,
+        expected: expectedBase,
+        actual: currentVersion,
+        serverDocument: {
+          projectId: d.projectId,
+          taskId: d.taskId,
+          version: currentVersion,
+          markdown: latest ? latest.markdown : '',
+          ...(latest ? { updatedBy: latest.updated_by, createdAt: latest.created_at } : {}),
+        },
+      });
+    }
 
     const nextVersion = currentVersion + 1;
     ctx.db
@@ -67,6 +93,14 @@ export const documentActionHandlers: Record<string, ActionHandler> = {
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
       .run(ownerId, d.projectId, d.taskId, nextVersion, d.markdown, ctx.actor.userId, ctx.ts);
+
+    const history = ctx.db
+      .prepare(
+        `SELECT version, markdown, updated_by, created_at FROM document_versions
+         WHERE owner_id = ? AND project_id = ? AND task_id = ?
+         ORDER BY version DESC`
+      )
+      .all(ownerId, d.projectId, d.taskId);
 
     const docKey = `${ownerId}|${d.projectId}|${d.taskId}`;
     return {
@@ -80,6 +114,7 @@ export const documentActionHandlers: Record<string, ActionHandler> = {
           updatedBy: ctx.actor.userId,
           createdAt: ctx.ts,
         },
+        history,
       },
       entityType: 'document',
       entityId: docKey,

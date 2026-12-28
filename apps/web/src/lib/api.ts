@@ -2,10 +2,21 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly code: string,
-    message: string
+    message: string,
+    public readonly details?: Record<string, unknown>
   ) {
     super(message);
     this.name = 'ApiError';
+  }
+}
+
+export class DocumentConflictError extends ApiError {
+  constructor(
+    message: string,
+    public readonly serverDocument: { version: number; markdown: string }
+  ) {
+    super(409, 'version_conflict', message);
+    this.name = 'DocumentConflictError';
   }
 }
 
@@ -174,9 +185,66 @@ export async function apiFetch<T>(
       typeof data?.error === 'string'
         ? data.error
         : `请求失败 (${res.status})`;
-    throw new ApiError(res.status, code, msg);
+    const details =
+      data?.details && typeof data.details === 'object' && !Array.isArray(data.details)
+        ? (data.details as Record<string, unknown>)
+        : undefined;
+    throw new ApiError(res.status, code, msg, details);
   }
   return data as T;
+}
+
+export async function fetchProjectDocument(
+  projectId: string,
+  taskId?: string
+): Promise<import('./document-versions').ProjectDocumentSnapshot> {
+  const qs = new URLSearchParams({ projectId });
+  if (taskId) qs.set('taskId', taskId);
+  return apiFetch<import('./document-versions').ProjectDocumentSnapshot>(
+    `/api/documents?${qs.toString()}`
+  );
+}
+
+export async function fetchProjectDocumentHistory(
+  projectId: string,
+  taskId?: string
+): Promise<import('./document-versions').DocumentVersionHistoryItem[]> {
+  const doc = await fetchProjectDocument(projectId, taskId);
+  return doc.history ?? [];
+}
+
+export async function saveProjectDocument(
+  payload: import('./document-versions').DocumentSavePayload
+): Promise<{
+  document: import('./document-versions').SavedDocumentPayload;
+  history: import('./document-versions').DocumentVersionHistoryItem[];
+}> {
+  try {
+    const res = await executeAction<{
+      document: import('./document-versions').SavedDocumentPayload;
+      history?: import('./document-versions').DocumentVersionHistoryItem[];
+    }>('doc.save', {
+      projectId: payload.projectId,
+      ...(payload.taskId ? { taskId: payload.taskId } : {}),
+      markdown: payload.markdown,
+      baseVersion: payload.baseVersion,
+    }, { baseVersion: payload.baseVersion });
+    return { document: res.data.document, history: res.data.history ?? [] };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const raw = err.details?.serverDocument;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const server = raw as { version?: unknown; markdown?: unknown };
+        if (typeof server.version === 'number' && typeof server.markdown === 'string') {
+          throw new DocumentConflictError(err.message, {
+            version: server.version,
+            markdown: server.markdown,
+          });
+        }
+      }
+    }
+    throw err;
+  }
 }
 
 export function generateClientMutationId(): string {

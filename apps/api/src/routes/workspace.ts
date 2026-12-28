@@ -188,7 +188,29 @@ export function createWorkspaceRoutes(options: WorkspaceRoutesOptions): Hono<Aut
       if (!proj) {
         return c.json({ ok: false, code: 'not_found', error: 'Project not found' }, 404);
       }
+      const memberRole = getProjectMemberRole(db, proj.id, actor.userId);
+      if (
+        !can(actor, 'doc.read', {
+          ownerId: proj.owner_id,
+          projectOwnerId: proj.owner_id,
+          projectVisibility: proj.visibility,
+          projectMemberRole: memberRole,
+        })
+      ) {
+        return c.json({ ok: false, code: 'forbidden', error: 'Document permission denied' }, 403);
+      }
       ownerId = proj.owner_id;
+      if (taskId) {
+        const task = db
+          .prepare('SELECT id, project_id FROM tasks WHERE id = ?')
+          .get(taskId) as { id: string; project_id: string | null } | undefined;
+        if (!task) {
+          return c.json({ ok: false, code: 'not_found', error: 'Task not found' }, 404);
+        }
+        if (task.project_id !== projectId) {
+          return c.json({ ok: false, code: 'validation_error', error: 'Task does not belong to project' }, 400);
+        }
+      }
     }
 
     const latest = db
@@ -204,10 +226,10 @@ export function createWorkspaceRoutes(options: WorkspaceRoutesOptions): Hono<Aut
 
     const history = db
       .prepare(
-        `SELECT version, updated_by, created_at
+        `SELECT version, markdown, updated_by, created_at
          FROM document_versions
          WHERE owner_id = ? AND project_id = ? AND task_id = ?
-         ORDER BY version DESC LIMIT 20`
+         ORDER BY version DESC`
       )
       .all(ownerId, projectId, taskId);
 

@@ -4217,3 +4217,33 @@ svg .review-bar-added.is-zero {
   min-width: 0;
   max-width: 100%;
 }
+
+/* DOC-VER-01: project/subtask document modal, history and conflict columns */
+.doc-modal-card { max-width: 980px; }
+.doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.doc-main { min-width: 0; }
+.doc-history { border-left: 1px solid var(--border-subtle); padding-left: 14px; display: flex; flex-direction: column; gap: 10px; }
+.doc-history h3 { margin: 0; font-size: 14px; }
+.doc-toolbar,
+.doc-history .history-head,
+.conflict-actions,
+.doc-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.doc-toolbar { justify-content: space-between; }
+.history-item { border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 8px; }
+.history-item details summary { cursor: pointer; color: var(--ink-secondary); font-size: 12px; margin-top: 6px; }
+.doc-pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-canvas-alt); border-radius: var(--radius-sm); padding: 8px; margin: 6px 0 0; font-size: 12px; max-height: 220px; overflow: auto; }
+.doc-alert { border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13px; background: var(--surface-canvas-alt); }
+.doc-alert-warning,
+.doc-conflict { border-color: var(--signal-amber-border); background: var(--signal-amber-soft); }
+.doc-alert-danger { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger); }
+.doc-alert-info { border-color: var(--signal-blue-border); background: var(--signal-blue-soft); }
+.doc-conflict { display: flex; flex-direction: column; gap: 10px; }
+.conflict-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.conflict-col h4 { margin: 0 0 6px; font-size: 13px; }
+.doc-confirm { justify-content: space-between; border-top: 1px dashed var(--border-subtle); padding-top: 8px; }
+.task-doc-btn { padding: 1px 6px; font-size: 12px; }
+@media (max-width: 760px) {
+  .doc-layout,
+  .conflict-grid { grid-template-columns: minmax(0, 1fr); }
+  .doc-history { border-left: 0; border-top: 1px solid var(--border-subtle); padding-left: 0; padding-top: 12px; }
+}

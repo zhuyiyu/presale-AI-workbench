@@ -7,7 +7,7 @@ import {
 } from '@workbench/shared';
 import type { StageTemplateEntry } from '@workbench/shared';
 import { IosSwitch } from '../components/IosSwitch';
-import { MarkdownView } from '../components/MarkdownView';
+import { DocumentVersionModal } from '../components/DocumentVersionModal';
 import { ProjectBriefDrawer } from '../components/ProjectBriefDrawer';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { VoiceTextarea } from '../components/VoiceInput';
@@ -278,9 +278,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
 
   // Project Document & Enterprise Sharing state (frozen extension slot when features.projectSharing=false)
-  const [docMarkdown, setDocMarkdown] = useState('');
-  const [docVersion, setDocVersion] = useState(0);
-  const [docEditing, setDocEditing] = useState(false);
+  const [docTaskId, setDocTaskId] = useState('');
   const [docModalOpen, setDocModalOpen] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -311,6 +309,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
     [projects, selectedProjectId]
   );
   const selectedProjectKey = selectedProject?.id ?? null;
+  const docTask = docTaskId ? tasks.find((t) => t.id === docTaskId) ?? null : null;
 
   // Sync detail form fields
   useEffect(() => {
@@ -321,29 +320,20 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
     setConfirmDeleteOpen(false);
   }, [selectedProject]);
 
-  // Load document (and members only if enterprise sharing enabled)
+  // Load members only if enterprise sharing enabled
   useEffect(() => {
     if (!selectedProjectKey) {
-      setDocMarkdown('');
-      setDocVersion(0);
-      setDocEditing(false);
       setDocModalOpen(false);
+      setDocTaskId('');
       setSubTaskOpen(false);
       setMembers([]);
       setCanManageMembers(false);
       return;
     }
-    setDocEditing(false);
+    setDocTaskId('');
     let active = true;
     void (async () => {
       try {
-        const docRes = await apiFetch<{ version: number; markdown: string }>(
-          `/api/documents?projectId=${encodeURIComponent(selectedProjectKey)}`
-        );
-        if (!active) return;
-        setDocVersion(docRes.version);
-        setDocMarkdown(docRes.markdown);
-
         if (canShareProjects) {
           const memRes = await apiFetch<{ members: ProjectMemberRow[]; canManage: boolean }>(
             `/api/projects/${encodeURIComponent(selectedProjectKey)}/members`
@@ -1187,21 +1177,6 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
       setSubTaskOpen(false);
     };
 
-    const handleSaveDoc = async () => {
-      const res = await runAction<{ document: { version: number } }>(
-        'doc.save',
-        {
-          projectId: selectedProject.id,
-          markdown: docMarkdown,
-          baseVersion: docVersion,
-        },
-        { toastMessage: '文档已保存新版本' }
-      );
-      const nextVersion = res?.data?.document?.version;
-      if (typeof nextVersion === 'number') setDocVersion(nextVersion);
-      setDocEditing(false);
-    };
-
     const renderSubTaskRow = (t: TaskItem) => {
       const done = t.status === 'done';
       const follow = taskFollowUp(t);
@@ -1274,6 +1249,17 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
                   <span>跟进 {shortDate(follow, today)}</span>
                 </>
               ) : null}
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost task-doc-btn"
+                onClick={() => {
+                  setDocTaskId(t.id);
+                  setDocModalOpen(true);
+                }}
+                title="打开该子任务的 Markdown 文档"
+              >
+                文档
+              </button>
             </div>
           </div>
           <div className="task-right">
@@ -1311,6 +1297,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
               type="button"
               className="btn btn-sm btn-ghost"
               onClick={() => {
+                setDocTaskId('');
                 setDocModalOpen(false);
                 setSelectedProjectId(null);
               }}
@@ -1365,7 +1352,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
               type="button"
               className="btn btn-sm"
               onClick={() => {
-                setDocEditing(false);
+                setDocTaskId('');
                 setDocModalOpen(true);
               }}
             >
@@ -1617,7 +1604,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
                   type="button"
                   className="btn primary"
                   onClick={() => {
-                    setDocEditing(false);
+                    setDocTaskId('');
                     setDocModalOpen(true);
                   }}
                 >
@@ -1753,79 +1740,20 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         ) : null}
 
         {docModalOpen ? (
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="项目文档">
-            <div className="modal-card modal-card-wide">
-              <div className="modal-head">
-                <h3 className="modal-title">项目文档 · {selectedProject.name}</h3>
-                <div className="toolbar-group">
-                  <span className="badge badge-muted tabular-nums">v{docVersion}</span>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => {
-                      setDocModalOpen(false);
-                      setDocEditing(false);
-                    }}
-                    aria-label="关闭"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-              <div className="section-stack">
-                {docEditing ? (
-                  <textarea
-                    className="textarea"
-                    rows={12}
-                    value={docMarkdown}
-                    onChange={(e) => setDocMarkdown(e.target.value)}
-                    placeholder="支持 Markdown 标题、表格与清单…"
-                  />
-                ) : (
-                  <MarkdownView
-                    markdown={docMarkdown}
-                    emptyText="暂无项目文档"
-                  />
-                )}
-                <div className="modal-foot">
-                  {docEditing ? (
-                    <>
-                      <button type="button" className="btn" onClick={() => setDocEditing(false)}>
-                        返回预览
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => void handleSaveDoc()}
-                      >
-                        保存新版本
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setDocModalOpen(false);
-                          setDocEditing(false);
-                        }}
-                      >
-                        关闭
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => setDocEditing(true)}
-                      >
-                        编辑文档
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
+          <DocumentVersionModal
+            key={`${selectedProject.id}:${docTaskId}`}
+            projectId={selectedProject.id}
+            projectName={selectedProject.name}
+            taskId={docTaskId || undefined}
+            taskTitle={docTask ? docTask.title || '未命名子任务' : undefined}
+            onClose={() => {
+              setDocModalOpen(false);
+              setDocTaskId('');
+            }}
+            onToast={(message, tone) =>
+              showToast(message, tone === 'error' || tone === 'warning' ? tone : 'success')
+            }
+          />
         ) : null}
 
         {/* Task Edit Modal inside Project Detail */}
@@ -2128,7 +2056,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
               type="button"
               className="btn btn-sm"
               onClick={() => {
-                setDocEditing(false);
+                setDocTaskId('');
                 setDocModalOpen(true);
                 setSelectedProjectId(p.id);
               }}
@@ -2225,7 +2153,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
               type="button"
               className="btn btn-sm"
               onClick={() => {
-                setDocEditing(false);
+                setDocTaskId('');
                 setDocModalOpen(true);
                 setSelectedProjectId(p.id);
               }}
