@@ -235,23 +235,20 @@ type LearningCardExpansion =
   | { ok: false; status: 404 | 409; code: string; error: string };
 
 function expandLearningCardRow(row: LearningDayRow): LearningCardExpansion {
+  // A row that declares an items collection which is empty or holds no valid card
+  // must fail instead of falling back to the residual root body.
+  const parsedArticle = safeJsonParse<Record<string, unknown>>(row.article_json ?? '', {});
+  if (isPlainObject(parsedArticle) && Array.isArray(parsedArticle.items)) {
+    const hasValidItem = parsedArticle.items.some((item) => isPlainObject(item));
+    if (!hasValidItem) {
+      return { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
+    }
+  }
   const expanded = expandLearningRow(row);
   if (expanded.length === 0) {
     return { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
   }
   const multi = expanded.every((card) => card.day.startsWith(`${row.day}#`));
-  const seen = new Set<string>();
-  for (const card of expanded) {
-    if (seen.has(card.day)) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'ambiguous_learning_day',
-        error: '学习卡片标识重复或冲突，请刷新后重试',
-      };
-    }
-    seen.add(card.day);
-  }
   const cards: ResolvedLearningCard[] = expanded.map((card) => ({
     key: card.day,
     cardId: multi ? card.day.slice(row.day.length + 1) : null,
@@ -272,8 +269,117 @@ function findLearningRow(db: DatabaseSync, userId: string, day: string): Learnin
 }
 
 type LearningTargetResolution =
-  | { ok: true; selected: ResolvedLearningCard }
+  | { ok: true; binding: LearningAskBinding }
   | { ok: false; status: 400 | 404 | 409; code: string; error: string };
+
+/**
+ * The first-selected ask target, frozen at selection time inside one short read
+ * snapshot. The model wait and the write-back must only ever use this object:
+ * user, actual source row key, source type, full card ID, canonical key, the
+ * selected article's raw content and the bound progress branch.
+ */
+interface LearningAskBinding {
+  userId: string;
+  rowDay: string;
+  sourceType: 'parent' | 'standalone';
+  multi: boolean;
+  cardId: string | null;
+  canonicalKey: string;
+  article: Record<string, unknown>;
+  progress: Record<string, unknown>;
+}
+
+function bindLearningAskCard(userId: string, card: ResolvedLearningCard): LearningAskBinding {
+  return {
+    userId,
+    rowDay: card.rowDay,
+    sourceType: card.multi ? 'parent' : 'standalone',
+    multi: card.multi,
+    cardId: card.cardId,
+    canonicalKey: card.key,
+    article: card.article,
+    progress: card.progress,
+  };
+}
+
+function learningStandaloneRowOffersKey(
+  db: DatabaseSync,
+  userId: string,
+  canonicalKey: string
+): boolean {
+  const standaloneRow = findLearningRow(db, userId, canonicalKey);
+  if (!standaloneRow) return false;
+  const standaloneExp = expandLearningCardRow(standaloneRow);
+  return standaloneExp.ok && standaloneExp.cards.some((card) => card.key === canonicalKey);
+}
+
+const LEARNING_AMBIGUOUS_DAY_ERROR = '学习卡片目标存在歧义，请刷新后重试';
+const LEARNING_STALE_ARTICLE_ERROR = '文章已更新或删除，请刷新后重新提问';
+
+function resolveLearningAskBinding(
+  db: DatabaseSync,
+  userId: string,
+  parsed: ParsedLearningDayKey,
+  quote: string
+): LearningTargetResolution {
+  const notFound: LearningTargetResolution = {
+    ok: false,
+    status: 404,
+    code: 'not_found',
+    error: 'Learning day not found',
+  };
+  const ambiguous: LearningTargetResolution = {
+    ok: false,
+    status: 409,
+    code: 'ambiguous_learning_day',
+    error: LEARNING_AMBIGUOUS_DAY_ERROR,
+  };
+  const exactRow = findLearningRow(db, userId, parsed.key);
+  const parentRow = parsed.suffix !== null ? findLearningRow(db, userId, parsed.baseDay) : undefined;
+  const exactExp = exactRow ? expandLearningCardRow(exactRow) : null;
+  const parentExp = parentRow ? expandLearningCardRow(parentRow) : null;
+
+  if (parsed.suffix === null) {
+    // Bare date: only the bare-key row can own the bare key itself.
+    if (!exactExp || !exactExp.ok) return exactExp && !exactExp.ok ? exactExp : notFound;
+    let selected: ResolvedLearningCard | null;
+    if (exactExp.multi) {
+      const picked = selectBareDateMultiCard(exactExp.cards, quote);
+      if (!picked.ok) return picked;
+      selected = picked.selected;
+    } else {
+      selected = exactExp.cards.find((card) => card.key === parsed.key) ?? null;
+    }
+    if (!selected) return notFound;
+    // The selected card's canonical key must stay unique among the row's cards,
+    // and for cards living inside a multi-card row must not simultaneously exist
+    // as an independent row (a bare single-card row IS its own canonical key).
+    const sameKeyInRow = exactExp.cards.filter((card) => card.key === selected!.key);
+    if (
+      sameKeyInRow.length !== 1 ||
+      (selected.multi && learningStandaloneRowOffersKey(db, userId, selected.key))
+    ) {
+      return ambiguous;
+    }
+    return { ok: true, binding: bindLearningAskCard(userId, selected) };
+  }
+
+  // Explicit full key: enumerate parent-row cards AND independent rows that offer
+  // the canonical key; source and card must both be unique.
+  const exactCandidates =
+    exactExp && exactExp.ok ? exactExp.cards.filter((card) => card.key === parsed.key) : [];
+  const parentCandidates =
+    parentExp && parentExp.ok ? parentExp.cards.filter((card) => card.key === parsed.key) : [];
+  const candidateCount = exactCandidates.length + parentCandidates.length;
+  if (candidateCount > 1) return ambiguous;
+  if (candidateCount === 0) {
+    if (exactExp && !exactExp.ok) return exactExp;
+    if (parentExp && !parentExp.ok) return parentExp;
+    return notFound;
+  }
+  const selected = exactCandidates[0] ?? parentCandidates[0]!;
+  return { ok: true, binding: bindLearningAskCard(userId, selected) };
+}
 
 function selectBareDateMultiCard(
   cards: ResolvedLearningCard[],
@@ -296,53 +402,6 @@ function selectBareDateMultiCard(
   return { ok: true, selected: matches[0]! };
 }
 
-function resolveLearningAskTarget(
-  db: DatabaseSync,
-  userId: string,
-  parsed: ParsedLearningDayKey,
-  quote: string
-): LearningTargetResolution {
-  const exactRow = findLearningRow(db, userId, parsed.key);
-  let exactCandidate: ResolvedLearningCard | null = null;
-  if (exactRow) {
-    const exactExp = expandLearningCardRow(exactRow);
-    if (!exactExp.ok) return exactExp;
-    if (parsed.suffix === null) {
-      if (exactExp.multi) {
-        const picked = selectBareDateMultiCard(exactExp.cards, quote);
-        if (!picked.ok) return picked;
-        exactCandidate = picked.selected;
-      } else {
-        exactCandidate = exactExp.cards.find((card) => card.key === parsed.key) ?? null;
-      }
-    } else {
-      exactCandidate = exactExp.cards.find((card) => card.key === parsed.key) ?? null;
-    }
-  }
-  let parentCandidate: ResolvedLearningCard | null = null;
-  if (parsed.suffix !== null) {
-    const parentRow = findLearningRow(db, userId, parsed.baseDay);
-    if (parentRow) {
-      const parentExp = expandLearningCardRow(parentRow);
-      if (!parentExp.ok) return parentExp;
-      parentCandidate = parentExp.cards.find((card) => card.key === parsed.key) ?? null;
-    }
-  }
-  if (exactCandidate && parentCandidate) {
-    return {
-      ok: false,
-      status: 409,
-      code: 'ambiguous_learning_day',
-      error: '学习卡片目标存在歧义，请刷新后重试',
-    };
-  }
-  const selected = exactCandidate ?? parentCandidate;
-  if (!selected) {
-    return { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
-  }
-  return { ok: true, selected };
-}
-
 function sameLearningValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -357,26 +416,159 @@ function sameLearningValue(a: unknown, b: unknown): boolean {
   return false;
 }
 
-function learningCardStillMatches(
-  articleJson: string | null | undefined,
-  selected: ResolvedLearningCard
-): boolean {
-  if (!articleJson) return false;
-  const latestRow: LearningDayRow = {
-    day: selected.rowDay,
-    article_json: articleJson,
-    progress_json: '{}',
-    status: 'ready',
+type LearningAskCommit =
+  | { ok: true }
+  | { ok: false; status: 409; code: string; error: string };
+
+/**
+ * Write-back phase of learning ask: a short BEGIN IMMEDIATE transaction takes the
+ * write permission first, then re-verifies the first-bound object by fixed IDs
+ * (same user, original source row, full card ID, article raw content) and counts
+ * every same-key candidate across both sources — never re-selecting by position
+ * or quote. Missing, source-changed, content-changed or newly ambiguous targets
+ * roll back immediately and return 409 while the concurrently committed progress
+ * stays verbatim. Only the bound progress branch of the latest progress is merged.
+ */
+function commitLearningAskReply(
+  db: DatabaseSync,
+  binding: LearningAskBinding,
+  question: string,
+  reply: string
+): LearningAskCommit {
+  const stale: LearningAskCommit = {
+    ok: false,
+    status: 409,
+    code: 'stale_article',
+    error: LEARNING_STALE_ARTICLE_ERROR,
   };
-  const expanded = expandLearningCardRow(latestRow);
-  if (!expanded.ok) return false;
-  const current = expanded.cards.find((card) => card.key === selected.key);
-  if (!current) return false;
-  return (
-    current.multi === selected.multi &&
-    current.cardId === selected.cardId &&
-    sameLearningValue(current.article, selected.article)
-  );
+  const ambiguous: LearningAskCommit = {
+    ok: false,
+    status: 409,
+    code: 'ambiguous_learning_day',
+    error: LEARNING_AMBIGUOUS_DAY_ERROR,
+  };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db
+      .prepare(
+        'SELECT article_json, progress_json FROM learning_days WHERE user_id = ? AND day = ?'
+      )
+      .get(binding.userId, binding.rowDay) as
+      | { article_json: string | null; progress_json: string }
+      | undefined;
+    if (!row) {
+      db.exec('ROLLBACK');
+      return stale;
+    }
+    const expansion = expandLearningCardRow({
+      day: binding.rowDay,
+      article_json: row.article_json,
+      progress_json: row.progress_json,
+      status: 'ready',
+    });
+    if (!expansion.ok) {
+      db.exec('ROLLBACK');
+      return expansion.status === 409 ? ambiguous : stale;
+    }
+    const sameKeyCards = expansion.cards.filter((card) => card.key === binding.canonicalKey);
+    if (sameKeyCards.length !== 1) {
+      db.exec('ROLLBACK');
+      return sameKeyCards.length === 0 ? stale : ambiguous;
+    }
+    const current = sameKeyCards[0]!;
+    if (
+      current.multi !== binding.multi ||
+      current.cardId !== binding.cardId ||
+      !sameLearningValue(current.article, binding.article)
+    ) {
+      db.exec('ROLLBACK');
+      return stale;
+    }
+    // Same-key candidates across sources: the complementary source must not have
+    // appeared (or re-appeared) while the model was running.
+    if (binding.sourceType === 'parent') {
+      if (learningStandaloneRowOffersKey(db, binding.userId, binding.canonicalKey)) {
+        db.exec('ROLLBACK');
+        return ambiguous;
+      }
+    } else {
+      const parsedKey = parseLearningDayKey(binding.canonicalKey);
+      if (parsedKey && parsedKey.suffix !== null) {
+        const parentRow = findLearningRow(db, binding.userId, parsedKey.baseDay);
+        if (parentRow) {
+          const parentExp = expandLearningCardRow(parentRow);
+          if (
+            parentExp.ok &&
+            parentExp.cards.some((card) => card.key === binding.canonicalKey)
+          ) {
+            db.exec('ROLLBACK');
+            return ambiguous;
+          }
+        }
+      }
+    }
+    // Merge the reply into the target branch of the latest progress only.
+    const latestParsed = safeJsonParse<Record<string, unknown>>(row.progress_json, {});
+    const latestProgress = isPlainObject(latestParsed) ? latestParsed : {};
+    const userTurn = { role: 'user', content: question, createdAt: nowIso() };
+    const assistantTurn = { role: 'assistant', content: reply, createdAt: nowIso() };
+    let nextProgress: Record<string, unknown>;
+    if (binding.multi && binding.cardId !== null) {
+      const byId = isPlainObject(latestProgress.byId) ? latestProgress.byId : {};
+      const branch = isPlainObject(byId[binding.cardId])
+        ? (byId[binding.cardId] as Record<string, unknown>)
+        : {};
+      const chat = Array.isArray(branch.chat) ? branch.chat.slice(-48) : [];
+      chat.push(userTurn, assistantTurn);
+      nextProgress = {
+        ...latestProgress,
+        byId: {
+          ...byId,
+          [binding.cardId]: { ...branch, chat, updatedAt: nowIso() },
+        },
+      };
+    } else {
+      const chat = Array.isArray(latestProgress.chat) ? latestProgress.chat.slice(-48) : [];
+      chat.push(userTurn, assistantTurn);
+      nextProgress = { ...latestProgress, chat, updatedAt: nowIso() };
+    }
+    const update = db
+      .prepare(
+        'UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ?'
+      )
+      .run(JSON.stringify(nextProgress), binding.userId, binding.rowDay);
+    if (Number(update.changes ?? 0) !== 1) {
+      db.exec('ROLLBACK');
+      return { ok: false, status: 409, code: 'conflict', error: '学习进度已更新，请重试' };
+    }
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback failure if the connection already aborted the transaction
+    }
+    throw err;
+  }
+}
+
+function readLearningAskSnapshot<T>(db: DatabaseSync, fn: () => T): T {
+  // Short read snapshot: the first-selection binding and its uniqueness checks all
+  // observe one consistent state; the snapshot is released before the model wait.
+  db.exec('BEGIN DEFERRED');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback failure if the connection already aborted the transaction
+    }
+    throw err;
+  }
 }
 
 // Daily Learning (每日一知)
@@ -607,11 +799,17 @@ export function registerWorkspaceLearningRoutes(
       return c.json({ ok: false, code: 'validation_error', error: 'day 格式非法' }, 400);
     }
     const quote = typeof body.quote === 'string' ? body.quote.trim() : '';
-    const target = resolveLearningAskTarget(db, actor.userId, parsedKey, quote);
-    if (!target.ok) {
-      return c.json({ ok: false, code: target.code, error: target.error }, target.status);
+    // First selection binds the target inside one short read snapshot. The model
+    // wait happens only after the snapshot is released, and the write-back reuses
+    // this binding exclusively — never re-selecting by quote, position or key.
+    const selection = readLearningAskSnapshot(db, () =>
+      resolveLearningAskBinding(db, actor.userId, parsedKey, quote)
+    );
+    if (!selection.ok) {
+      return c.json({ ok: false, code: selection.code, error: selection.error }, selection.status);
     }
-    const selected = target.selected;
+    const binding = selection.binding;
+    const selected = binding;
     if (!isPlainObject(selected.article) || Object.keys(selected.article).length === 0) {
       return c.json({ ok: false, code: 'not_found', error: 'Learning article not found' }, 404);
     }
@@ -655,7 +853,7 @@ export function registerWorkspaceLearningRoutes(
       }
     }
     const recentHistory = history.slice(-8);
-    const scopeId = `learning:${selected.key}`;
+    const scopeId = `learning:${selected.canonicalKey}`;
 
     const learningAuthorize = createRelayAuthorizer({
       db,
@@ -704,48 +902,9 @@ export function registerWorkspaceLearningRoutes(
         return c.json({ ok: false, code: 'ai_failed', error: 'AI 助手未返回有效内容' }, 502);
       }
 
-      const latestRow = db
-        .prepare('SELECT article_json, progress_json FROM learning_days WHERE user_id = ? AND day = ?')
-        .get(liveActor.userId, selected.rowDay) as
-        | { article_json: string | null; progress_json: string }
-        | undefined;
-      if (!latestRow || !learningCardStillMatches(latestRow.article_json, selected)) {
-        return c.json(
-          { ok: false, code: 'stale_article', error: '文章已更新或删除，请刷新后重新提问' },
-          409
-        );
-      }
-      const latestParsed = safeJsonParse<Record<string, unknown>>(latestRow.progress_json, {});
-      const latestProgress = isPlainObject(latestParsed) ? latestParsed : {};
-      const userTurn = { role: 'user', content: question, createdAt: nowIso() };
-      const assistantTurn = { role: 'assistant', content: reply, createdAt: nowIso() };
-      let nextProgress: Record<string, unknown>;
-      if (selected.multi && selected.cardId !== null) {
-        const byId = isPlainObject(latestProgress.byId) ? latestProgress.byId : {};
-        const branch = isPlainObject(byId[selected.cardId])
-          ? (byId[selected.cardId] as Record<string, unknown>)
-          : {};
-        const chat = Array.isArray(branch.chat) ? branch.chat.slice(-48) : [];
-        chat.push(userTurn, assistantTurn);
-        nextProgress = {
-          ...latestProgress,
-          byId: {
-            ...byId,
-            [selected.cardId]: { ...branch, chat, updatedAt: nowIso() },
-          },
-        };
-      } else {
-        const chat = Array.isArray(latestProgress.chat) ? latestProgress.chat.slice(-48) : [];
-        chat.push(userTurn, assistantTurn);
-        nextProgress = { ...latestProgress, chat, updatedAt: nowIso() };
-      }
-      const update = db
-        .prepare(
-          'UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ? AND progress_json = ?'
-        )
-        .run(JSON.stringify(nextProgress), liveActor.userId, selected.rowDay, latestRow.progress_json);
-      if (Number(update.changes ?? 0) !== 1) {
-        return c.json({ ok: false, code: 'conflict', error: '学习进度已更新，请重试' }, 409);
+      const committed = commitLearningAskReply(db, binding, question, reply);
+      if (!committed.ok) {
+        return c.json({ ok: false, code: committed.code, error: committed.error }, committed.status);
       }
       return c.json({ ok: true, day, reply });
     } catch (err) {
