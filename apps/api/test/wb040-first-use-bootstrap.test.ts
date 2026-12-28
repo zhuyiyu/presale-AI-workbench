@@ -113,7 +113,7 @@ test('e716 P2: newly bootstrapped owner defaults learning/news to false and trig
   db.prepare(`INSERT INTO news_items (id, data_json, ai_cache_json, first_seen_at, last_seen_at) VALUES ('n_1', '{"title":"T","source":"S","body":"B"}', '{}', '2026-12-25T00:00:00.000Z', '2026-12-25T00:00:00.000Z')`).run();
   const { bridge, getCalls } = createCountingRelayBridge();
   const now = new Date('2026-12-25T03:00:00.000Z');
-  const env = { WB_ENABLE_EXTERNAL_JOBS: '1' } as NodeJS.ProcessEnv;
+  const env = { WB_ENABLE_EXTERNAL_JOBS: '1', WB_NEWS_BUILTIN_SOURCES: '0' } as NodeJS.ProcessEnv;
   assert.equal((await runDailyLearningTick({ db, relayBridge: bridge, now, env })).executed, false);
   assert.equal((await runNewsQueueTick({ db, relayBridge: bridge, now, env })).executed, false);
   assert.equal(getCalls(), 0);

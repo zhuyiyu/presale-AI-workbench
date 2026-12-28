@@ -186,7 +186,7 @@ test('Wave2 WP2.1: system prompt includes action catalog, wb-suggestions protoco
       dueDate: '2026-10-12',
     });
     assert.equal(t1Res.status, 200);
-    const t1 = (t1Res.body.data as { task: { id: string } }).task;
+    const t1 = (t1Res.body.data as { task: { id: string; version: number } }).task;
 
     const docRes = await postAction(app, tok.plainToken, 'doc.save', {
       projectId: p1.id,
@@ -232,9 +232,31 @@ test('Wave2 WP2.1: system prompt includes action catalog, wb-suggestions protoco
         focusedEntityId: t1.id,
         calendarRange: { from: '2026-10-10', to: '2026-10-10' },
         selectedQuote: '切换演练',
+        selectedQuoteSource: {
+          entityType: 'task',
+          entityId: t1.id,
+          projectId: p1.id,
+          field: 'title',
+          version: t1.version ?? 1,
+        },
       },
     });
     assert.equal(res1.status, 200);
+    assert.equal(calls.length, 1);
+
+    // 1b) Sourceless selectedQuote must be neutrally rejected with zero model dispatch
+    const resNoSource = await postChat(app, tok.plainToken, {
+      scopeId: 'global',
+      message: '帮我看看这段无来源引用',
+      uiContext: {
+        view: 'calendar',
+        projectId: p1.id,
+        focusedEntityType: 'task',
+        focusedEntityId: t1.id,
+        selectedQuote: '切换演练',
+      },
+    });
+    assert.equal(resNoSource.status, 422);
     assert.equal(calls.length, 1);
     const prompt1 = getSystemPrompt(calls[0]!);
 
