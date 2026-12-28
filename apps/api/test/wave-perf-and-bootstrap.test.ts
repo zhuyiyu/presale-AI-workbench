@@ -10,6 +10,8 @@ import { createUser, createUserApiToken } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
 import { countUnreadLearningDays } from '../src/routes/workspace-shared.js';
 
+process.env.WB_NEWS_BUILTIN_SOURCES = '0';
+
 function bearer(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
