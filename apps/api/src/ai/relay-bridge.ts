@@ -1105,8 +1105,23 @@ export class RelayBridge {
     const hadActive10Lease = !hadActive11Lease && this.isRemoteOnline();
 
     if (input.agent === null) {
-      if (hadActive11Lease && (!headerId || headerId !== this.activeInstanceId)) {
-        throw new DomainError(409, 'instance_mismatch', 'Active 1.1 lease requires matching X-WB-Instance header to revoke');
+      // 注销归属仲裁（WB-040 B）：expireLeaseIfStale 已在入口以同一时钟收敛过期 1.1 租约，
+      // 此处在同一同步临界区内先判定归属，再于同一同步段内完成释放（检查与释放之间无异步让出）。
+      if (hadActive11Lease) {
+        if (!headerId || headerId !== this.activeInstanceId) {
+          throw new DomainError(409, 'instance_mismatch', 'Active 1.1 lease requires matching X-WB-Instance header to revoke');
+        }
+      } else if (hadActive10Lease && headerId) {
+        // 活跃 1.0 租约没有实例标识：任何携带实例头的注销（即使匹配已过期前任实例）一律拒绝，
+        // 不释放现任租约、不取消其任务、不延长原到期点。
+        throw new DomainError(409, 'lease_conflict', 'Active 1.0 lease has not expired yet; unregister with an instance header is rejected');
+      } else if (!hadActive10Lease) {
+        const releasableResources =
+          this.waiters.length > 0 || this.queue.length > 0 || this.tasks.size > 0;
+        if (!releasableResources) {
+          // 无有效持有者且无待释放资源：幂等空操作，不刷新在线时间。
+          return this.getRemoteCatalog();
+        }
       }
       const revokedInstance = this.activeInstanceId;
       this.connectedAgent = null;
@@ -1120,7 +1135,8 @@ export class RelayBridge {
       this.cancelTasksForInstance(revokedInstance, '个人 Agent 已注销，任务已终止');
       this.cancelTasksForInstance(null, '个人 Agent 已注销，任务已终止');
       this.cancelUnclaimedEnhancedTasks('个人 Agent 已注销，能力授权已撤销');
-      this.lastAgentTakeAt = this.now();
+      this.lastAgentTakeAt = 0;
+      this.lastGraceUntil = 0;
       this.catalog = {
         defaultModel: '',
         models: [],
