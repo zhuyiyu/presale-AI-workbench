@@ -871,6 +871,56 @@ export interface MappedLearningDay {
   progress: Record<string, unknown>;
 }
 
+export const LEARNING_DAY_BASE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export function isValidLearningDayBase(value: string): boolean {
+  if (!LEARNING_DAY_BASE_RE.test(value)) return false;
+  const [yRaw, mRaw, dRaw] = value.split('-');
+  const y = Number(yRaw), m = Number(mRaw), d = Number(dRaw);
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  return parsed.getUTCFullYear() === y && parsed.getUTCMonth() === m - 1 && parsed.getUTCDate() === d;
+}
+
+export interface ParsedLearningDayKey { key: string; baseDay: string; suffix: string | null; cardId: string | null; }
+
+function parseLearningDayKeyCandidate(candidate: string): ParsedLearningDayKey | null {
+  const hash = candidate.indexOf('#');
+  if (hash < 0) return isValidLearningDayBase(candidate) ? { key: candidate, baseDay: candidate, suffix: null, cardId: null } : null;
+  const baseDay = candidate.slice(0, hash);
+  const suffix = candidate.slice(hash + 1).trim();
+  if (!isValidLearningDayBase(baseDay) || !suffix) return null;
+  return { key: `${baseDay}#${suffix}`, baseDay, suffix, cardId: suffix };
+}
+
+/** Parses bare YYYY-MM-DD and explicit YYYY-MM-DD#<cardId> keys, including URL-encoded forms. */
+export function parseLearningDayKey(rawDay: string): ParsedLearningDayKey | null {
+  if (typeof rawDay !== 'string') return null;
+  const trimmed = rawDay.trim();
+  if (!trimmed) return null;
+  const rawParsed = parseLearningDayKeyCandidate(trimmed);
+  if (rawParsed) return rawParsed;
+  try {
+    const decoded = decodeURIComponent(trimmed);
+    return decoded !== trimmed ? parseLearningDayKeyCandidate(decoded) : null;
+  } catch {
+    return null;
+  }
+}
+export const parseLearningCardKey = parseLearningDayKey;
+
+/** Root-level legacy progress fields (everything except the byId card map). */
+export function learningRootProgress(rawProgress: Record<string, unknown>): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawProgress)) if (key !== 'byId') root[key] = value;
+  return root;
+}
+
+/** Effective progress for one card; explicit byId fields override legacy root fields on first card. */
+export function learningCardProgress(rawProgress: Record<string, unknown>, cardId: string, isFirstCard: boolean): Record<string, unknown> {
+  const byId = isPlainObject(rawProgress.byId) ? rawProgress.byId : {};
+  const explicit = isPlainObject(byId[cardId]) ? (byId[cardId] as Record<string, unknown>) : {};
+  return isFirstCard ? { ...learningRootProgress(rawProgress), ...explicit } : { ...explicit };
+}
+
 function normalizeSingleLearningArticle(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...raw };
   const meta = isPlainObject(raw.meta) ? raw.meta : null;
@@ -941,17 +991,15 @@ export function mapLearningRow(r: LearningDayRow): MappedLearningDay {
  */
 export function expandLearningRow(r: LearningDayRow): MappedLearningDay[] {
   const parsed = r.article_json ? safeJsonParse<Record<string, unknown>>(r.article_json, {}) : null;
-  const rawProgress = safeJsonParse<Record<string, unknown>>(r.progress_json, {});
+  const parsedProgress = safeJsonParse<unknown>(r.progress_json, {});
+  const rawProgress = isPlainObject(parsedProgress) ? parsedProgress : {};
   if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) {
-    const byId = isPlainObject(rawProgress.byId) ? rawProgress.byId : {};
     const out: MappedLearningDay[] = [];
     parsed.items.forEach((item, idx) => {
       if (!isPlainObject(item)) return;
       const cardId =
         typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `c${idx + 1}`;
-      const cardProgress = isPlainObject(byId[cardId])
-        ? (byId[cardId] as Record<string, unknown>)
-        : {};
+      const cardProgress = learningCardProgress(rawProgress, cardId, out.length === 0);
       out.push({
         day: `${r.day}#${cardId}`,
         status: r.status || 'ready',
@@ -962,6 +1010,91 @@ export function expandLearningRow(r: LearningDayRow): MappedLearningDay[] {
     if (out.length > 0) return out;
   }
   return [mapLearningRow(r)];
+}
+
+export interface LearningCardTarget {
+  key: string; baseDay: string; rowDay: string; cardId: string | null; multi: boolean; isFirstCard: boolean;
+  row: LearningDayRow; article: Record<string, unknown>; progress: Record<string, unknown>; storedProgress: Record<string, unknown>;
+}
+export type LearningCardTargetResolution =
+  | { ok: true; target: LearningCardTarget }
+  | { ok: false; status: 400 | 404 | 409; code: string; error: string };
+
+function findLearningDayRow(db: DatabaseSync, userId: string, day: string): LearningDayRow | undefined {
+  return db.prepare('SELECT day, article_json, progress_json, status FROM learning_days WHERE user_id = ? AND day = ?')
+    .get(userId, day) as LearningDayRow | undefined;
+}
+
+function buildLearningCardTarget(
+  row: LearningDayRow, parsed: ParsedLearningDayKey, card: MappedLearningDay,
+  cardId: string | null, multi: boolean, isFirstCard: boolean
+): LearningCardTarget {
+  const rawProgress = safeJsonParse<Record<string, unknown>>(row.progress_json, {});
+  const rootProgress = isPlainObject(rawProgress) ? rawProgress : {};
+  const byId = isPlainObject(rootProgress.byId) ? rootProgress.byId : {};
+  const storedProgress = multi && cardId !== null
+    ? (isPlainObject(byId[cardId]) ? (byId[cardId] as Record<string, unknown>) : {})
+    : rootProgress;
+  return {
+    key: card.day, baseDay: parsed.baseDay, rowDay: row.day, cardId, multi, isFirstCard, row,
+    article: isPlainObject(card.article) ? card.article : {},
+    progress: isPlainObject(card.progress) ? card.progress : {},
+    storedProgress,
+  };
+}
+
+/** Unified card lookup: standalone rows use root progress; parent cards use byId; bare dates target first card. */
+export function resolveLearningCardTarget(
+  db: DatabaseSync, userId: string, rawKey: string | ParsedLearningDayKey
+): LearningCardTargetResolution {
+  const parsed = typeof rawKey === 'string' ? parseLearningDayKey(rawKey) : rawKey;
+  if (!parsed) return { ok: false, status: 400, code: 'validation_error', error: 'day 格式非法' };
+  const notFound: LearningCardTargetResolution = { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
+  const exactRow = findLearningDayRow(db, userId, parsed.key);
+  if (exactRow) {
+    const expanded = expandLearningRow(exactRow);
+    if (expanded.length === 0) return notFound;
+    const multi = expanded.every((card) => card.day.startsWith(`${exactRow.day}#`));
+    if (!multi) {
+      const card = expanded.find((item) => item.day === exactRow.day) ?? expanded[0]!;
+      return { ok: true, target: buildLearningCardTarget(exactRow, parsed, card, null, false, false) };
+    }
+    const selected = expanded.find((item) => item.day === parsed.key) ?? (parsed.suffix === null ? expanded[0] : undefined);
+    if (!selected) return notFound;
+    const cardId = selected.day.slice(exactRow.day.length + 1);
+    const firstId = expanded[0]!.day.slice(exactRow.day.length + 1);
+    return { ok: true, target: buildLearningCardTarget(exactRow, parsed, selected, cardId, true, cardId === firstId) };
+  }
+  if (parsed.suffix === null) return notFound;
+  const parentRow = findLearningDayRow(db, userId, parsed.baseDay);
+  if (!parentRow) return notFound;
+  const expanded = expandLearningRow(parentRow);
+  if (expanded.length === 0) return notFound;
+  if (!expanded.every((card) => card.day.startsWith(`${parentRow.day}#`))) return notFound;
+  const selected = expanded.find((card) => card.day === parsed.key);
+  if (!selected) return notFound;
+  const cardId = selected.day.slice(parentRow.day.length + 1);
+  const firstId = expanded[0]!.day.slice(parentRow.day.length + 1);
+  return { ok: true, target: buildLearningCardTarget(parentRow, parsed, selected, cardId, true, cardId === firstId) };
+}
+
+/** Persists one card's progress branch without touching sibling cards or legacy root fields. */
+export function saveLearningCardProgress(
+  db: DatabaseSync, userId: string, target: LearningCardTarget, nextCardProgress: Record<string, unknown>
+): Record<string, unknown> {
+  const latestRow = findLearningDayRow(db, userId, target.rowDay);
+  const latestParsed = latestRow ? safeJsonParse<Record<string, unknown>>(latestRow.progress_json, {}) : {};
+  const latestRoot = isPlainObject(latestParsed) ? latestParsed : {};
+  if (target.multi && target.cardId !== null) {
+    const byId = isPlainObject(latestRoot.byId) ? latestRoot.byId : {};
+    const nextRoot: Record<string, unknown> = { ...latestRoot, byId: { ...byId, [target.cardId]: nextCardProgress } };
+    db.prepare('UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ?')
+      .run(JSON.stringify(nextRoot), userId, target.rowDay);
+    return target.isFirstCard ? { ...learningRootProgress(nextRoot), ...nextCardProgress } : { ...nextCardProgress };
+  }
+  db.prepare('UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ?')
+    .run(JSON.stringify(nextCardProgress), userId, target.rowDay);
+  return { ...nextCardProgress };
 }
 
 export function loadUserSettingsSanitized(

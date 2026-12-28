@@ -11,13 +11,17 @@ import {
   expandLearningRow,
   isPlainObject,
   mapLearningRow,
+  parseLearningDayKey,
   readJsonUnknown,
   relayIsOnline,
   requestedCapabilityFor,
   resolveEffectiveModelFromChannel,
+  resolveLearningCardTarget,
+  saveLearningCardProgress,
   todayYmd,
   truncateText,
   type LearningDayRow,
+  type ParsedLearningDayKey,
   type WorkspaceRoutesOptions,
 } from './workspace-shared.js';
 
@@ -188,37 +192,6 @@ function buildLearningVaultContent(
   }
   lines.push('', '---', `来源：每日一知（${day}）`, '');
   return lines.join('\n');
-}
-
-const LEARNING_DAY_BASE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function isValidLearningDayBase(value: string): boolean {
-  if (!LEARNING_DAY_BASE_RE.test(value)) return false;
-  const parts = value.split('-');
-  const y = Number(parts[0]);
-  const m = Number(parts[1]);
-  const d = Number(parts[2]);
-  const parsed = new Date(Date.UTC(y, m - 1, d));
-  return parsed.getUTCFullYear() === y && parsed.getUTCMonth() === m - 1 && parsed.getUTCDate() === d;
-}
-
-interface ParsedLearningDayKey {
-  key: string;
-  baseDay: string;
-  suffix: string | null;
-}
-
-function parseLearningDayKey(rawDay: string): ParsedLearningDayKey | null {
-  const key = rawDay.trim();
-  const hash = key.indexOf('#');
-  if (hash < 0) {
-    if (!isValidLearningDayBase(key)) return null;
-    return { key, baseDay: key, suffix: null };
-  }
-  const baseDay = key.slice(0, hash);
-  const suffix = key.slice(hash + 1);
-  if (!isValidLearningDayBase(baseDay) || !suffix || !suffix.trim()) return null;
-  return { key, baseDay, suffix };
 }
 
 interface ResolvedLearningCard {
@@ -666,35 +639,12 @@ export function registerWorkspaceLearningRoutes(
       return c.json({ ok: false, code: 'validation_error', error: 'Invalid progress payload' }, 400);
     }
 
-    let targetDayKey = day;
-    let nestedCardId: string | null = null;
-    let row = db
-      .prepare('SELECT progress_json FROM learning_days WHERE user_id = ? AND day = ?')
-      .get(actor.userId, day) as { progress_json: string } | undefined;
-    if (!row && day.includes('#')) {
-      const [baseDay, cardId] = day.split('#', 2);
-      if (baseDay && cardId) {
-        const parentRow = db
-          .prepare('SELECT progress_json FROM learning_days WHERE user_id = ? AND day = ?')
-          .get(actor.userId, baseDay) as { progress_json: string } | undefined;
-        if (parentRow) {
-          row = parentRow;
-          targetDayKey = baseDay;
-          nestedCardId = cardId;
-        }
-      }
+    const resolved = resolveLearningCardTarget(db, actor.userId, day);
+    if (!resolved.ok) {
+      return c.json({ ok: false, code: resolved.code, error: resolved.error }, resolved.status);
     }
-    if (!row) {
-      return c.json({ ok: false, code: 'not_found', error: 'Learning day not found' }, 404);
-    }
-
-    const rootPrev = safeJsonParse<Record<string, unknown>>(row.progress_json, {});
-    const prev =
-      nestedCardId && isPlainObject(rootPrev.byId) && isPlainObject(rootPrev.byId[nestedCardId])
-        ? (rootPrev.byId[nestedCardId] as Record<string, unknown>)
-        : nestedCardId
-          ? {}
-          : rootPrev;
+    const target = resolved.target;
+    const prev = target.storedProgress;
     const next: Record<string, unknown> = { ...prev };
     const knownKeys = new Set([
       'read',
@@ -754,21 +704,8 @@ export function registerWorkspaceLearningRoutes(
     if (typeof body.vaultSaved === 'boolean') next.vaultSaved = body.vaultSaved;
     next.updatedAt = nowIso();
 
-    const toPersist = nestedCardId
-      ? {
-          ...rootPrev,
-          byId: {
-            ...(isPlainObject(rootPrev.byId) ? rootPrev.byId : {}),
-            [nestedCardId]: next,
-          },
-        }
-      : next;
-    db.prepare('UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ?').run(
-      JSON.stringify(toPersist),
-      actor.userId,
-      targetDayKey
-    );
-    return c.json({ ok: true, day, progress: next });
+    const effective = saveLearningCardProgress(db, actor.userId, target, next);
+    return c.json({ ok: true, day, progress: effective });
   });
 
   app.post('/learning/:day/vault', (c) => {
@@ -777,18 +714,16 @@ export function registerWorkspaceLearningRoutes(
       return c.json({ ok: false, code: 'forbidden', error: 'Learning module disabled' }, 403);
     }
     const day = c.req.param('day');
-    const row = db
-      .prepare('SELECT article_json, progress_json FROM learning_days WHERE user_id = ? AND day = ?')
-      .get(actor.userId, day) as { article_json: string | null; progress_json: string } | undefined;
-    if (!row || !row.article_json) {
-      return c.json({ ok: false, code: 'not_found', error: 'Learning day not found' }, 404);
+    const resolved = resolveLearningCardTarget(db, actor.userId, day);
+    if (!resolved.ok) {
+      return c.json({ ok: false, code: resolved.code, error: resolved.error }, resolved.status);
     }
-    const article = safeJsonParse<Record<string, unknown>>(row.article_json, {});
+    const target = resolved.target;
+    const article = target.article;
     if (!isPlainObject(article) || Object.keys(article).length === 0) {
       return c.json({ ok: false, code: 'not_found', error: 'Learning article not found' }, 404);
     }
-    const prev = safeJsonParse<Record<string, unknown>>(row.progress_json, {});
-    const content = buildLearningVaultContent(article, day, prev);
+    const content = buildLearningVaultContent(article, target.key, target.progress);
 
     try {
       const result = actionEngine.execute({
@@ -800,13 +735,9 @@ export function registerWorkspaceLearningRoutes(
           content,
         },
       });
-      const next = { ...prev, vaultSaved: true, updatedAt: nowIso() };
-      db.prepare('UPDATE learning_days SET progress_json = ? WHERE user_id = ? AND day = ?').run(
-        JSON.stringify(next),
-        actor.userId,
-        day
-      );
-      return c.json({ ok: true, note: result.data.note, progress: next });
+      const next = { ...target.storedProgress, vaultSaved: true, updatedAt: nowIso() };
+      const effective = saveLearningCardProgress(db, actor.userId, target, next);
+      return c.json({ ok: true, note: result.data.note, progress: effective });
     } catch (err) {
       if (err instanceof DomainError) {
         return c.json({ ok: false, code: err.code, error: err.message }, err.status as 400);
