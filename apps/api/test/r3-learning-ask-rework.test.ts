@@ -268,6 +268,127 @@ test('write-back lock keeps zero-wait replacement out between the final read and
   assert.deepEqual(prog.byId.w?.chat?.map((m) => m.content), ['LOCK_Q', 'LOCK_REPLY']);
 });
 
+// ---------------------------------------------------------------------------
+// Round-3 fixed-point probes (audit `/tmp/opencode/wb-040-learning-relay-rebuild-audit.md`
+// lines 30-36 P1 and line 48 dispatch-pre barrier), appended after the round-2
+// tests above. Original assertions, timeouts and fixtures above are preserved verbatim.
+// ---------------------------------------------------------------------------
+
+test('audit P1: raw body cleared while paragraphs still rebuild the same text ends 409 stale_article and keeps committed progress', async (t) => {
+  const env = await startEnv(); t.after(() => env.close());
+  // 裸日引用第二卡：正文派发原文，第二连接仅将 body 置空串（paragraphs 仍可重建同文）
+  putDay(env.db, env.user.id, '2026-12-11', {
+    items: [
+      { id: 'first', title: 'F', content: 'OTHER_BODY' },
+      { id: 'second', title: 'S', body: 'OLD_BODY TARGET', paragraphs: [{ text: 'OLD_BODY TARGET' }] },
+    ],
+  }, { byId: { second: { note: 'KEEP' } } });
+  const p = env.ask({ day: '2026-12-11', quote: 'OLD_BODY TARGET', question: 'CLEAR_Q' });
+  const task = await env.bridge.take(2000); assert.ok(task);
+  // only the original raw body may be dispatched
+  assert.ok(taskText(task).includes('OLD_BODY TARGET'));
+  // WAL barrier: the raw-body clearing commits before the reply triggers write-back
+  env.db2.prepare('UPDATE learning_days SET article_json = ? WHERE user_id = ? AND day = ?')
+    .run(JSON.stringify({
+      items: [
+        { id: 'first', title: 'F', content: 'OTHER_BODY' },
+        { id: 'second', title: 'S', body: '', paragraphs: [{ text: 'OLD_BODY TARGET' }] },
+      ],
+    }), env.user.id, '2026-12-11');
+  env.bridge.reply({ id: task.id, session: task.session, text: 'CLEAR_REPLY' });
+  const res = await p;
+  // 修复前（缺陷）：规范化后正文经段落重建相同 → 200 且新增 chat；必须 409 stale_article
+  assert.equal(res.status, 409);
+  assert.equal(((await res.json()) as { code?: string }).code, 'stale_article');
+  assert.equal(readProgress(env.db, env.user.id, '2026-12-11'), JSON.stringify({ byId: { second: { note: 'KEEP' } } }));
+  assert.equal(env.dispatches(), 1);
+});
+
+test('audit dispatch-pre barrier: source swap after snapshot read but before dispatch ends 409 with single dispatch; card reorder alone stays 200', async (t) => {
+  const env = await startEnv(); t.after(() => env.close());
+  // Hook the first-selection row read: right after a value returns from
+  // `findLearningRow`'s SELECT (and while dispatches === 0), a second connection
+  // commits its mutation synchronously, before the binding returns to the route.
+  const origPrepare = env.db.prepare.bind(env.db);
+  let races = 0; let dispatchesAtRace = -1;
+  (env.db as unknown as { prepare: typeof env.db.prepare }).prepare = ((sql: string) => {
+    const stmt = origPrepare(sql);
+    if (
+      sql.includes('SELECT day, article_json, progress_json, status FROM learning_days') &&
+      sql.includes('AND day = ?')
+    ) {
+      const origGet = stmt.get.bind(stmt);
+      (stmt as unknown as { get: typeof stmt.get }).get = ((...args: Array<never>) => {
+        const row = origGet(...args);
+        if (row && races < 2) {
+          races += 1;
+          dispatchesAtRace = env.dispatches();
+          if (races === 1) {
+            // 换文：同 ID 正文在快照读值后立即被第二连接替换
+            env.db2.prepare('UPDATE learning_days SET article_json = ? WHERE user_id = ? AND day = ?')
+              .run(JSON.stringify({ items: [{ id: 'x', title: 'X2', content: 'POST_BODY' }] }), env.user.id, '2026-12-17');
+          } else {
+            // 删父行并建同键独立行
+            env.db2.prepare('DELETE FROM learning_days WHERE user_id = ? AND day = ?').run(env.user.id, '2026-12-18');
+            env.db2.prepare('INSERT INTO learning_days (user_id, day, article_json, progress_json, status) VALUES (?, ?, ?, ?, ?)')
+              .run(env.user.id, '2026-12-18#k', JSON.stringify({ title: 'K2', content: 'K_POST' }), JSON.stringify({ note: 'S_KEEP' }), 'ready');
+          }
+        }
+        return row;
+      }) as typeof stmt.get;
+    }
+    return stmt;
+  }) as typeof env.db.prepare;
+
+  // Case 1: parent-row body swapped after the row read, before the binding returns.
+  putDay(env.db, env.user.id, '2026-12-17', { items: [{ id: 'x', title: 'X1', content: 'PRE_BODY' }] }, { byId: { x: { note: 'KEEP_X' } } });
+  const beforeSwap = readProgress(env.db, env.user.id, '2026-12-17');
+  const pSwap = env.ask({ day: '2026-12-17#x', question: 'BARRIER_SWAP_Q' });
+  const tSwap = await env.bridge.take(2000); assert.ok(tSwap);
+  // the binding predates the mutation: the original body is dispatched exactly once
+  assert.ok(taskText(tSwap).includes('PRE_BODY'));
+  assert.equal(taskText(tSwap).includes('POST_BODY'), false);
+  assert.equal(races, 1);
+  assert.equal(dispatchesAtRace, 0);
+  env.bridge.reply({ id: tSwap.id, session: tSwap.session, text: 'BARRIER_REPLY' });
+  const swapRes = await pSwap;
+  assert.equal(swapRes.status, 409);
+  assert.equal(((await swapRes.json()) as { code?: string }).code, 'stale_article');
+  assert.equal(readProgress(env.db, env.user.id, '2026-12-17'), beforeSwap);
+
+  // Case 2: parent row deleted and a same-key standalone row inserted before dispatch.
+  putDay(env.db, env.user.id, '2026-12-18', { items: [{ id: 'k', title: 'K1', content: 'K_PRE' }] }, { note: 'P_KEEP' });
+  const pDel = env.ask({ day: '2026-12-18#k', question: 'BARRIER_DEL_Q' });
+  const tDel = await env.bridge.take(2000); assert.ok(tDel);
+  assert.ok(taskText(tDel).includes('K_PRE'));
+  assert.equal(taskText(tDel).includes('K_POST'), false);
+  assert.equal(races, 2);
+  assert.equal(dispatchesAtRace, 1);
+  env.bridge.reply({ id: tDel.id, session: tDel.session, text: 'BARRIER_DEL_REPLY' });
+  const delRes = await pDel;
+  assert.equal(delRes.status, 409);
+  assert.equal(((await delRes.json()) as { code?: string }).code, 'stale_article');
+  // zero new Q&A on either source: parent stays deleted, standalone keeps its progress
+  assert.equal(env.db2.prepare('SELECT day FROM learning_days WHERE user_id = ? AND day = ?').get(env.user.id, '2026-12-18'), undefined);
+  assert.equal(readProgress(env.db2, env.user.id, '2026-12-18#k'), JSON.stringify({ note: 'S_KEEP' }));
+  assert.equal(env.dispatches(), 2);
+  (env.db as unknown as { prepare: typeof env.db.prepare }).prepare = origPrepare;
+
+  // Case 3: pure card reorder (same raw card objects) still writes back 200 by full ID.
+  putDay(env.db, env.user.id, '2026-12-19', { items: [{ id: 'r1', title: 'R1', content: 'R1_BODY' }, { id: 'r2', title: 'R2', content: 'R2_BODY' }] });
+  const pRe = env.ask({ day: '2026-12-19#r2', question: 'REORDER_Q' });
+  const tRe = await env.bridge.take(2000); assert.ok(tRe);
+  env.db2.prepare('UPDATE learning_days SET article_json = ? WHERE user_id = ? AND day = ?')
+    .run(JSON.stringify({ items: [{ id: 'r2', title: 'R2', content: 'R2_BODY' }, { id: 'r1', title: 'R1', content: 'R1_BODY' }] }), env.user.id, '2026-12-19');
+  env.bridge.reply({ id: tRe.id, session: tRe.session, text: 'REORDER_REPLY' });
+  const reRes = await pRe;
+  assert.equal(reRes.status, 200);
+  assert.equal(((await reRes.json()) as Record<string, unknown>).ok, true);
+  const prog = JSON.parse(readProgress(env.db, env.user.id, '2026-12-19')!) as { byId: Record<string, { chat?: Array<{ content: string }> }> };
+  assert.deepEqual(prog.byId.r2?.chat?.map((m) => m.content), ['REORDER_Q', 'REORDER_REPLY']);
+  assert.equal(env.dispatches(), 3);
+});
+
 test('two users sharing day and card ID bind replies to dispatched bodies with exclusive histories and preserved notes', async (t) => {
   const env = await startEnv(); t.after(() => env.close());
   const userB = createUser(env.db, { username: 'rework-b', password: '{{SECRET_v5t9wqk2}}', role: 'super_admin' });

@@ -228,11 +228,38 @@ interface ResolvedLearningCard {
   multi: boolean;
   article: Record<string, unknown>;
   progress: Record<string, unknown>;
+  rawCard: Record<string, unknown>;
 }
 
 type LearningCardExpansion =
   | { ok: true; multi: boolean; cards: ResolvedLearningCard[] }
   | { ok: false; status: 404 | 409; code: string; error: string };
+
+/**
+ * Raw (un-normalized) card object behind one expanded card, taken from the row's
+ * originally parsed `article_json`: the `items` element matching the card's full
+ * ID for parent rows, or the whole parsed object for standalone rows. Shared
+ * expansion rebuilds emptied bodies from paragraphs, so only this raw object can
+ * prove the original card content survived verbatim — while comparing by full ID
+ * keeps pure `items` reordering accepted.
+ */
+function rawLearningCardFor(
+  parsedArticle: Record<string, unknown>,
+  card: { cardId: string | null; multi: boolean }
+): Record<string, unknown> {
+  if (card.multi) {
+    if (!Array.isArray(parsedArticle.items)) return {};
+    let raw: Record<string, unknown> = {};
+    // Mirrors expandLearningRow's card-ID rule to map each card back to its item.
+    parsedArticle.items.forEach((item, idx) => {
+      if (!isPlainObject(item)) return;
+      const itemId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `c${idx + 1}`;
+      if (itemId === card.cardId) raw = item;
+    });
+    return raw;
+  }
+  return parsedArticle;
+}
 
 function expandLearningCardRow(row: LearningDayRow): LearningCardExpansion {
   // A row that declares an items collection which is empty or holds no valid card
@@ -249,14 +276,18 @@ function expandLearningCardRow(row: LearningDayRow): LearningCardExpansion {
     return { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
   }
   const multi = expanded.every((card) => card.day.startsWith(`${row.day}#`));
-  const cards: ResolvedLearningCard[] = expanded.map((card) => ({
-    key: card.day,
-    cardId: multi ? card.day.slice(row.day.length + 1) : null,
-    rowDay: row.day,
-    multi,
-    article: isPlainObject(card.article) ? card.article : {},
-    progress: isPlainObject(card.progress) ? card.progress : {},
-  }));
+  const cards: ResolvedLearningCard[] = expanded.map((card) => {
+    const cardId = multi ? card.day.slice(row.day.length + 1) : null;
+    return {
+      key: card.day,
+      cardId,
+      rowDay: row.day,
+      multi,
+      article: isPlainObject(card.article) ? card.article : {},
+      progress: isPlainObject(card.progress) ? card.progress : {},
+      rawCard: rawLearningCardFor(parsedArticle, { cardId, multi }),
+    };
+  });
   return { ok: true, multi, cards };
 }
 
@@ -276,7 +307,8 @@ type LearningTargetResolution =
  * The first-selected ask target, frozen at selection time inside one short read
  * snapshot. The model wait and the write-back must only ever use this object:
  * user, actual source row key, source type, full card ID, canonical key, the
- * selected article's raw content and the bound progress branch.
+ * selected article's raw content, the card's un-normalized raw object snapshot
+ * and the bound progress branch.
  */
 interface LearningAskBinding {
   userId: string;
@@ -287,6 +319,7 @@ interface LearningAskBinding {
   canonicalKey: string;
   article: Record<string, unknown>;
   progress: Record<string, unknown>;
+  rawCard: Record<string, unknown>;
 }
 
 function bindLearningAskCard(userId: string, card: ResolvedLearningCard): LearningAskBinding {
@@ -299,6 +332,7 @@ function bindLearningAskCard(userId: string, card: ResolvedLearningCard): Learni
     canonicalKey: card.key,
     article: card.article,
     progress: card.progress,
+    rawCard: card.rawCard,
   };
 }
 
@@ -423,11 +457,13 @@ type LearningAskCommit =
 /**
  * Write-back phase of learning ask: a short BEGIN IMMEDIATE transaction takes the
  * write permission first, then re-verifies the first-bound object by fixed IDs
- * (same user, original source row, full card ID, article raw content) and counts
- * every same-key candidate across both sources — never re-selecting by position
- * or quote. Missing, source-changed, content-changed or newly ambiguous targets
- * roll back immediately and return 409 while the concurrently committed progress
- * stays verbatim. Only the bound progress branch of the latest progress is merged.
+ * (same user, original source row, full card ID, article raw content and the
+ * card's un-normalized raw object) and counts every same-key candidate across
+ * both sources — never re-selecting by position or quote. Missing, source-changed,
+ * content-changed (including a raw body cleared while paragraphs still rebuild the
+ * same normalized text) or newly ambiguous targets roll back immediately and
+ * return 409 while the concurrently committed progress stays verbatim. Only the
+ * bound progress branch of the latest progress is merged.
  */
 function commitLearningAskReply(
   db: DatabaseSync,
@@ -479,7 +515,12 @@ function commitLearningAskReply(
     if (
       current.multi !== binding.multi ||
       current.cardId !== binding.cardId ||
-      !sameLearningValue(current.article, binding.article)
+      !sameLearningValue(current.article, binding.article) ||
+      // Raw un-normalized snapshot check: shared expansion rebuilds emptied bodies
+      // from paragraphs, so a cleared raw body must be caught against the raw card
+      // object bound at first selection, not the normalized projection. Comparing
+      // the single card by full ID keeps pure `items` reordering accepted.
+      !sameLearningValue(current.rawCard, binding.rawCard)
     ) {
       db.exec('ROLLBACK');
       return stale;
