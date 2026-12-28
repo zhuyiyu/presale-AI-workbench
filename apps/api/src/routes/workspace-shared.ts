@@ -1050,32 +1050,40 @@ export function resolveLearningCardTarget(
   const parsed = typeof rawKey === 'string' ? parseLearningDayKey(rawKey) : rawKey;
   if (!parsed) return { ok: false, status: 400, code: 'validation_error', error: 'day 格式非法' };
   const notFound: LearningCardTargetResolution = { ok: false, status: 404, code: 'not_found', error: 'Learning day not found' };
-  const exactRow = findLearningDayRow(db, userId, parsed.key);
-  if (exactRow) {
-    const expanded = expandLearningRow(exactRow);
-    if (expanded.length === 0) return notFound;
-    const multi = expanded.every((card) => card.day.startsWith(`${exactRow.day}#`));
-    if (!multi) {
-      const card = expanded.find((item) => item.day === exactRow.day) ?? expanded[0]!;
-      return { ok: true, target: buildLearningCardTarget(exactRow, parsed, card, null, false, false) };
+  const ambiguous: LearningCardTargetResolution = {
+    ok: false, status: 409, code: 'ambiguous_learning_day', error: '学习卡片目标存在歧义，请刷新后重试',
+  };
+  const expandRow = (row: LearningDayRow | undefined) => {
+    const cards = row ? expandLearningRow(row) : [];
+    return { row, cards, multi: Boolean(row) && cards.length > 0 && cards.every((card) => card.day.startsWith(`${row!.day}#`)) };
+  };
+  const build = (row: LearningDayRow, cards: MappedLearningDay[], card: MappedLearningDay, multi: boolean) => {
+    const cardId = multi ? card.day.slice(row.day.length + 1) : null;
+    return { ok: true as const, target: buildLearningCardTarget(row, parsed, card, cardId, multi, multi && card === cards[0]) };
+  };
+  const exact = expandRow(findLearningDayRow(db, userId, parsed.key));
+  if (parsed.suffix === null) {
+    if (!exact.row || exact.cards.length === 0) return notFound;
+    const selected = exact.multi
+      ? exact.cards[0]!
+      : exact.cards.find((card) => card.day === parsed.key) ?? exact.cards[0]!;
+    const sameKeyInRow = exact.cards.filter((card) => card.day === selected.day);
+    if (sameKeyInRow.length !== 1) return ambiguous;
+    if (exact.multi) {
+      const standalone = expandRow(findLearningDayRow(db, userId, selected.day));
+      if (standalone.cards.some((card) => card.day === selected.day)) return ambiguous;
     }
-    const selected = expanded.find((item) => item.day === parsed.key) ?? (parsed.suffix === null ? expanded[0] : undefined);
-    if (!selected) return notFound;
-    const cardId = selected.day.slice(exactRow.day.length + 1);
-    const firstId = expanded[0]!.day.slice(exactRow.day.length + 1);
-    return { ok: true, target: buildLearningCardTarget(exactRow, parsed, selected, cardId, true, cardId === firstId) };
+    return build(exact.row, exact.cards, selected, exact.multi);
   }
-  if (parsed.suffix === null) return notFound;
-  const parentRow = findLearningDayRow(db, userId, parsed.baseDay);
-  if (!parentRow) return notFound;
-  const expanded = expandLearningRow(parentRow);
-  if (expanded.length === 0) return notFound;
-  if (!expanded.every((card) => card.day.startsWith(`${parentRow.day}#`))) return notFound;
-  const selected = expanded.find((card) => card.day === parsed.key);
-  if (!selected) return notFound;
-  const cardId = selected.day.slice(parentRow.day.length + 1);
-  const firstId = expanded[0]!.day.slice(parentRow.day.length + 1);
-  return { ok: true, target: buildLearningCardTarget(parentRow, parsed, selected, cardId, true, cardId === firstId) };
+  const parent = expandRow(findLearningDayRow(db, userId, parsed.baseDay));
+  const candidates = [
+    ...exact.cards.filter((card) => card.day === parsed.key).map((card) => ({ row: exact.row!, cards: exact.cards, card, multi: exact.multi })),
+    ...parent.cards.filter((card) => card.day === parsed.key).map((card) => ({ row: parent.row!, cards: parent.cards, card, multi: parent.multi })),
+  ];
+  if (candidates.length > 1) return ambiguous;
+  if (candidates.length === 0) return notFound;
+  const selected = candidates[0]!;
+  return build(selected.row, selected.cards, selected.card, selected.multi);
 }
 
 /** Persists one card's progress branch without touching sibling cards or legacy root fields. */

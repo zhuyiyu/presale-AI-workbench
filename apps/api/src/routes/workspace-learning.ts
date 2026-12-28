@@ -532,7 +532,7 @@ function commitLearningAskReply(
       const branch = isPlainObject(byId[binding.cardId])
         ? (byId[binding.cardId] as Record<string, unknown>)
         : {};
-      const chat = Array.isArray(branch.chat) ? branch.chat.slice(-48) : [];
+      const chat = Array.isArray(current.progress.chat) ? current.progress.chat.slice(-48) : [];
       chat.push(userTurn, assistantTurn);
       nextProgress = {
         ...latestProgress,

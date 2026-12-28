@@ -73,7 +73,7 @@ function validateStrictQuiz(rawQuiz: unknown): QuizValidation {
       if (!option) return { ok: false, details: [`第 ${idx + 1} 题第 ${optIdx + 1} 个选项为空`] };
       options.push(option);
     }
-    if (new Set(options).size !== options.length) {
+    if (new Set(options.map((opt) => opt.trim().toLowerCase())).size !== options.length) {
       return { ok: false, details: [`第 ${idx + 1} 题选项去空白后存在重复`] };
     }
     const hasAnswerIndex = Object.prototype.hasOwnProperty.call(raw, 'answerIndex');
@@ -230,9 +230,10 @@ export function mergeGeneratedCards(
   const target = Number.isInteger(targetCount) && targetCount > 0 ? targetCount : 4;
   const kept: Array<Record<string, unknown>> = [];
   const seenIds = new Set<string>();
-  const pushUnique = (raw: unknown): boolean => {
+  const pushUnique = (raw: unknown, strictOnly = false): boolean => {
     if (!isRecord(raw)) return false;
-    if (!isStrictCardValid(raw) && !isLegacyReadableCard(raw)) return false;
+    const strict = isStrictCardValid(raw);
+    if (strictOnly ? !strict : !strict && !isLegacyReadableCard(raw)) return false;
     const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
     if (rawId) {
       if (seenIds.has(rawId)) return false;
@@ -251,10 +252,11 @@ export function mergeGeneratedCards(
     return true;
   };
   for (const card of Array.isArray(existingCards) ? existingCards : []) pushUnique(card);
-  if (kept.length < target) {
+  let validCount = kept.filter((card) => isStrictCardValid(card)).length;
+  if (validCount < target) {
     for (const card of Array.isArray(newCards) ? newCards : []) {
-      if (kept.length >= target) break;
-      pushUnique(card);
+      if (validCount >= target) break;
+      if (pushUnique(card, true)) validCount += 1;
     }
   }
   return kept;

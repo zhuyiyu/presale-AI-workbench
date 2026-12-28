@@ -317,3 +317,91 @@ test('L1 buildDifficultyFeedbackPrompt reflects hard, easy, steady and mixed rat
   assert.match(buildDifficultyFeedbackPrompt(['吃力', '吃力']), /降低难度/);
   assert.match(buildDifficultyFeedbackPrompt(['合适']), /保持/);
 });
+
+test('R2 P1-1 progress and vault reject ambiguous same-key cards with 409 and zero writes', async () => {
+  const db = openDatabase(':memory:', { initSchema: true });
+  const user = createUser(db, { username: 'r2-amb', password: '{{SECRET_q1apass}}', role: 'super_admin' });
+  const token = createUserApiToken(db, { userId: user.id, name: 't', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const { bridge } = createLoopbackBridge();
+  const { app } = createApiApp({ db, relayBridge: bridge });
+  const card = (id: string) => ({ id, title: `T_${id}`, body: `BODY_${id}` });
+  insertDay(db, user.id, '2026-11-11', { items: [card('c1'), card('c3')] }, { byId: { c3: { note: 'KEEP_PARENT' } } });
+  insertDay(db, user.id, '2026-11-11#c3', { title: '独立', body: 'STANDALONE' }, { note: 'KEEP_STANDALONE' });
+  insertDay(db, user.id, '2026-11-12', { items: [card('c1'), card('c2'), card('c3'), card('c4'), card('c3')] }, { byId: { c3: { note: 'KEEP_DUP' } } });
+  insertDay(db, user.id, '2026-11-13', { items: [card('c1'), card('c2')] }, { byId: { c1: { note: 'KEEP_BARE' } } });
+  insertDay(db, user.id, '2026-11-13#c1', { title: '独立1', body: 'STANDALONE1' });
+  const snapshot = () => db.prepare('SELECT day, progress_json FROM learning_days WHERE user_id = ? ORDER BY day').all(user.id);
+  const before = snapshot();
+  const post = (path: string, body: Record<string, unknown>) => app.request(`http://127.0.0.1${path}`, { method: 'POST', headers: hdr(token), body: JSON.stringify(body) });
+  for (const key of ['2026-11-11#c3', '2026-11-12#c3', '2026-11-13']) {
+    for (const suffix of ['progress', 'vault']) {
+      const res = await post(`/api/learning/${encodeURIComponent(key)}/${suffix}`, suffix === 'vault' ? {} : { favorite: true, note: 'SHOULD_NOT_WRITE' });
+      assert.equal(res.status, 409, `${key} ${suffix}`);
+      assert.equal(((await res.json()) as { code?: string }).code, 'ambiguous_learning_day', `${key} ${suffix}`);
+    }
+  }
+  assert.deepEqual(snapshot(), before);
+  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM notes WHERE owner_id = ?').get(user.id) as { c: number }).c, 0);
+  await bridge.close();
+  db.close();
+});
+
+test('R2 P1-2 first-card ask inherits root chat history and honors explicit empty branch chat', async () => {
+  const db = openDatabase(':memory:', { initSchema: true });
+  const user = createUser(db, { username: 'r2-chat', password: '{{SECRET_q1apass}}', role: 'super_admin' });
+  const token = createUserApiToken(db, { userId: user.id, name: 't', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const { bridge } = createLoopbackBridge();
+  const { app } = createApiApp({ db, relayBridge: bridge });
+  const items = Array.from({ length: 4 }, (_, i) => ({ id: `c${i + 1}`, title: `卡片${i + 1}`, body: `正文${i + 1}` }));
+  const oldChat = [{ role: 'user', content: '旧问' }, { role: 'assistant', content: '旧答' }];
+  insertDay(db, user.id, '2026-12-28', { title: '单篇', body: '旧正文' }, { chat: oldChat });
+  db.prepare('UPDATE learning_days SET article_json = ? WHERE user_id = ? AND day = ?').run(JSON.stringify({ items }), user.id, '2026-12-28');
+  insertDay(db, user.id, '2026-12-29', { title: '单篇空', body: '旧正文' }, { chat: oldChat, byId: { c1: { chat: [] } } });
+  db.prepare('UPDATE learning_days SET article_json = ? WHERE user_id = ? AND day = ?').run(JSON.stringify({ items }), user.id, '2026-12-29');
+  const ask = (day: string, question: string) => app.request('http://127.0.0.1/api/learning/ask', { method: 'POST', headers: hdr(token), body: JSON.stringify({ day, question }) });
+  assert.equal((await ask('2026-12-28#c1', '新问')).status, 200);
+  assert.equal((await ask('2026-12-29#c1', '空数组新问')).status, 200);
+  const row = (day: string) => db.prepare('SELECT day, article_json, progress_json, status FROM learning_days WHERE user_id = ? AND day = ?').get(user.id, day) as unknown as LearningDayRow;
+  const cards = expandLearningRow(row('2026-12-28'));
+  assert.deepEqual((cards[0]!.progress.chat as Array<{ content: string }>).map((t) => t.content), ['旧问', '旧答', '新问', 'REPLY_FOR:learning:2026-12-28#c1']);
+  for (const card of cards.slice(1)) assert.equal(card.progress.chat, undefined);
+  const emptyCards = expandLearningRow(row('2026-12-29'));
+  assert.deepEqual((emptyCards[0]!.progress.chat as Array<{ content: string }>).map((t) => t.content), ['空数组新问', 'REPLY_FOR:learning:2026-12-29#c1']);
+  for (const card of emptyCards.slice(1)) assert.equal(card.progress.chat, undefined);
+  await bridge.close();
+  db.close();
+});
+
+test('R2 P1-3 mergeGeneratedCards skips invalid new cards and fills strict gap', () => {
+  const valid = (id: string, extra: Record<string, unknown> = {}) => strictCardInput({ id, title: `有效${id}`, source: `来源${id}`, ...extra });
+  const emptyQuiz = (id: string) => ({ id, title: `缺题${id}`, body: '旧正文', source: '旧来源', quiz: [] });
+  const existing = [valid('c1', { annotation: '批注1' }), valid('c2'), emptyQuiz('old3'), emptyQuiz('old4')];
+  const incoming = [valid('c3', { annotation: '新批注3' }), valid('c4')];
+  const snapExisting = JSON.parse(JSON.stringify(existing)) as unknown;
+  const snapIncoming = JSON.parse(JSON.stringify(incoming)) as unknown;
+  const merged = mergeGeneratedCards(existing, incoming, 4);
+  assert.deepEqual(merged.filter(isStrictCardValid).map((card) => card.id), ['c1', 'c2', 'c3', 'c4']);
+  assert.equal(merged[0]!.annotation, '批注1');
+  assert.equal(merged.find((card) => card.id === 'c3')!.annotation, '新批注3');
+  const status = computeLearningDayStatus(merged, 4);
+  assert.equal(status.validCount, 4);
+  assert.equal(status.ready, true);
+  assert.deepEqual(existing, snapExisting);
+  assert.deepEqual(incoming, snapIncoming);
+  const filled = mergeGeneratedCards([valid('c1'), valid('c2')], [{ id: 'card_3', title: '占位' }, valid('c3'), valid('c4')], 4);
+  assert.deepEqual(filled.filter(isStrictCardValid).map((card) => card.id), ['c1', 'c2', 'c3', 'c4']);
+  assert.equal(computeLearningDayStatus(filled, 4).ready, true);
+  assert.equal(filled.some((card) => card.title === '占位'), false);
+});
+
+test('R2 P1-4 option dedupe rejects case and whitespace variants while preserving display', () => {
+  for (const options of [['Alpha', 'alpha', 'C'], ['Alpha', ' ALPHA ', 'C']]) {
+    const result = parseStrictLearningCardReply(JSON.stringify(strictCardInput({ quiz: [question(1, { options }), question(2), question(3)] })), { ymd: '2026-12-28' });
+    assert.equal(result.ok, false, JSON.stringify(options));
+    if (!result.ok) assert.equal(result.reason, 'invalid_quiz');
+  }
+  const good = parseStrictLearningCardReply(JSON.stringify(strictCardInput({ quiz: [question(1, { options: ['Alpha', 'Beta', 'Gamma'], answerIndex: 2 }), question(2), question(3)] })), { ymd: '2026-12-28' });
+  assert.ok(good.ok);
+  assert.deepEqual(good.card.quiz[0]!.options, ['Alpha', 'Beta', 'Gamma']);
+  assert.equal(good.card.quiz[0]!.answerIndex, 2);
+});
