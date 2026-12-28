@@ -94,14 +94,15 @@ test('REVIEW-AI-01.001/002/004: handoff priority, safe prompt payload and unavai
   assert.equal(generated.ok && generated.source, 'generated');
   assert.equal(formatContent(generated), '实时统计模板稿');
 
-  const emptyCache = resolveReviewHandoffContent({
-    draftCache: '',
-    savedMarkdown: '不可越过空预览稿',
+  const blankCache = resolveReviewHandoffContent({
+    draftCache: '  ',
+    savedMarkdown: 'SAVED-16',
     generatedMarkdown: '也不应越级',
   });
-  assert.equal(emptyCache.ok, false);
-  assert.equal(!emptyCache.ok && emptyCache.reason, 'empty');
-  assert.match(!emptyCache.ok ? emptyCache.message : '', /没有可交给 AI 的正文/);
+  assert.deepEqual(blankCache.ok ? [blankCache.source, blankCache.excerpt] : [], ['saved', 'SAVED-16']);
+  const clearedLive = resolveReviewHandoffContent({ liveEditorText: ' ', draftCache: '旧缓存', savedMarkdown: 'SAVED-16' });
+  assert.equal(clearedLive.ok, false);
+  assert.equal(!clearedLive.ok && clearedLive.reason, 'empty');
 
   const allEmpty = buildReviewAiHandoff({
     ...base,
@@ -153,7 +154,7 @@ function formatContent(res: ReturnType<typeof resolveReviewHandoffContent>): str
 test('REVIEW-AI-01 wiring: ReviewView exposes 交给 AI in edit/preview and never auto-sends or mutates draft', () => {
   const src = readSrc('views/ReviewView.tsx');
   assert.ok(src.includes('buildReviewAiHandoff'));
-  assert.ok(src.includes('resolveReviewAiAvailability'));
+  assert.ok(src.includes('probeReviewAiAvailability'), 'ReviewView must live-probe AI status on click');
   assert.ok(src.includes('交给 AI'), 'ReviewView must render the 交给 AI action');
   assert.ok(src.includes('setAssistantDraftPrefill(handoff.prompt)'));
   assert.ok(src.includes('setAssistantOpen(true)'));
@@ -209,12 +210,12 @@ test('WEEK-TODO-01.002: weekly range and per-day grouping includes this week non
   const groups = buildWidgetWeeklyTodoGroups(tasks, '2026-12-29');
   assert.deepEqual(
     groups.map((g) => g.key),
-    ['overdue', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-03']
+    ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-03']
   );
-  const overdue = groups[0]!;
-  assert.equal(overdue.isOverdue, true);
-  assert.equal(overdue.label, '已逾期');
-  assert.deepEqual(overdue.items.map((t) => t.id), ['overdue', 'monday']);
+  const mon = groups[0]!;
+  assert.equal(mon.isOverdue, true);
+  assert.equal(mon.label, '周一');
+  assert.deepEqual(mon.items.map((t) => t.id), ['monday']);
 
   const today = groups.find((g) => g.key === '2026-12-29')!;
   assert.equal(today.isToday, true);
@@ -239,7 +240,7 @@ test('WEEK-TODO-01.002: weekly range and per-day grouping includes this week non
   assert.deepEqual(sun.items.map((t) => t.id), ['sun-boundary']);
 
   const allIds = groups.flatMap((g) => g.items.map((t) => t.id));
-  for (const excluded of ['next-week', 'next-week-pinned', 'later', 'done-week', 'cancelled-week']) {
+  for (const excluded of ['overdue', 'next-week', 'next-week-pinned', 'later', 'done-week', 'cancelled-week']) {
     assert.equal(allIds.includes(excluded), false, `${excluded} must not leak into weekly todos`);
   }
   assert.deepEqual(
@@ -272,4 +273,76 @@ test('SIYUAN-0.4.0: frontend removes SiYuan sync settings/status entry while kee
   assert.ok(settingsSrc.includes('calendarSync'), 'calendar sync switch must remain');
   assert.ok(settingsSrc.includes('显示每日一知'));
   assert.ok(settingsSrc.includes('显示新闻'));
+});
+
+test('WEEK-TODO-01.002 Sunday 2027-01-03: 7 independent Mon–Sun buckets, pin stays on real date, progress accurate', async () => {
+  const lib = await import('../src/lib/widget-weekly-todos');
+  const days = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
+  const sundayTasks: TaskItem[] = [
+    baseTask({ id: 'pre-mon', due_date: '2026-12-27' }),
+    ...days.map((d, i) => baseTask({ id: `d${i}`, due_date: d, priority: i === 6 ? '高' : '中' })),
+    baseTask({ id: 'sun-pin', due_date: '2027-01-03', priority: '低', pinned_top3_date: '2027-01-03' }),
+    baseTask({ id: 'thu-pin-today', due_date: '2026-12-31', pinned_top3_date: '2027-01-03' }),
+    baseTask({ id: 'next-mon', due_date: '2027-01-04' }),
+    baseTask({ id: 'next-pin', due_date: '2027-01-05', pinned_top3_date: '2027-01-03' }),
+    baseTask({ id: 'done-sun', due_date: '2027-01-03', status: 'done', completed_at: '2027-01-02T10:00:00.000Z' }),
+  ];
+  const groups = buildWidgetWeeklyTodoGroups(sundayTasks, '2027-01-03');
+  assert.deepEqual(groups.map((g) => g.key), days);
+  assert.deepEqual(groups.map((g) => g.weekdayLabel), ['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+  assert.deepEqual(groups.map((g) => g.dateLabel), ['12/28', '12/29', '12/30', '12/31', '01/01', '01/02', '01/03']);
+  assert.equal(groups[6]?.label, '今天 · 周日');
+  const idsAt = (i: number) => (groups[i]?.items ?? []).map((t) => t.id);
+  assert.deepEqual(idsAt(0), ['d0'], 'pre-week 12/27 must not mix into Monday');
+  assert.deepEqual(idsAt(3), ['thu-pin-today', 'd3']);
+  assert.deepEqual(idsAt(6), ['sun-pin', 'd6']);
+  const allIds = groups.flatMap((g) => g.items.map((t) => t.id));
+  assert.equal(allIds.length, 9, 'every kept open item appears exactly once');
+  for (const excluded of ['pre-mon', 'next-mon', 'next-pin', 'done-sun']) assert.equal(allIds.includes(excluded), false);
+
+  assert.equal(typeof lib.summarizeWidgetWeekProgress, 'function');
+  const progress = lib.summarizeWidgetWeekProgress(groups, 2);
+  assert.deepEqual([progress.done, progress.open, progress.total], [2, 9, 11]);
+  assert.match(progress.label, /本周进度：已完成 2 \/ 11/);
+  assert.ok(readSrc('views/WidgetView.tsx').includes('weekProgress.label'), 'WidgetView renders weekly progress');
+});
+
+test('REVIEW-AI-01.004 offline start -> recover online retry on same page, canChat/timeout/stale guard', async () => {
+  const lib = await import('../src/lib/review-ai-handoff');
+  assert.equal(typeof lib.probeReviewAiAvailability, 'function', 'live probe helper must be exported');
+  const probe = lib.probeReviewAiAvailability;
+  let seq = 0, docKey = 'review:week:2026-12-28', draft = 'OFFLINE-16', composer = '上次预填', notice = '', assistantOpen = false;
+  const clickHandoff = async (
+    fetchModels: (signal: AbortSignal) => Promise<{ online?: boolean; canChat?: boolean }>, timeoutMs = 300
+  ): Promise<string> => {
+    const reqSeq = ++seq, capturedKey = docKey, capturedDraft = draft;
+    const res = await probe(fetchModels, { chatAllowed: true, timeoutMs, isCurrent: () => seq === reqSeq && docKey === capturedKey });
+    if (res.stale || seq !== reqSeq || docKey !== capturedKey) return 'stale';
+    if (!res.available) { notice = res.message; return res.reason ?? ''; }
+    const built = buildReviewAiHandoff({ mode: 'week', periodKey: capturedKey, startYmd: '2026-12-28', endYmd: '2027-01-03', liveEditorText: capturedDraft });
+    if (built.ok) { composer = built.prompt; assistantOpen = true; notice = ''; }
+    return 'ok';
+  };
+
+  assert.equal(await clickHandoff(async () => ({ online: false, canChat: true })), 'offline');
+  assert.deepEqual([assistantOpen, composer], [false, '上次预填']);
+  assert.ok(/离线/.test(notice) && /草稿已保留/.test(notice) && /未发送/.test(notice), notice);
+  draft = 'OFFLINE-16-RECENT';
+  assert.equal(await clickHandoff(async () => ({ online: true, canChat: true })), 'ok');
+  assert.ok(assistantOpen && composer.includes('OFFLINE-16-RECENT') && draft === 'OFFLINE-16-RECENT');
+
+  const prevComposer = composer;
+  assert.equal(await clickHandoff(async () => ({ online: true, canChat: false })), 'chat-disabled');
+  assert.equal(await clickHandoff(async () => { throw new Error('http 500'); }), 'offline');
+  assert.ok(/离线|不可用/.test(notice) && /未发送/.test(notice), notice);
+  assert.equal(await clickHandoff(() => new Promise(() => {}), 30), 'offline');
+  assert.match(notice, /超时/);
+  assert.equal(composer, prevComposer, 'failed attempts must never overwrite prefill or send old draft');
+
+  let release!: (v: { online: boolean; canChat: boolean }) => void;
+  const pending = clickHandoff(() => new Promise<{ online: boolean; canChat: boolean }>((r) => { release = r; }));
+  docKey = 'review:week:2027-01-04'; seq += 1; // period switch invalidates in-flight click
+  release({ online: true, canChat: true });
+  assert.equal(await pending, 'stale');
+  assert.deepEqual([composer, draft], [prevComposer, 'OFFLINE-16-RECENT']);
 });

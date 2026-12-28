@@ -4,7 +4,7 @@ import {
   normalizeWorkSchedulePrefs,
   parseNaturalLanguageSchedule,
 } from '@workbench/shared';
-import { buildWidgetWeeklyTodoGroups } from '../lib/widget-weekly-todos';
+import { buildWidgetWeeklyTodoGroups, summarizeWidgetWeekProgress } from '../lib/widget-weekly-todos';
 import { BrandLogoIcon, PinIcon } from '../components/Icons';
 import { CloudPairingGuide } from '../components/CloudPairingGuide';
 import { VoiceInputRow } from '../components/VoiceInput';
@@ -1218,6 +1218,7 @@ export function WidgetView() {
       }),
     [snapshot?.weekTasks, snapshot?.today, snapshot?.weekStart, snapshot?.weekEnd, today]
   );
+  const weekProgress = summarizeWidgetWeekProgress(weeklyTodoGroups, snapshot?.stats.doneCount ?? 0);
 
   const todayScheduleItems = useMemo(
     () =>
@@ -1502,7 +1503,8 @@ export function WidgetView() {
           <div className="widget-body">
             {tab === 'tasks' ? (
               <section className="widget-section" aria-label="本周待办">
-                <div className="widget-section-head is-end">
+                <div className="widget-section-head">
+                  <span className="widget-progress-meta tabular-nums" data-widget-week-progress>{weekProgress.label}</span>
                   <button
                     type="button"
                     className="widget-link-btn"

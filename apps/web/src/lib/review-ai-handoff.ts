@@ -95,8 +95,8 @@ function pickNonEmpty(value: string | null | undefined): string {
  * REVIEW-AI-01.002 priority:
  * live editor text > current-period draft cache > saved review > freshly generated template.
  *
- * A present-but-empty live/cache value is treated as the current preview content (empty), so
- * an intentionally cleared draft never silently falls back to an older saved version.
+ * A present-but-empty live editor value stays empty (intentional clear never sends an older
+ * saved draft); a blank preview draft cache is skipped in favor of saved/generated content.
  */
 export function resolveReviewHandoffContent(
   input: ReviewHandoffContentInput
@@ -107,9 +107,9 @@ export function resolveReviewHandoffContent(
   if (hasOwnText(input.liveEditorText)) {
     source = 'live-editor';
     text = input.liveEditorText;
-  } else if (hasOwnText(input.draftCache)) {
+  } else if (pickNonEmpty(input.draftCache).trim()) {
     source = 'draft-cache';
-    text = input.draftCache;
+    text = pickNonEmpty(input.draftCache);
   } else if (pickNonEmpty(input.savedMarkdown).trim()) {
     source = 'saved';
     text = pickNonEmpty(input.savedMarkdown);
@@ -188,4 +188,31 @@ export function resolveReviewAiAvailability(
     };
   }
   return { available: true, reason: null, message: '' };
+}
+
+export interface ReviewAiModelsStatus { online?: boolean; canChat?: boolean }
+
+export function resolveReviewModelsAvailability(models: ReviewAiModelsStatus | null, chatAllowed = true): ReviewAiAvailabilityResult {
+  if (!models) return { available: false, reason: 'offline', message: '助手离线、状态查询失败或超时，未能交给 AI；复盘草稿已保留，未发送。' };
+  return resolveReviewAiAvailability({ chatAllowed: chatAllowed && models.canChat !== false, channelOnline: Boolean(models.online) });
+}
+
+export async function probeReviewAiAvailability(
+  fetchModels: (signal: AbortSignal) => Promise<ReviewAiModelsStatus>,
+  opts?: { chatAllowed?: boolean; timeoutMs?: number; isCurrent?: () => boolean }
+): Promise<{ stale: true } | ({ stale: false } & ReviewAiAvailabilityResult)> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => { controller.abort(); resolve(null); }, opts?.timeoutMs ?? 3500); });
+  const isCurrent = () => !opts?.isCurrent || opts.isCurrent();
+  try {
+    const models = await Promise.race([fetchModels(controller.signal), timeout]);
+    if (!isCurrent()) return { stale: true };
+    return { stale: false, ...resolveReviewModelsAvailability(models, opts?.chatAllowed !== false) };
+  } catch {
+    if (!isCurrent()) return { stale: true };
+    return { stale: false, ...resolveReviewModelsAvailability(null, opts?.chatAllowed !== false) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

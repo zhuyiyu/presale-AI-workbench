@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { EffortLedgerCard } from '../components/EffortLedgerCard';
 import { MarkdownView } from '../components/MarkdownView';
 import { VoiceTextarea } from '../components/VoiceInput';
@@ -6,7 +6,7 @@ import { addDaysYmdLocal, apiFetch, todayYmdLocal } from '../lib/api';
 import {
   REVIEW_HANDOFF_SOURCE_LABELS,
   buildReviewAiHandoff,
-  resolveReviewAiAvailability,
+  probeReviewAiAvailability,
 } from '../lib/review-ai-handoff';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
@@ -131,7 +131,7 @@ export function ReviewView() {
     runAction,
     showToast,
     actor,
-    channelOnline,
+    refreshAiStatus,
     setAssistantOpen,
     setAssistantDraftPrefill,
     setFocusedEntity,
@@ -148,8 +148,11 @@ export function ReviewView() {
     tone: 'success' | 'error';
     message: string;
   } | null>(null);
+  const handoffSeqRef = useRef(0);
 
   const range = useMemo(() => computeRange(mode, offset, today), [mode, offset, today]);
+  const latestKeyRef = useRef(range.docKey);
+  latestKeyRef.current = range.docKey;
   const periodWord = mode === 'week' ? '周' : '月';
 
   const reminders = (settings.reminders as Record<string, unknown> | undefined) ?? {};
@@ -198,6 +201,7 @@ export function ReviewView() {
     })();
     return () => {
       active = false;
+      handoffSeqRef.current += 1;
       setReviewEditMode(false);
     };
   }, [range.docKey, range.startYmd, mode, setReviewEditMode]);
@@ -425,7 +429,7 @@ export function ReviewView() {
     }
   };
 
-  const handleHandoffToAi = () => {
+  const handleHandoffToAi = async () => {
     const handoff = buildReviewAiHandoff({
       mode,
       periodKey: range.docKey,
@@ -442,13 +446,17 @@ export function ReviewView() {
       showToast(handoff.message, 'error');
       return;
     }
-    const availability = resolveReviewAiAvailability({
-      chatAllowed: actor?.aiPolicy?.chat !== false,
-      channelOnline,
+    const reqSeq = ++handoffSeqRef.current, reqKey = range.docKey;
+    const isCurrent = () => handoffSeqRef.current === reqSeq && latestKeyRef.current === reqKey;
+    const fetchModels = (signal: AbortSignal) => apiFetch<{ online?: boolean; canChat?: boolean }>('/api/ai/models', { signal });
+    const probed = await probeReviewAiAvailability(fetchModels, {
+      chatAllowed: actor?.aiPolicy?.chat !== false, timeoutMs: 3500, isCurrent,
     });
-    if (!availability.available) {
-      setHandoffNotice({ tone: 'error', message: availability.message });
-      showToast(availability.message, 'error');
+    if (probed.stale || !isCurrent()) return;
+    void refreshAiStatus();
+    if (!probed.available) {
+      setHandoffNotice({ tone: 'error', message: probed.message });
+      showToast(probed.message, 'error');
       return;
     }
     setAssistantDraftPrefill(handoff.prompt);
@@ -673,7 +681,7 @@ export function ReviewView() {
               className="btn small ghost review-ai-handoff-btn"
               data-action="review-ai-handoff"
               title="把当前复盘草稿引用到右侧助手（不会自动发送）"
-              onClick={handleHandoffToAi}
+              onClick={() => void handleHandoffToAi()}
             >
               交给 AI
             </button>

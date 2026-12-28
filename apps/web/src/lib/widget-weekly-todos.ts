@@ -9,7 +9,7 @@ export interface WidgetWeekRange {
 }
 
 export interface WidgetWeeklyTodoGroup {
-  /** 'overdue' or the YYYY-MM-DD date of a day within the current week. */
+  /** YYYY-MM-DD date of a day within the current Mon–Sun week. */
   key: string;
   ymd: string | null;
   label: string;
@@ -71,10 +71,9 @@ export function resolveWidgetWeekRange(
   return { startYmd, endYmd };
 }
 
-function sortWithPinnedFirst(items: TaskItem[], todayYmd: string, pinToday: boolean): TaskItem[] {
+function sortWithPinnedFirst(items: TaskItem[], todayYmd: string, ymd: string): TaskItem[] {
   const sorted = sortTasksByCriticalDate(items, todayYmd);
-  if (!pinToday) return sorted;
-  const pinned = sorted.filter((t) => t.pinned_top3_date === todayYmd);
+  const pinned = sorted.filter((t) => t.pinned_top3_date === todayYmd || t.pinned_top3_date === ymd);
   if (pinned.length === 0 || pinned.length === sorted.length) return sorted;
   const pinnedIds = new Set(pinned.map((t) => t.id));
   return [...pinned, ...sorted.filter((t) => !pinnedIds.has(t.id))];
@@ -82,9 +81,9 @@ function sortWithPinnedFirst(items: TaskItem[], todayYmd: string, pinToday: bool
 
 /**
  * WEEK-TODO-01.002: groups unfinished tasks by day for the current Monday–Sunday week.
- * - Overdue items (including earlier this week) are pinned at the top as 已逾期.
- * - Today's pinned TOP3 items are pinned first within the 今天 group.
- * - Next week, later, done and cancelled items are strictly excluded.
+ * - Earlier days of this week stay in their own YYYY-MM-DD buckets (never merged into 已逾期).
+ * - Pinned items sort first within their real-date bucket and never move to another day.
+ * - Pre-week overdue, next week/later, done and cancelled items are strictly excluded.
  */
 export function buildWidgetWeeklyTodoGroups(
   tasks: readonly TaskItem[],
@@ -97,7 +96,6 @@ export function buildWidgetWeeklyTodoGroups(
     opts?.weekStart,
     opts?.weekEnd
   );
-  const overdue: TaskItem[] = [];
   const byDay = new Map<string, TaskItem[]>();
   const addToDay = (ymd: string, task: TaskItem) => {
     const list = byDay.get(ymd);
@@ -108,44 +106,12 @@ export function buildWidgetWeeklyTodoGroups(
   for (const task of tasks) {
     if (!task || task.status === 'done' || task.status === 'cancelled') continue;
     const criticalDate = computeCriticalDate(task);
-    if (criticalDate && criticalDate > endYmd) continue; // strictly exclude next week and later
-    const pinnedToday = task.pinned_top3_date === todayYmd;
-
-    if (pinnedToday) {
-      addToDay(todayYmd, task);
-      continue;
-    }
-    if (!criticalDate) continue;
-    if (criticalDate < todayYmd) {
-      overdue.push(task);
-    } else if (criticalDate <= endYmd) {
-      addToDay(criticalDate, task);
-    }
+    if (criticalDate && criticalDate >= startYmd && criticalDate <= endYmd) addToDay(criticalDate, task);
+    else if (!criticalDate && task.pinned_top3_date === todayYmd) addToDay(todayYmd, task);
   }
 
   const groups: WidgetWeeklyTodoGroup[] = [];
-  if (overdue.length > 0) {
-    groups.push({
-      key: 'overdue',
-      ymd: null,
-      label: '已逾期',
-      weekdayLabel: '',
-      dateLabel: '',
-      isToday: false,
-      isOverdue: true,
-      items: sortWithPinnedFirst(overdue, todayYmd, false),
-    });
-  }
-
-  const dayKeys: string[] = [];
-  if (todayYmd >= startYmd && todayYmd <= endYmd) dayKeys.push(todayYmd);
-  for (let cursor = addDaysYmd(startYmd, 0); cursor <= endYmd; cursor = addDaysYmd(cursor, 1)) {
-    if (cursor === todayYmd) continue;
-    if (cursor < todayYmd) continue; // earlier week items are already surfaced at top as overdue
-    dayKeys.push(cursor);
-  }
-
-  for (const ymd of dayKeys) {
+  for (let ymd = startYmd, n = 0; ymd <= endYmd && n < 7; ymd = addDaysYmd(ymd, 1), n += 1) {
     const items = byDay.get(ymd);
     if (!items || items.length === 0) continue;
     const weekdayLabel = WIDGET_WEEKDAY_LABELS[weekdayIndex(ymd)] ?? '';
@@ -157,10 +123,16 @@ export function buildWidgetWeeklyTodoGroups(
       weekdayLabel,
       dateLabel: formatMonthDay(ymd),
       isToday,
-      isOverdue: false,
-      items: sortWithPinnedFirst(items, todayYmd, isToday),
+      isOverdue: ymd < todayYmd,
+      items: sortWithPinnedFirst(items, todayYmd, ymd),
     });
   }
 
   return groups;
+}
+
+export function summarizeWidgetWeekProgress(groups: readonly WidgetWeeklyTodoGroup[], doneCount: number) {
+  const open = groups.reduce((sum, g) => sum + g.items.length, 0);
+  const done = Math.max(0, doneCount);
+  return { done, open, total: done + open, label: `本周进度：已完成 ${done} / ${done + open}` };
 }
