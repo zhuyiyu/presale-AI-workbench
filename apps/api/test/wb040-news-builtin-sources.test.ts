@@ -123,7 +123,9 @@ test('N1 images: cache image served byte-identically, traversal blocked, NEWS_DI
   assert.equal(collected.items.length, 1); const item = collected.items[0]!; assert.ok(item.image);
   assert.deepEqual(readFileSync(join(cacheDir, 'images', item.image!)), PNG); assert.ok(resolveNewsImageFile(item.image!, { cacheDir, externalNewsDir: externalDir }));
   for (const bad of ['../secret.png', '/etc/passwd', '..%2fsecret.png']) assert.equal(resolveNewsImageFile(bad, { cacheDir, externalNewsDir: externalDir }), null);
-  try { symlinkSync(join(tmp, 'secret.png'), join(cacheDir, 'images', 'escape.png')); assert.equal(resolveNewsImageFile('escape.png', { cacheDir, externalNewsDir: externalDir }), null); } catch { /* symlink unavailable */ }
+  let symlinked = false;
+  try { symlinkSync(join(tmp, 'secret.png'), join(cacheDir, 'images', 'escape.png')); symlinked = true; } catch { /* symlink unavailable */ }
+  if (symlinked) assert.equal(resolveNewsImageFile('escape.png', { cacheDir, externalNewsDir: externalDir }), null);
   const db = openDatabase(':memory:', { initSchema: true }); let api: ReturnType<typeof createApiApp> | null = null;
   const prevCache = process.env.WB_NEWS_CACHE_DIR; const prevNews = process.env.NEWS_DIR;
   process.env.WB_NEWS_CACHE_DIR = cacheDir; process.env.NEWS_DIR = externalDir;
@@ -194,4 +196,32 @@ test('N1 chain: ingest dedupes and preserves AI/user state; offline read/favorit
     if (prevNews === undefined) delete process.env.NEWS_DIR; else process.env.NEWS_DIR = prevNews;
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+test('N1 ingest: same-batch and cross-batch ID/URL conflicts are skipped; URL remap frees old key', () => {
+  const db = openDatabase(':memory:', { initSchema: true });
+  try {
+    const owner = createUser(db, { username: 'n1-conflict', password: 'test-pass-1234', role: 'super_admin' });
+    const a = { id: 'conflict_a', title: 'A 标题', url: 'https://conflict.example/A', body: 'A 正文', source: '源' };
+    const b = { id: 'conflict_b', title: 'B 标题', url: 'https://conflict.example/B', body: 'B 正文', source: '源' };
+    assert.deepEqual(ingestNewsBatch(db, [a, b, { ...a, title: '坏标题', body: '坏正文', url: 'https://conflict.example/B' }], { now: NOW }),
+      { received: 3, inserted: 2, updated: 0, deduped: 0, skipped: 1 });
+    db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run('{"summary":"A AI"}', 'conflict_a');
+    db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run('{"summary":"B AI"}', 'conflict_b');
+    db.prepare('INSERT INTO news_user_states (user_id, item_id, state_json, chat_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(owner.id, 'conflict_a', '{"read":true,"favorite":true,"notes":"A 状态"}', '[]', NOW.toISOString());
+    const snapshot = () => db.prepare('SELECT n.id, n.data_json, n.ai_cache_json, n.last_seen_at, s.state_json FROM news_items n LEFT JOIN news_user_states s ON s.item_id = n.id ORDER BY n.id').all();
+    const before = snapshot();
+    for (const url of ['https://conflict.example/B', 'https://conflict.example/B/#update']) {
+      assert.equal(ingestNewsBatch(db, [{ ...a, title: '覆盖标题', body: '覆盖正文', url }], { now: new Date('2026-12-29T00:00:00.000Z') }).skipped, 1);
+    }
+    assert.deepEqual(snapshot(), before);
+    assert.equal(ingestNewsBatch(db, [{ ...a, url: 'https://conflict.example/C' }], { now: NOW }).updated, 1);
+    const changed = JSON.parse((db.prepare('SELECT data_json FROM news_items WHERE id = ?').get('conflict_a') as { data_json: string }).data_json) as Record<string, unknown>;
+    assert.equal(changed.url, 'https://conflict.example/C');
+    assert.equal(ingestNewsBatch(db, [{ ...a, url: 'https://conflict.example/C' }], { now: NOW }).deduped, 1);
+    assert.deepEqual(ingestNewsBatch(db, [{ id: 'conflict_c', title: 'C 标题', url: 'https://conflict.example/A', body: 'C 正文', source: '源' }], { now: NOW }),
+      { received: 1, inserted: 1, updated: 0, deduped: 0, skipped: 0 });
+    const urls = db.prepare(`SELECT json_extract(data_json, '$.url') AS url FROM news_items ORDER BY id`).all() as Array<{ url: string }>;
+    assert.deepEqual(urls.map((r) => r.url), ['https://conflict.example/C', 'https://conflict.example/B', 'https://conflict.example/A']);
+  } finally { db.close(); }
 });

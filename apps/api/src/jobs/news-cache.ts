@@ -87,13 +87,19 @@ export function ingestNewsBatch(db: DatabaseSync, items: readonly unknown[], opt
     const normalized = normalizeIncoming(raw as Record<string, unknown>, ts);
     if (!normalized) { stats.skipped += 1; continue; }
     const key = urlKey(normalized.data.url);
-    let existing = byId.get(normalized.id); let targetId = normalized.id;
-    if (!existing && key) { const mapped = byUrl.get(key); if (mapped) { targetId = mapped; existing = byId.get(mapped); } }
+    const idHit = byId.get(normalized.id);
+    const mappedId = key ? byUrl.get(key) : undefined;
+    const urlHit = mappedId ? byId.get(mappedId) : undefined;
+    if (idHit && urlHit && urlHit.id !== idHit.id) { stats.skipped += 1; continue; }
+    const existing = idHit ?? urlHit; const targetId = existing ? existing.id : normalized.id;
     if (existing) {
       const merged = mergeData(existing.data, normalized.data); merged.id = existing.id;
       if (JSON.stringify(merged) === JSON.stringify(existing.data)) { stats.deduped += 1; continue; }
+      const oldKey = urlKey(existing.data.url); const newKey = urlKey(merged.url);
       db.prepare('UPDATE news_items SET data_json = ?, last_seen_at = ? WHERE id = ?').run(JSON.stringify(merged), ts, existing.id);
-      existing.data = merged; if (key && !byUrl.has(key)) byUrl.set(key, existing.id);
+      existing.data = merged;
+      if (oldKey && oldKey !== newKey && byUrl.get(oldKey) === existing.id) byUrl.delete(oldKey);
+      if (newKey && !byUrl.has(newKey)) byUrl.set(newKey, existing.id);
       stats.updated += 1; continue;
     }
     db.prepare(`INSERT INTO news_items (id, data_json, ai_cache_json, first_seen_at, last_seen_at) VALUES (?, ?, '{}', ?, ?)`)
