@@ -10,6 +10,7 @@ import {
 } from './lib/desktop';
 import { AssistantPanel } from './components/AssistantPanel';
 import { CloudPairingGuide } from './components/CloudPairingGuide';
+import { SelectionQuoteToolbar } from './components/SelectionQuoteToolbar';
 import { DailyShutdownModal } from './components/DailyShutdownModal';
 import { FirstUseOnboarding } from './components/FirstUseOnboarding';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
@@ -514,6 +515,9 @@ function WorkbenchShell() {
       {globalModal === 'daily_shutdown' ? (
         <DailyShutdownModal key={`${accountGeneration}:daily_shutdown`} onClose={() => setGlobalModal(null)} />
       ) : null}
+
+      {/* Global mouse-selection 问 AI toolbar (e798), shared with Ctrl/⌘+I */}
+      <SelectionQuoteToolbar />
 
       {/* Floating Toast */}
       <div className="toast-stack" aria-live="polite">

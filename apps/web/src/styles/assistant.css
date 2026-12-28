@@ -1207,3 +1207,19 @@
 .chat-bubble.user.is-optimistic {
   opacity: 0.78;
 }
+
+/* wb-040 片3: 划词「问 AI」浮条（e798）与引用/保护芯片 */
+.quote-toolbar {
+  position: fixed; left: -9999px; top: -9999px; z-index: 60;
+  display: inline-flex; align-items: center; padding: 2px;
+  border: 1px solid var(--border-strong, var(--border)); border-radius: 10px;
+  background: var(--surface-raised, var(--surface-canvas-alt, #fff));
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18); user-select: none;
+}
+.quote-toolbar-btn {
+  border: none; background: transparent; padding: 4px 12px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 600; color: var(--ink-strong, inherit); cursor: pointer; white-space: nowrap;
+}
+.quote-toolbar-btn:hover { background: var(--accent-soft, rgba(59, 130, 246, 0.12)); color: var(--accent, #2563eb); }
+.awareness-quote-source { margin-left: 6px; font-size: 11px; opacity: 0.72; }
+.awareness-quote-protected { border-color: var(--signal-red, #dc2626); color: var(--signal-red, #dc2626); }

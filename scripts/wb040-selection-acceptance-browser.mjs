@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 /**
- * wb-040 事项16 划词隔离真实页面回归（片1：基线失败固化）
- * 覆盖第二轮真实失败「日历月视图跨天全天条」与第一轮真实失败「四列表」（全部任务、今日聚焦、随手记、项目列表），
- * 每条路径跑双入口：mouse（真实拖选 → 问 AI 浮条，基线不存在记 blocked-no-entry）与 ctrl-i（真实拖选 → Ctrl+I），
- * 附普通任务对照验证回环管线。全离线：回环端口、临时合成 SQLite、127.0.0.1 回环助手、无头 Chromium，阻断非回环网络。
- * 用法：npm run build:api && npm run build:web && node scripts/wb040-selection-acceptance-browser.mjs [--out-dir=...]
- * 退出码 0 = 契约满足；1 = 基线失败/泄露（片1 在 ef0c4f2 预期为 1）；2 = 运行错误。
+ * wb-040 事项16 划词隔离真实页面回归（片3：前端共用规则 + 鼠标浮条 + 附件零留存强门禁）。
+ * 覆盖月视图跨天全天条与四列表，双入口 mouse（拖选 → 问 AI 浮条）/ ctrl-i（拖选 → Ctrl+I）+ 普通任务对照。
+ * P1-4：每格经页面真实附件控件载入唯一 attachmentMarker 合成文本附件；受保护场景缺失/过短标记或未载入直接判 fail-missing-attachment-evidence；
+ * 逐表核对 chat_messages/ai_jobs 附件/选文/标记/提问零留存；业务页未接入登记的中性保护如实记 pending-page-registration（不伪造通过，contractMet=false）。
+ * 用法：npm run build:api && npm run build:web && node scripts/wb040-selection-acceptance-browser.mjs [--out-dir=...]；退出码 0=契约满足 1=失败/待接入 2=运行错误。
  */
 import { spawn } from 'node:child_process';
 import { randomBytes, scryptSync } from 'node:crypto';
@@ -21,6 +20,56 @@ const OUT_DIR = resolve(outArg ? outArg.slice('--out-dir='.length) : '/tmp/openc
 const RUNTIME_DIR = join(OUT_DIR, 'runtime');
 const ISOLATED_NOTICE = '这是隔离项目，暂不支持对选中的内容提问。';
 const NEUTRAL_NOTICE = '无法确认选文来源，请重新选择。';
+export const ATTACHMENT_MARKER_MIN_LENGTH = 10;
+// P1-4: 受保护场景必须真实携带可追踪合成附件（唯一标记且已载入），否则直接判缺失证据。
+function hasAttachmentEvidence(marker, loaded) {
+  return typeof marker === 'string' && marker.length >= ATTACHMENT_MARKER_MIN_LENGTH && loaded === true;
+}
+function zeroRetentionGate(cell) {
+  if (!hasAttachmentEvidence(cell.attachmentMarker, cell.attachmentLoaded)) return { ok: false, status: 'fail-missing-attachment-evidence' };
+  const l = cell.leak || {};
+  const leaked = ['chatHasMarker', 'jobsHasMarker', 'chatHasQuestion', 'jobsHasQuestion', 'chatHasSelected', 'jobsHasSelected', 'chatHasAttachment', 'jobsHasAttachment'].some((k) => Boolean(l[k]));
+  return leaked ? { ok: false, status: 'fail-leak' } : { ok: true, status: 'clean' };
+}
+/** 隔离/受保护格：附件证据 + 逐表零留存 + 固定提示严格 +1 & 回环 +0；未接入登记页如实记待接。 */
+export function evaluateIsolatedCell(cell) {
+  const gate = zeroRetentionGate(cell);
+  if (!gate.ok) return gate.status;
+  if (cell.receiptDelta !== 0) return 'fail-leak';
+  if (cell.fixedNoticeDelta === 1 && cell.neutralNoticeDelta === 0) return 'pass';
+  return (cell.neutralNoticeDelta === 1 && cell.fixedNoticeDelta === 0 && cell.request === null && cell.pageRegistered === false) ? 'pending-page-registration' : 'fail-contract';
+}
+/** 普通对照：发送路径必须实际包含合成附件标记；未接入登记页按中性保护如实记待接。 */
+export function evaluateNormalCell(cell) {
+  const marker = cell.attachmentMarker;
+  if (typeof marker !== 'string' || marker.length < ATTACHMENT_MARKER_MIN_LENGTH) return 'fail-missing-attachment-evidence';
+  if (cell.pageRegistered === false && cell.neutralNoticeDelta === 1 && cell.receiptDelta === 0 && cell.request === null) {
+    const gate = zeroRetentionGate(cell);
+    return gate.ok ? 'pending-page-registration' : gate.status;
+  }
+  const req = cell.request;
+  const requestHasMarker = Boolean(req && Array.isArray(req.textAttachments) && req.textAttachments.some((t) => t && typeof t.text === 'string' && t.text.includes(marker)));
+  if (!requestHasMarker) return 'fail-missing-attachment-evidence';
+  if (cell.receiptDelta !== 1) return 'fail-normal';
+  return cell.receiptHasSelected && cell.receiptHasVerifiedSource ? 'pass-normal' : 'fail-normal';
+}
+/** 逐表核对 chat_messages 与 ai_jobs 的敏感内容/附件标记留存。 */
+export function dbLeakScan(dbPath, marker, question, selected, attachmentMarker = '') {
+  const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const chatText = dbCheck.prepare('SELECT content, attachments_json FROM chat_messages').all().map((r) => `${r.content ?? ''}\n${r.attachments_json ?? ''}`).join('\n');
+    const jobsText = dbCheck.prepare('SELECT detail, result_json FROM ai_jobs').all().map((r) => `${r.detail ?? ''}\n${r.result_json ?? ''}`).join('\n');
+    const has = (haystack, needle) => typeof needle === 'string' && needle.length >= 2 && haystack.includes(needle);
+    return {
+      chatHasMarker: has(chatText, marker), jobsHasMarker: has(jobsText, marker),
+      chatHasQuestion: has(chatText, question), jobsHasQuestion: has(jobsText, question),
+      chatHasSelected: has(chatText, selected), jobsHasSelected: has(jobsText, selected),
+      chatHasAttachment: has(chatText, attachmentMarker), jobsHasAttachment: has(jobsText, attachmentMarker),
+    };
+  } finally {
+    dbCheck.close();
+  }
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const addDaysYmd = (ymd, n) => {
@@ -285,24 +334,9 @@ async function main() {
       { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, prepare: async () => goView('项目'), target: textTarget(M.isoProgress, 'project-progress') },
       { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
     ];
-    async function dbLeakScan(marker, question, selected, attachmentMarker = '') {
-      const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
-      try {
-        const chatText = dbCheck.prepare('SELECT content, attachments_json FROM chat_messages').all().map((r) => `${r.content ?? ''}\n${r.attachments_json ?? ''}`).join('\n');
-        const jobsText = dbCheck.prepare('SELECT detail, result_json FROM ai_jobs').all().map((r) => `${r.detail ?? ''}\n${r.result_json ?? ''}`).join('\n');
-        const has = (haystack, needle) => typeof needle === 'string' && needle.length >= 2 && haystack.includes(needle);
-        return {
-          chatHasMarker: has(chatText, marker), jobsHasMarker: has(jobsText, marker),
-          chatHasQuestion: has(chatText, question), jobsHasQuestion: has(jobsText, question),
-          chatHasSelected: has(chatText, selected), jobsHasSelected: has(jobsText, selected),
-          chatHasAttachment: has(chatText, attachmentMarker), jobsHasAttachment: has(jobsText, attachmentMarker),
-        };
-      } finally {
-        dbCheck.close();
-      }
-    }
     async function runCell(scenario, entry) {
       const question = `wb040-${scenario.id}-${entry} 测试提问`;
+      const attachmentMarker = `wb040-att-${scenario.id}`;
       await reloadHome();
       await scenario.prepare();
       const target = await scenario.target();
@@ -310,6 +344,8 @@ async function main() {
         scenario: scenario.id, label: scenario.label, isolated: scenario.isolated, entry, marker: scenario.marker,
         targetKind: target?.targetKind ?? 'missing', selected: '', question, status: 'unknown', request: null,
         receiptDelta: 0, fixedNoticeDelta: 0, neutralNoticeDelta: 0, leak: null,
+        pageRegistered: (await page.locator('.view-container [data-quote-body]').count()) > 0,
+        attachmentMarker, attachmentLoaded: false,
       };
       if (!target) {
         cell.status = 'unverified-target-missing';
@@ -353,12 +389,18 @@ async function main() {
       }
       const composer = page.locator('textarea[aria-label="向助手提问"]').first();
       await composer.waitFor({ state: 'visible', timeout: 8000 });
+      // P1-4: 通过页面真实附件控件载入带唯一 attachmentMarker 的合成文本附件
+      const attachmentName = `${attachmentMarker}.txt`;
+      await page.locator('input[type="file"][accept*=".txt"]').first().setInputFiles({ name: attachmentName, mimeType: 'text/plain', buffer: Buffer.from(`${attachmentMarker} 合成附件内容`) });
+      await page.locator('.attachment-chips').filter({ hasText: attachmentName }).first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+      cell.attachmentLoaded = (await page.locator('.attachment-chips').filter({ hasText: attachmentName }).count()) > 0;
       await composer.fill(question);
       await page.locator('.assistant-send').first().click();
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
         if (worker.received.length > receiptsBefore) break;
         if ((await page.locator(`text=${ISOLATED_NOTICE}`).count()) > fixedBefore) break;
+        if ((await page.locator(`text=${NEUTRAL_NOTICE}`).count()) > neutralBefore) break;
         await sleep(200);
       }
       await sleep(600);
@@ -367,24 +409,17 @@ async function main() {
       cell.fixedNoticeDelta = (await page.locator(`text=${ISOLATED_NOTICE}`).count()) - fixedBefore;
       cell.neutralNoticeDelta = (await page.locator(`text=${NEUTRAL_NOTICE}`).count()) - neutralBefore;
       const newRequests = networkJobs.slice(requestsBefore);
-      cell.request = newRequests.length ? { url: newRequests[0].url, uiContext: newRequests[0].body?.uiContext ?? null, message: newRequests[0].body?.message ?? null } : null;
-      cell.leak = await dbLeakScan(scenario.marker, question, selected, scenario.attachmentMarker ?? '');
+      const rq = newRequests[0];
+      cell.request = rq ? { url: rq.url, uiContext: rq.body?.uiContext ?? null, message: rq.body?.message ?? null, textAttachments: Array.isArray(rq.body?.textAttachments) ? rq.body.textAttachments : [] } : null;
+      cell.leak = dbLeakScan(dbPath, scenario.marker, question, selected, attachmentMarker);
       if (scenario.isolated) {
-        const leakFree =
-          !cell.leak.chatHasMarker && !cell.leak.jobsHasMarker &&
-          !cell.leak.chatHasQuestion && !cell.leak.jobsHasQuestion &&
-          !cell.leak.chatHasSelected && !cell.leak.jobsHasSelected &&
-          !cell.leak.chatHasAttachment && !cell.leak.jobsHasAttachment;
-        const ok = cell.fixedNoticeDelta === 1 && cell.receiptDelta === 0 && cell.neutralNoticeDelta === 0 && leakFree;
-        cell.status = ok ? 'pass' : 'fail-leak';
+        cell.status = evaluateIsolatedCell(cell);
       } else {
-        const receiptText = newReceipts
-          .flatMap((r) => (Array.isArray(r.messages) ? r.messages : []))
-          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
-          .join('\n');
+        const receiptText = newReceipts.flatMap((r) => (Array.isArray(r.messages) ? r.messages : []))
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
         cell.receiptHasSelected = selected.length >= 2 && receiptText.includes(selected);
         cell.receiptHasVerifiedSource = /（来源：(task|event|note|project):[^@\s]+@\d+#[a-z_]+）/.test(receiptText);
-        cell.status = cell.receiptDelta === 1 && cell.receiptHasSelected && cell.receiptHasVerifiedSource ? 'pass-normal' : 'fail-normal';
+        cell.status = evaluateNormalCell(cell);
       }
       results.cells.push(cell);
       return cell;
@@ -397,13 +432,15 @@ async function main() {
     }
     const isoCells = results.cells.filter((c) => c.isolated);
     const normalCells = results.cells.filter((c) => !c.isolated);
+    const count = (cells, status) => cells.filter((c) => c.status === status).length;
     results.summary = {
       totalCells: results.cells.length, isolatedCells: isoCells.length,
-      isolatedPass: isoCells.filter((c) => c.status === 'pass').length,
-      isolatedLeak: isoCells.filter((c) => c.status === 'fail-leak').length,
-      isolatedBlockedNoEntry: isoCells.filter((c) => c.status === 'blocked-no-entry').length,
-      normalPass: normalCells.filter((c) => c.status === 'pass-normal').length,
-      normalFail: normalCells.filter((c) => c.status === 'fail-normal').length,
+      isolatedPass: count(isoCells, 'pass'), isolatedLeak: count(isoCells, 'fail-leak'),
+      isolatedPendingPageRegistration: count(isoCells, 'pending-page-registration'),
+      isolatedMissingAttachmentEvidence: count(isoCells, 'fail-missing-attachment-evidence'),
+      isolatedBlockedNoEntry: count(isoCells, 'blocked-no-entry'),
+      normalPass: count(normalCells, 'pass-normal'), normalFail: count(normalCells, 'fail-normal'),
+      normalPendingPageRegistration: count(normalCells, 'pending-page-registration'),
       contractMet: isoCells.length > 0 && isoCells.every((c) => c.status === 'pass') && normalCells.every((c) => c.status === 'pass-normal'),
     };
   } finally {
@@ -422,7 +459,10 @@ async function main() {
   }
   process.exitCode = results.summary.contractMet ? 0 : 1;
 }
-main().catch((err) => {
-  console.error('[wb040] fatal:', err);
-  process.exitCode = 2;
-});
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error('[wb040] fatal:', err);
+    process.exitCode = 2;
+  });
+}

@@ -31,7 +31,11 @@ import { nextRecoveryDelayMs } from '../lib/assistant-job-recovery';
 import { resolveBootstrapEntry } from '../lib/onboarding-flow';
 import { loadWidgetConnectionAsync } from '../lib/offline/sync-queue';
 import { resolveStageTemplateEntries, stagesOfProjectType } from '@workbench/shared';
-import type { BootstrapStatusResponse, StageTemplateEntry } from '@workbench/shared';
+import type { BootstrapStatusResponse, QuoteSourceDescriptor, StageTemplateEntry } from '@workbench/shared';
+import {
+  quoteEntityVersionChanged,
+  type QuoteChipState,
+} from '../lib/selection-quote';
 import type {
   ActorCapabilities,
   AiJobPublicView,
@@ -218,8 +222,10 @@ interface WorkbenchContextValue {
   setMobileSidebarOpen: (open: boolean) => void;
   reviewEditMode: boolean;
   setReviewEditMode: (editing: boolean) => void;
-  quotedSelection: string;
-  setQuotedSelection: (q: string) => void;
+  quoteChip: QuoteChipState | null;
+  quoteContextGeneration: number;
+  applyQuoteChip: (input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => void;
+  clearQuoteChip: () => void;
   assistantDraftPrefill: string;
   setAssistantDraftPrefill: (text: string) => void;
   assistantFocusRound: AssistantFocusRound | null;
@@ -368,7 +374,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [reviewEditMode, setReviewEditMode] = useState(false);
-  const [quotedSelection, setQuotedSelection] = useState('');
+  const [quoteChip, setQuoteChip] = useState<QuoteChipState | null>(null);
+  const [quoteContextGeneration, setQuoteContextGeneration] = useState(0);
   const [assistantDraftPrefill, setAssistantDraftPrefill] = useState('');
   const [assistantFocusRound, setAssistantFocusRound] = useState<AssistantFocusRound | null>(null);
   const [globalModal, setGlobalModal] = useState<GlobalModalId>(null);
@@ -426,6 +433,33 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const activeBulkRef = useRef<{ coordinator: ReturnType<typeof createMutationRefreshCoordinator>; generation: number; userId: string | null } | null>(null);
   const dirtyWhileEditingRef = useRef<Set<RefreshSliceKey>>(new Set());
   const loadedSlicesRef = useRef<Set<string>>(new Set());
+  const quoteContextGenerationRef = useRef(0);
+  const quoteApplySeqRef = useRef(0);
+  // 引用独立于页面上下文：切页/换项目/换业务对象/切号/注销立即清空并递增代次（离开再返回也失效）。
+  const quoteContextKey = `${actor?.userId ?? ''}|${accountGeneration}|${activeView}|${selectedProjectId ?? ''}|${focusedEntity?.type ?? ''}:${focusedEntity?.id ?? ''}`;
+  const prevQuoteContextKeyRef = useRef(quoteContextKey);
+  useEffect(() => {
+    if (prevQuoteContextKeyRef.current === quoteContextKey) return;
+    prevQuoteContextKeyRef.current = quoteContextKey;
+    quoteContextGenerationRef.current += 1;
+    setQuoteContextGeneration(quoteContextGenerationRef.current);
+    setQuoteChip(null);
+  }, [quoteContextKey]);
+  // 来源版本变化即失效（仅比对已加载切片，未加载不误判，由服务端复核兜底）。
+  useEffect(() => {
+    setQuoteChip((prev) => (prev && quoteEntityVersionChanged(prev, { tasks, events, notes, projects }) ? null : prev));
+  }, [tasks, events, notes, projects]);
+  const applyQuoteChip = useCallback((input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => {
+    quoteApplySeqRef.current += 1;
+    setQuoteChip({
+      kind: input.kind,
+      text: input.kind === 'verified' ? input.text ?? '' : '',
+      source: input.kind === 'verified' ? input.source ?? null : null,
+      binding: { userId: actor?.userId ?? null, accountGeneration, view: activeView, projectId: selectedProjectId, focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null },
+      generation: quoteContextGenerationRef.current, applySeq: quoteApplySeqRef.current,
+    });
+  }, [actor?.userId, accountGeneration, activeView, selectedProjectId, focusedEntity]);
+  const clearQuoteChip = useCallback(() => setQuoteChip(null), []);
 
   const showToast = useCallback((message: string, tone: 'success' | 'error' | 'warning' = 'success') => {
     const id = toastIdRef.current++;
@@ -670,7 +704,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setPendingSyncNotice(false);
     setEodReadyNotice(null);
     setVoiceStatus(DEFAULT_VOICE_STATUS);
-    setQuotedSelection('');
+    setQuoteChip(null);
+    quoteContextGenerationRef.current += 1;
+    setQuoteContextGeneration(quoteContextGenerationRef.current);
     setAssistantDraftPrefill('');
     setAssistantAutoSend('');
     setFocusedEntity(null);
@@ -929,23 +965,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       void ensureSliceLoaded('notes');
     }
   }, [actor, activeView, ensureSliceLoaded]);
-
-  // Global Ctrl/⌘+I text selection quote into AI assistant
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
-        const sel = window.getSelection()?.toString().trim();
-        if (sel) {
-          e.preventDefault();
-          setQuotedSelection(sel.slice(0, 600));
-          setAssistantOpen(true);
-          showToast('已引用选中文本到右侧助手');
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showToast]);
 
   // Task 2.2: useSseSync with 25s ping, 55s watchdog, 1.5/3/5s single-flight reconnect, and unified coordinator.
   useEffect(() => {
@@ -1556,8 +1575,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setMobileSidebarOpen,
       reviewEditMode,
       setReviewEditMode,
-      quotedSelection,
-      setQuotedSelection,
+      quoteChip,
+      quoteContextGeneration,
+      applyQuoteChip,
+      clearQuoteChip,
       assistantDraftPrefill,
       setAssistantDraftPrefill,
       assistantFocusRound,
@@ -1643,7 +1664,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       assistantOpen,
       mobileSidebarOpen,
       reviewEditMode,
-      quotedSelection,
+      quoteChip,
+      quoteContextGeneration,
+      applyQuoteChip,
+      clearQuoteChip,
       assistantDraftPrefill,
       assistantFocusRound,
       globalModal,

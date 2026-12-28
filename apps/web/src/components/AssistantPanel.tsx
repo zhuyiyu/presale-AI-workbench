@@ -6,6 +6,14 @@ import { VoiceTrigger } from './VoiceInput';
 import { apiFetch, todayYmdLocal } from '../lib/api';
 import { ApiError } from '../lib/api';
 import {
+  ISOLATED_QUOTE_NOTICE,
+  QUOTE_SOURCE_UNVERIFIED_CODE,
+  QUOTE_SOURCE_UNVERIFIED_NOTICE,
+  decideQuoteSend,
+  type QuoteChipState,
+  type QuoteSendContext,
+} from '../lib/selection-quote';
+import {
   createBoundedIdSet,
   resolvePost202JobAction,
   selectRoundSuggestions,
@@ -482,8 +490,9 @@ export function AssistantPanel() {
     channelOnline,
     models,
     defaultModel,
-    quotedSelection,
-    setQuotedSelection,
+    quoteChip,
+    clearQuoteChip,
+    quoteContextGeneration,
     assistantDraftPrefill,
     setAssistantDraftPrefill,
     assistantAutoSend,
@@ -602,7 +611,7 @@ export function AssistantPanel() {
     setTextAttachments([]);
     setRefProjectIds([]);
     if (!isInitialMount) {
-      setQuotedSelection('');
+      clearQuoteChip();
     }
     optimisticDraftRef.current = null;
     earlyTerminalRef.current.clear();
@@ -610,6 +619,25 @@ export function AssistantPanel() {
     recoveryRef.current?.reset();
     return () => { generation.current++; request.current++; };
   }, [actor?.userId, accountGeneration, selectedProjectId, effectiveScopeId]);
+
+  // 引用发送上下文：账号/会话/视图/项目/业务焦点/代次绑定；业务焦点变化即清内存提示态。
+  const quoteSendContext = useMemo<QuoteSendContext>(() => ({
+    userId: actor?.userId ?? null, accountGeneration, view: activeView, projectId: selectedProjectId,
+    focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null, generation: quoteContextGeneration,
+  }), [actor?.userId, accountGeneration, activeView, selectedProjectId, focusedEntity, quoteContextGeneration]);
+  const quoteSendContextRef = useRef(quoteSendContext);
+  quoteSendContextRef.current = quoteSendContext;
+  const quoteChipRef = useRef<QuoteChipState | null>(null);
+  quoteChipRef.current = quoteChip;
+  useEffect(() => { setJobNotice(null); }, [activeView, selectedProjectId, quoteSendContext.focusedEntityKey, actor?.userId, accountGeneration]);
+  // 应用引用后聚焦助手输入框（保留已有草稿，绝不覆盖、绝不自动提交）
+  const quoteApplySeq = quoteChip?.applySeq ?? 0;
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!quoteApplySeq || !el) return;
+    el.focus();
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch { /* ignore */ }
+  }, [quoteApplySeq]);
 
   const currentProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -1239,6 +1267,14 @@ export function AssistantPanel() {
     const refs = override ? override.refProjectIds : withAttachments ? refProjectIds : [];
     if (!message && images.length === 0 && texts.length === 0) return;
     if (locked.current || sending) return;
+    // 保护分支在附件处理、配额、通道与派发前结束：隔离/未确认来源只保留内存提示与纯问题草稿。
+    const quoteDecision = decideQuoteSend(quoteChipRef.current, quoteSendContextRef.current);
+    if (quoteDecision === 'blocked_isolated' || quoteDecision === 'blocked_unverified') {
+      clearQuoteChip();
+      setJobNotice(quoteDecision === 'blocked_isolated' ? ISOLATED_QUOTE_NOTICE : QUOTE_SOURCE_UNVERIFIED_NOTICE);
+      return;
+    }
+    const sendQuote = quoteDecision === 'send_with_quote' ? quoteChipRef.current : null;
     const token = ++request.current;
     const scopeForRequest = effectiveScopeId;
     setAssistantFocusRound(null);
@@ -1275,7 +1311,8 @@ export function AssistantPanel() {
             focusedEntityType: focusedEntity?.type ?? (selectedProjectId ? 'project' : null),
             focusedEntityId: focusedEntity?.id ?? selectedProjectId ?? null,
             calendarRange: activeView === 'calendar' ? calendarRange : null,
-            selectedQuote: quotedSelection || undefined,
+            selectedQuote: sendQuote?.text || undefined,
+            selectedQuoteSource: sendQuote?.source ?? undefined,
           },
         },
       });
@@ -1289,7 +1326,7 @@ export function AssistantPanel() {
         setTextAttachments([]);
         setRefProjectIds([]);
       }
-      setQuotedSelection('');
+      if (sendQuote && quoteChipRef.current?.applySeq === sendQuote.applySeq) clearQuoteChip();
       setAllowDirectApply(false);
       if (resolvePost202JobAction(settledJobsRef.current, res.jobId) === 'already_settled') {
         const scope = res.scopeId || scopeForRequest;
@@ -1345,6 +1382,13 @@ export function AssistantPanel() {
       setSending(true);
     } catch (err) {
       if (token !== request.current) return;
+      // 来源无法确认（服务端 422）：中性提示、保留纯问题草稿，严禁静默去掉引用自动重发
+      if (err instanceof ApiError && err.status === 422 && err.code === QUOTE_SOURCE_UNVERIFIED_CODE) {
+        setSending(false);
+        setJobNotice(QUOTE_SOURCE_UNVERIFIED_NOTICE);
+        if (sendQuote && quoteChipRef.current?.applySeq === sendQuote.applySeq) clearQuoteChip();
+        return;
+      }
       if (err instanceof ApiError && err.status === 409 && err.code === 'job_already_running') {
         const recSession = getAccountSession();
         const recLocalGen = generation.current;
@@ -2384,17 +2428,18 @@ export function AssistantPanel() {
             <span className="composer-awareness-text">
               {screenAwarenessLabel}
             </span>
-            {quotedSelection ? (
-              <span className="awareness-quote" title={quotedSelection}>
-                引用：{quotedSelection.slice(0, 14)}
-                <button
-                  type="button"
-                  className="btn-ghost awareness-quote-clear"
-                  aria-label="清除划词引用"
-                  onClick={() => setQuotedSelection('')}
-                >
-                  ×
-                </button>
+            {quoteChip ? (
+              <span
+                className={`awareness-quote${quoteChip.kind === 'verified' ? '' : ' awareness-quote-protected'}`}
+                role={quoteChip.kind === 'verified' ? undefined : 'status'}
+                data-quote-protection={quoteChip.kind === 'verified' ? undefined : quoteChip.kind}
+                title={quoteChip.kind === 'verified' ? quoteChip.text : undefined}
+              >
+                {quoteChip.kind === 'verified' ? `引用：${quoteChip.text.slice(0, 14)}` : quoteChip.kind === 'unverified' ? QUOTE_SOURCE_UNVERIFIED_NOTICE : '引用已受保护'}
+                {quoteChip.kind === 'verified' && quoteChip.source ? (
+                  <span className="awareness-quote-source">{`${quoteChip.source.entityType}:${quoteChip.source.entityId}@${quoteChip.source.version}#${quoteChip.source.field}`}</span>
+                ) : null}
+                <button type="button" className="btn-ghost awareness-quote-clear" aria-label="清除划词引用" onClick={() => clearQuoteChip()}>×</button>
               </span>
             ) : null}
           </div>
