@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MarkdownView } from '../components/MarkdownView';
 import { apiFetch, todayYmdLocal } from '../lib/api';
 import type { LearningDayItem, LearningNoteEntry } from '../lib/types';
@@ -100,6 +100,9 @@ export function LearningView() {
   const [retrying, setRetrying] = useState(false);
   const [quizPicks, setQuizPicks] = useState<Record<string, number>>({});
   const [hintShown, setHintShown] = useState<Record<string, boolean>>({});
+  const askRequestSeq = useRef(0);
+  const selectedDayRef = useRef<string | null>(selectedDay);
+  selectedDayRef.current = selectedDay;
 
   const withArticle = useMemo(() => learningDays.filter((d) => d.article), [learningDays]);
   const todayItems = useMemo(
@@ -117,14 +120,21 @@ export function LearningView() {
     : null;
 
   useEffect(() => {
+    askRequestSeq.current += 1;
     setNoteDraft('');
     setQuoteDraft('');
     setAskText('');
     setAskAnswer('');
     setAskError('');
+    setAsking(false);
     setQuizPicks({});
     setHintShown({});
   }, [selectedDay]);
+
+  const selectDay = (next: string | null) => {
+    selectedDayRef.current = next;
+    setSelectedDay(next);
+  };
 
   const saveProgress = async (day: string, patch: Record<string, unknown>) => {
     try {
@@ -139,7 +149,7 @@ export function LearningView() {
   };
 
   const openArticle = async (item: LearningDayItem) => {
-    setSelectedDay(item.day);
+    selectDay(item.day);
     if (!item.progress.read) {
       await saveProgress(item.day, { read: true });
     }
@@ -178,25 +188,33 @@ export function LearningView() {
   const handleAsk = async (item: LearningDayItem) => {
     const question = askText.trim();
     if (!question) return;
+    const requestId = ++askRequestSeq.current;
+    const targetDay = item.day;
+    const quote = quoteDraft;
+    const stillActive = () => askRequestSeq.current === requestId && selectedDayRef.current === targetDay;
     setAsking(true);
     setAskError('');
     setAskAnswer('');
     try {
       const res = await apiFetch<{ answer?: string; reply?: string }>('/api/learning/ask', {
         method: 'POST',
-        body: { day: item.day, question, quote: quoteDraft },
+        body: { day: targetDay, question, quote },
       });
       const answer = res.answer ?? res.reply ?? '';
       if (!answer) throw new Error('助手未返回内容');
-      setAskText('');
-      setAskAnswer(answer);
+      if (stillActive()) {
+        setAskText('');
+        setAskAnswer(answer);
+      }
       await refreshSlice('learning');
     } catch (err) {
-      setAskError(
-        `助手暂时离线或未配置，无法回答：${err instanceof Error ? err.message : '未知错误'}。可稍后重试。`
-      );
+      if (stillActive()) {
+        setAskError(
+          `助手暂时离线或未配置，无法回答：${err instanceof Error ? err.message : '未知错误'}。可稍后重试。`
+        );
+      }
     } finally {
-      setAsking(false);
+      if (stillActive()) setAsking(false);
     }
   };
 
@@ -243,7 +261,7 @@ export function LearningView() {
     return (
       <div className="news-detail learn-detail">
         <div className="news-detail-top">
-          <button type="button" className="btn small" onClick={() => setSelectedDay(null)}>
+          <button type="button" className="btn small" onClick={() => selectDay(null)}>
             ← 返回今日卡片
           </button>
           {siblingItems.length > 1 ? (
@@ -327,7 +345,7 @@ export function LearningView() {
           </div>
 
           <MarkdownView
-            markdown={art.content ?? ''}
+            markdown={art.content || (art as { body?: string }).body || ''}
             className="news-article-body learn-body"
             emptyText="本篇暂无正文"
           />
