@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, resolve, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { extname } from 'node:path';
 import type { Hono } from 'hono';
 import { can } from '@workbench/shared';
 import type { RelayChatMessage } from '../ai/relay-bridge.js';
 import type { AuthEnv } from '../auth/middleware.js';
 import { nowIso } from '../db/client.js';
 import { DomainError, safeJsonParse } from '../db/repositories.js';
+import { resolveNewsImageFile } from '../jobs/news-cache.js';
 import { isExternalJobsDisabled, isNewsAiWindow } from '../jobs/scheduler.js';
 import {
   computeNewsStats,
@@ -97,7 +98,7 @@ export function registerWorkspaceNewsRoutes(
     });
   });
 
-  // Serve cached local news cover images from NEWS_DIR (/api/news/image/:name)
+  // Serve cached news cover images from writable cache and optional read-only NEWS_DIR (/api/news/image/:name)
   const NEWS_IMAGE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:jpg|jpeg|png|webp|gif)$/i;
   const NEWS_IMAGE_MIME: Record<string, string> = {
     '.jpg': 'image/jpeg',
@@ -116,28 +117,25 @@ export function registerWorkspaceNewsRoutes(
     if (!NEWS_IMAGE_NAME_RE.test(name) || name.includes('..')) {
       return c.text('Invalid image name', 400);
     }
-    const newsDir = resolve((process.env.NEWS_DIR ?? '/news').trim() || '/news');
-    const candidates = [resolve(newsDir, name), resolve(newsDir, 'images', name)];
-    for (const target of candidates) {
-      if (!target.startsWith(`${newsDir}${sep}`)) continue;
-      if (!existsSync(target)) continue;
-      try {
-        if (!statSync(target).isFile()) continue;
-        const buf = readFileSync(target);
-        const mime = NEWS_IMAGE_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';
-        return new Response(buf, {
-          status: 200,
-          headers: {
-            'Content-Type': mime,
-            'Cache-Control': 'private, max-age=86400',
-            'X-Content-Type-Options': 'nosniff',
-          },
-        });
-      } catch {
-        continue;
-      }
+    const target = resolveNewsImageFile(name, {
+      cacheDir: process.env.WB_NEWS_CACHE_DIR,
+      externalNewsDir: (process.env.NEWS_DIR ?? '/news').trim() || '/news',
+    });
+    if (!target) return c.text('Not Found', 404);
+    try {
+      const buf = readFileSync(target);
+      const mime = NEWS_IMAGE_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': 'private, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    } catch {
+      return c.text('Not Found', 404);
     }
-    return c.text('Not Found', 404);
   });
 
   app.get('/news/:id', (c) => {
