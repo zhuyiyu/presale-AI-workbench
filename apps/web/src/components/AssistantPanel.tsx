@@ -236,6 +236,34 @@ interface ActiveJobState {
   elapsedMs: number;
   userPreview: string;
   quoteGeneration: number;
+  hasQuote?: boolean;
+}
+
+export interface QuoteJobTracker {
+  register(jobId: string, scopeKey: string, generation: number): void;
+  invalidateForScope(scopeKey: string, jobId?: string | null): void;
+  invalidateJob(jobId: string): void;
+  isInvalidated(jobId: string): boolean;
+  isQuoted(jobId: string): boolean;
+  matchesGeneration(jobId: string, generation: number): boolean;
+  clearAll(): void;
+}
+export function createQuoteJobTracker(maxSize = 100): QuoteJobTracker {
+  const quoted = new Map<string, { scopeKey: string; generation: number }>();
+  const invalidated = new Set<string>();
+  const evict = <K,>(col: { size: number; keys(): IterableIterator<K>; delete(k: K): boolean }) => {
+    while (col.size > maxSize) { const k = col.keys().next().value; if (k === undefined) break; col.delete(k); }
+  };
+  const markInvalidated = (jobId: string) => { if (!jobId) return; invalidated.delete(jobId); invalidated.add(jobId); evict(invalidated); };
+  return {
+    register(jobId, scopeKey, generation) { quoted.set(jobId, { scopeKey, generation }); evict(quoted); },
+    invalidateForScope(scopeKey, jobId) { if (jobId) markInvalidated(jobId); for (const [id, m] of quoted) if (m.scopeKey === scopeKey) markInvalidated(id); },
+    invalidateJob: markInvalidated,
+    isInvalidated: (jobId) => invalidated.has(jobId),
+    isQuoted: (jobId) => quoted.has(jobId),
+    matchesGeneration: (jobId, generation) => { const m = quoted.get(jobId); return !m || m.generation === generation; },
+    clearAll() { quoted.clear(); invalidated.clear(); },
+  };
 }
 
 interface OptimisticDraft {
@@ -523,6 +551,7 @@ export function AssistantPanel() {
     quoteContextGeneration,
     isQuoteSourceCurrent,
     recordQuoteSourceMeta,
+    releaseQuoteSourceMeta,
     assistantDraftPrefill,
     setAssistantDraftPrefill,
     assistantAutoSend,
@@ -604,7 +633,9 @@ export function AssistantPanel() {
   React.useLayoutEffect(() => { activeJobRef.current = activeJob; }, [activeJob]);
   const finishingJobsRef = useRef<Set<string>>(new Set());
   const settledJobsRef = useRef(createBoundedIdSet(100));
+  const quoteJobTrackerRef = useRef<QuoteJobTracker>(createQuoteJobTracker(100));
   const submittingScopeRef = useRef<string | null>(null);
+  const submittingQuotedRef = useRef(false);
   const earlyTerminalRef = useRef(new Map<string, { type: string; data: Record<string, unknown>; scopeId: string }>());
   const markFinishingJob = useCallback((jobId: string) => {
     const set = finishingJobsRef.current;
@@ -640,6 +671,12 @@ export function AssistantPanel() {
     setJobNotice(null);
     setAllowDirectApply(false);
     if (accountChanged) setFailedDrafts([]);
+    if (accountChanged) quoteJobTrackerRef.current.clearAll();
+    else if (activeJobRef.current?.hasQuote) {
+      quoteJobTrackerRef.current.invalidateJob(activeJobRef.current.jobId);
+      releaseQuoteSourceMeta(`job:${activeJobRef.current.jobId}`);
+    }
+    submittingQuotedRef.current = false;
     setInput('');
     setAttachedImages([]);
     setTextAttachments([]);
@@ -661,8 +698,17 @@ export function AssistantPanel() {
   const quoteChipRef = useRef<QuoteChipState | null>(null);
   quoteChipRef.current = quoteChip;
   useEffect(() => {
-    setJobNotice(null); setSending(false); setActiveJob(null);
-    optimisticDraftRef.current = null; submittingScopeRef.current = null;
+    setJobNotice(null);
+    releaseQuoteSourceMeta('notice:422');
+    const current = activeJobRef.current;
+    const scopeKey = `${accountKey}|${effectiveScopeRef.current}`;
+    quoteJobTrackerRef.current.invalidateForScope(scopeKey, current?.hasQuote ? current.jobId : null);
+    if (current?.hasQuote) {
+      releaseQuoteSourceMeta(`job:${current.jobId}`);
+      setActiveJob(null); setSending(false); optimisticDraftRef.current = null;
+    } else if (!current && submittingQuotedRef.current) {
+      setSending(false); submittingScopeRef.current = null; submittingQuotedRef.current = false;
+    }
   }, [quoteContextGeneration]);
   // 应用引用后聚焦助手输入框（保留已有草稿，绝不覆盖、绝不自动提交）
   const quoteApplySeq = quoteChip?.applySeq ?? 0;
@@ -760,11 +806,15 @@ export function AssistantPanel() {
     };
   }, [effectiveScopeId, actor?.userId, accountGeneration, selectedProjectId, chatEnabled]);
 
-  const adoptJobFromView = useCallback((job: AiJobPublicView, scopeId: string) => {
-    if (job.status !== 'queued' && job.status !== 'running') return;
+  const adoptJobFromView = useCallback((job: AiJobPublicView, scopeId: string): boolean => {
+    if (job.status !== 'queued' && job.status !== 'running') return false;
     const jobId = job.jobId || job.id;
-    if (settledJobsRef.current.has(jobId)) return;
-    if (activeJobRef.current && activeJobRef.current.jobId !== jobId) return;
+    if (settledJobsRef.current.has(jobId) || quoteJobTrackerRef.current.isInvalidated(jobId)) return false;
+    if (quoteJobTrackerRef.current.isQuoted(jobId) && !quoteJobTrackerRef.current.matchesGeneration(jobId, quoteSendContextRef.current.generation)) {
+      quoteJobTrackerRef.current.invalidateJob(jobId);
+      return false;
+    }
+    if (activeJobRef.current && activeJobRef.current.jobId !== jobId) return false;
     // Do NOT bump historyLoadSeqRef here: adopting a running job issues no replacement history GET,
     // so the initial mount history load must still be allowed to populate prior messages.
     setActiveJob({
@@ -778,13 +828,18 @@ export function AssistantPanel() {
       elapsedMs: job.elapsedMs || 0,
       userPreview: job.userPreview || '',
       quoteGeneration: quoteSendContextRef.current.generation,
+      hasQuote: quoteJobTrackerRef.current.isQuoted(jobId),
     });
     setSending(true);
+    return true;
   }, []);
 
   const applyJobDone = useCallback(
     async (jobId: string, scopeId: string, result: AiJobPublicView['result']) => {
+      releaseQuoteSourceMeta(`job:${jobId}`);
+      releaseQuoteSourceMeta('notice:422');
       settledJobsRef.current.mark(jobId);
+      if (quoteJobTrackerRef.current.isInvalidated(jobId)) return;
       if (finishingJobsRef.current.has(jobId)) return;
       if (scopeId !== effectiveScopeRef.current) {
         void refreshSlicesCoordinated(['inbox']);
@@ -793,6 +848,7 @@ export function AssistantPanel() {
       const startSession = getAccountSession();
       const startLocalGen = generation.current;
       const startQuoteGen = quoteSendContextRef.current.generation;
+      const isQuotedJob = Boolean(activeJobRef.current?.jobId === jobId ? activeJobRef.current.hasQuote : quoteJobTrackerRef.current.isQuoted(jobId));
       const historySeq = ++historyLoadSeqRef.current;
       const isCurrentActive = !activeJobRef.current || activeJobRef.current.jobId === jobId;
       setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
@@ -811,7 +867,8 @@ export function AssistantPanel() {
           curSession.generation === startSession.generation &&
           curSession.userId === startSession.userId &&
           startLocalGen === generation.current &&
-          startQuoteGen === quoteSendContextRef.current.generation &&
+          (!isQuotedJob || startQuoteGen === quoteSendContextRef.current.generation) &&
+          !quoteJobTrackerRef.current.isInvalidated(jobId) &&
           scopeId === effectiveScopeRef.current;
         if (!isScopeCurrent) {
           return;
@@ -878,7 +935,8 @@ export function AssistantPanel() {
           curSession.generation === startSession.generation &&
           curSession.userId === startSession.userId &&
           startLocalGen === generation.current &&
-          startQuoteGen === quoteSendContextRef.current.generation &&
+          (!isQuotedJob || startQuoteGen === quoteSendContextRef.current.generation) &&
+          !quoteJobTrackerRef.current.isInvalidated(jobId) &&
           scopeId === effectiveScopeRef.current
         ) {
           if (result?.appliedReceipts && result.appliedReceipts.length > 0) {
@@ -891,15 +949,18 @@ export function AssistantPanel() {
         }
       }
     },
-    [actor?.userId, refreshSlice, refreshSlicesCoordinated, showToast]
+    [actor?.userId, refreshSlice, refreshSlicesCoordinated, releaseQuoteSourceMeta, showToast]
   );
 
   const applyJobFailure = useCallback(
     (jobId: string, scopeId: string, errorMessage: string) => {
+      releaseQuoteSourceMeta(`job:${jobId}`);
+      releaseQuoteSourceMeta('notice:422');
       settledJobsRef.current.mark(jobId);
+      if (quoteJobTrackerRef.current.isInvalidated(jobId)) return;
       if (scopeId !== effectiveScopeRef.current) return;
       const current = activeJobRef.current;
-      if (current && (current.jobId !== jobId || current.quoteGeneration !== quoteSendContextRef.current.generation)) return;
+      if (current && (current.jobId !== jobId || (current.hasQuote && current.quoteGeneration !== quoteSendContextRef.current.generation))) return;
       const draft = optimisticDraftRef.current;
       setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
       setSending(false);
@@ -930,14 +991,17 @@ export function AssistantPanel() {
         showToast(text, 'error');
       }
     },
-    [showToast]
+    [releaseQuoteSourceMeta, showToast]
   );
 
   const applyJobCancelled = useCallback((jobId: string, scopeId: string) => {
+    releaseQuoteSourceMeta(`job:${jobId}`);
+    releaseQuoteSourceMeta('notice:422');
     settledJobsRef.current.mark(jobId);
+    if (quoteJobTrackerRef.current.isInvalidated(jobId)) return;
     if (scopeId !== effectiveScopeRef.current) return;
     const current = activeJobRef.current;
-    if (current && (current.jobId !== jobId || current.quoteGeneration !== quoteSendContextRef.current.generation)) return;
+    if (current && (current.jobId !== jobId || (current.hasQuote && current.quoteGeneration !== quoteSendContextRef.current.generation))) return;
     setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
     setSending(false);
     setRound(null);
@@ -945,7 +1009,7 @@ export function AssistantPanel() {
     optimisticDraftRef.current = null;
     if (finishingJobsRef.current.has(jobId)) return;
     markFinishingJob(jobId);
-  }, [markFinishingJob]);
+  }, [markFinishingJob, releaseQuoteSourceMeta]);
 
   const cancelActiveJob = useCallback(async () => {
     const job = activeJobRef.current;
@@ -960,7 +1024,7 @@ export function AssistantPanel() {
         cur.generation === cancelSession.generation &&
         cur.userId === cancelSession.userId &&
         cancelLocalGen === generation.current &&
-        cancelQuoteGen === quoteSendContextRef.current.generation &&
+        (!job.hasQuote || cancelQuoteGen === quoteSendContextRef.current.generation) &&
         scopeForCancel === effectiveScopeRef.current &&
         activeJobRef.current?.jobId === id
       );
@@ -974,6 +1038,7 @@ export function AssistantPanel() {
       );
       if (!isCancelCurrent()) return;
       if (res.status === 'cancelled') {
+        releaseQuoteSourceMeta(`job:${id}`);
         settledJobsRef.current.mark(id);
         markFinishingJob(id);
         setActiveJob((prev) => (prev?.jobId === id ? null : prev));
@@ -1017,7 +1082,7 @@ export function AssistantPanel() {
     } finally {
       setStoppingJobId((prev) => (prev === id ? null : prev));
     }
-  }, [stoppingJobId, markFinishingJob, applyJobDone, applyJobFailure, applyJobCancelled, showToast]);
+  }, [stoppingJobId, markFinishingJob, applyJobDone, applyJobFailure, applyJobCancelled, releaseQuoteSourceMeta, showToast]);
 
   // Per-job recovery: one disconnect period per job; connected clears any pending retry.
   useEffect(() => {
@@ -1071,10 +1136,11 @@ export function AssistantPanel() {
       try {
         const current = activeJobRef.current;
         if (current) {
+          if (quoteJobTrackerRef.current.isInvalidated(current.jobId)) return stale();
           const res = await apiFetch<{ ok: true; job: AiJobPublicView }>(
             `/api/ai/jobs/${encodeURIComponent(current.jobId)}`
           );
-          if (!isLookupCurrent(current.jobId, current.scopeId)) return stale();
+          if (!isLookupCurrent(current.jobId, current.scopeId) || quoteJobTrackerRef.current.isInvalidated(current.jobId)) return stale();
           const job = res.job;
           if (job.status === 'completed') {
             reachedTerminal = true;
@@ -1112,7 +1178,7 @@ export function AssistantPanel() {
         return;
       }
       const jobId = String(d.jobId ?? '');
-      if (!jobId) return;
+      if (!jobId || quoteJobTrackerRef.current.isInvalidated(jobId)) return;
       if (type === 'ai.job_progress' || type === 'ai.job.progress') {
         setActiveJob((prev) => {
           if (!prev || prev.jobId !== jobId) return prev;
@@ -1138,7 +1204,7 @@ export function AssistantPanel() {
         return;
       }
       if (current.jobId !== jobId) return;
-      if (current.quoteGeneration !== quoteSendContextRef.current.generation) return;
+      if (current.hasQuote && current.quoteGeneration !== quoteSendContextRef.current.generation) return;
       const terminal = classifyTerminalJobEvent(type);
       if (terminal) recovery.terminal();
       if (terminal === 'done') {
@@ -1330,7 +1396,9 @@ export function AssistantPanel() {
     setAssistantFocusRound(null);
     setRound(null);
     setJobNotice(null);
+    releaseQuoteSourceMeta('notice:422');
     submittingScopeRef.current = scopeForRequest;
+    submittingQuotedRef.current = Boolean(sendQuote);
     setSending(true);
     setShowChangesDrawer(false);
     const turnAllowDirectApply = Boolean(allowDirectApply);
@@ -1366,11 +1434,15 @@ export function AssistantPanel() {
           },
         },
       });
-      if (token !== request.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
+      const quoteStale = Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current);
+      if (quoteStale) quoteJobTrackerRef.current.invalidateJob(res.jobId);
+      if (token !== request.current || quoteStale) return;
       const preview = message || '[发送了图片/附件]';
       // Capture full draft BEFORE clearing inputs so early terminal failures can restore it.
       optimisticDraftRef.current = { content: preview, images, texts, refProjectIds: refs, quoteRef };
-      if (sendQuote?.source) recordQuoteSourceMeta(sendQuote.source, submitContext.generation);
+      const resolvedScope = res.scopeId || scopeForRequest;
+      if (sendQuote) quoteJobTrackerRef.current.register(res.jobId, `${accountKey}|${resolvedScope}`, submitContext.generation);
+      if (sendQuote?.source) recordQuoteSourceMeta(sendQuote.source, submitContext.generation, `job:${res.jobId}`);
       if (override?.failedTempId) setFailedDrafts((prev) => prev.filter((x) => x.tempId === failedId));
       if (withAttachments && !fromRetry) {
         setInput('');
@@ -1404,7 +1476,7 @@ export function AssistantPanel() {
             `/api/ai/jobs/${encodeURIComponent(res.jobId)}`
           )
             .then((chk) => {
-              if (scope !== effectiveScopeRef.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
+              if (scope !== effectiveScopeRef.current || (Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) || quoteJobTrackerRef.current.isInvalidated(res.jobId)) return;
               if (chk.job.status === 'failed') {
                 applyJobFailure(res.jobId, scope, chk.job.errorMessage || '发送失败（通道异常）');
               } else if (chk.job.status === 'cancelled') {
@@ -1414,7 +1486,7 @@ export function AssistantPanel() {
               }
             })
             .catch(() => {
-              if (!isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
+              if (Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
               setSending(false);
               void refreshSlicesCoordinated(['inbox']);
             });
@@ -1423,7 +1495,7 @@ export function AssistantPanel() {
       }
       setActiveJob({
         jobId: res.jobId,
-        scopeId: res.scopeId || scopeForRequest,
+        scopeId: resolvedScope,
         status: 'queued',
         stage: res.stage || 'queued',
         detail: res.detail || '正在排队等待个人 Agent…',
@@ -1432,15 +1504,16 @@ export function AssistantPanel() {
         elapsedMs: 0,
         userPreview: preview,
         quoteGeneration: submitContext.generation,
+        hasQuote: Boolean(sendQuote),
       });
       setSending(true);
     } catch (err) {
-      if (token !== request.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
+      if (token !== request.current || (Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current))) return;
       // 来源无法确认（服务端 422）：中性提示、保留/回填可编辑问题，严禁静默去掉引用自动重发
       const unverified = resolveQuoteSourceUnverified(err, message);
       if (unverified) {
         const unverifiedSource = sendQuote?.source ?? quoteChipRef.current?.source;
-        if (unverifiedSource) recordQuoteSourceMeta(unverifiedSource, submitContext.generation);
+        if (unverifiedSource) recordQuoteSourceMeta(unverifiedSource, submitContext.generation, 'notice:422');
         setSending(false); setJobNotice(unverified.notice); setInput(unverified.prefill); clearQuoteChip(); composerTextareaRef.current?.focus();
         return;
       }
@@ -1462,8 +1535,7 @@ export function AssistantPanel() {
             `/api/ai/jobs/active?scopeId=${encodeURIComponent(scopeForRequest)}`
           );
           if (!isRecCurrent()) return;
-          if (activeRes.job && !activeJobRef.current) {
-            adoptJobFromView(activeRes.job, scopeForRequest);
+          if (activeRes.job && !activeJobRef.current && adoptJobFromView(activeRes.job, scopeForRequest)) {
             showToast('当前会话已有进行中的任务，已为你恢复进度');
             return;
           }
@@ -1501,7 +1573,7 @@ export function AssistantPanel() {
         setRefProjectIds([]);
       }
     } finally {
-      if (token === request.current) submittingScopeRef.current = null;
+      if (token === request.current) { submittingScopeRef.current = null; submittingQuotedRef.current = false; }
     }
   };
 
@@ -1517,7 +1589,7 @@ export function AssistantPanel() {
     if (action.kind === 'drop') { setFailedDrafts((prev) => prev.filter((x) => x.tempId !== f.tempId)); return; }
     if (action.kind === 'prefill') {
       setFailedDrafts((prev) => prev.filter((x) => x.tempId !== f.tempId)); clearQuoteChip(); setInput(action.content);
-      setJobNotice(null); composerTextareaRef.current?.focus(); return;
+      setJobNotice(null); releaseQuoteSourceMeta('notice:422'); composerTextareaRef.current?.focus(); return;
     }
     void submitMessage(f.content, false, { images: f.images, texts: f.texts, refProjectIds: f.refProjectIds, failedTempId: f.tempId });
   };

@@ -74,7 +74,10 @@ async function findVisibleTextRect(page, needle) {
 async function main() {
   mkdirSync(RUNTIME_DIR, { recursive: true });
   const port = await getFreePort();
+  const relayPort = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
+  const relayUrl = `http://127.0.0.1:${relayPort}`;
+  const relayToken = `wb040_s4a_${randomBytes(8).toString('hex')}`;
   const dbPath = join(RUNTIME_DIR, `wb040-s4a-${Date.now()}.sqlite`);
   const TODAY = localYmd();
   const M = {
@@ -85,11 +88,49 @@ async function main() {
   const account = { username: 'wb040_s4a', password: 'SyntheticPass!040' };
   const serverLogs = [];
   let serverProc = null; let browser = null;
+  let relayRunning = false; let relayLoop = null; let nextReplySpec = () => ({ text: 'S4A-DEFAULT-REPLY', hold: false });
+  const relayReceived = []; const pendingReleases = [];
+  const releaseRelay = () => { while (pendingReleases.length) pendingReleases.shift()(); };
+  const startLoopbackWorker = async () => {
+    relayRunning = true;
+    const instanceId = 'inst_wb040_s4a_r2_0001';
+    const headers = { Authorization: `Bearer ${relayToken}`, 'Content-Type': 'application/json', 'X-WB-Instance': instanceId };
+    const catBody = JSON.stringify({
+      defaultModel: 'mock/wb040-s4a', models: [{ id: 'mock/wb040-s4a', label: 'S4A Loopback', group: '主力' }],
+      agent: { name: 's4a回环助手', agentDisplayName: 's4a回环助手', driver: 'loopback-s4a', version: '0.4.0', protocolVersion: '1.1', instanceId, capabilities: { memory: false, hostDocs: false, structuredOutput: false } },
+    });
+    const loop = async () => {
+      let catalogReady = false;
+      while (relayRunning) {
+        try {
+          if (!catalogReady) {
+            const catRes = await fetch(`${relayUrl}/catalog`, { method: 'POST', headers, body: catBody });
+            if (!catRes.ok) { await sleep(100); continue; }
+            catalogReady = true;
+          }
+          const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 2500);
+          const res = await fetch(`${relayUrl}/take?waitMs=1000`, { method: 'POST', headers, signal: ac.signal }).finally(() => clearTimeout(t));
+          if (!relayRunning) break;
+          if (res.status === 204 || !res.ok) { await sleep(80); continue; }
+          const task = await res.json().catch(() => null);
+          if (!task?.id) continue;
+          relayReceived.push(task);
+          const spec = nextReplySpec(task);
+          if (spec.hold) await new Promise((r) => pendingReleases.push(r));
+          if (!relayRunning) break;
+          const body = spec.error ? { id: task.id, session: task.session, error: spec.error } : { id: task.id, session: task.session, text: spec.text };
+          await fetch(`${relayUrl}/reply`, { method: 'POST', headers, body: JSON.stringify(body) });
+        } catch { if (!relayRunning) break; await sleep(100); }
+      }
+    };
+    relayLoop = loop(); await sleep(300);
+  };
   const spawnServer = (extraEnv = {}) => {
     const proc = spawn(process.execPath, [join(ROOT, 'apps/api/dist/server.mjs')], {
       cwd: ROOT,
       env: cleanEnv({
         WB_HOST: '127.0.0.1', WB_PORT: String(port), WB_DB_PATH: dbPath, WB_STATIC_DIR: join(ROOT, 'apps/web/dist'),
+        WB_RELAY_HOST: '127.0.0.1', WB_RELAY_PORT: String(relayPort), WB_RELAY_AGENT_TOKEN: relayToken,
         WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_EDITION: 'personal',
         WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost', ...extraEnv,
       }),
@@ -121,6 +162,13 @@ async function main() {
       seed(`INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at) VALUES (?, ?, 'assistant', ?, '[]', ?)`, userId, scope, `${text}-ASSISTANT`, ts);
     }
     db.close();
+    const exited = new Promise((r) => serverProc.once('exit', r));
+    serverProc.kill('SIGTERM');
+    await Promise.race([exited, sleep(3000)]);
+    serverProc = spawnServer({ WB_RELAY_OWNER_USER_ID: userId });
+    await waitFor(baseUrl, () => true);
+    await startLoopbackWorker();
+    await waitFor(baseUrl, (h) => Boolean(h.channelOnline) === true);
     browser = await chromium.launch({
       headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/local/bin/chromium',
       args: ['--no-sandbox', '--disable-dev-shm-usage'], env: cleanEnv(),
@@ -230,6 +278,7 @@ async function main() {
       clearDelay(); activeMockEnabled = false; failNext503 = false;
       try { await fn(); checks.push({ name, ok: true }); console.log(`[wb040-s4a] PASS ${name}`); }
       catch (err) { checks.push({ name, ok: false, error: err instanceof Error ? err.message : String(err) }); console.log(`[wb040-s4a] FAIL ${name}: ${err instanceof Error ? err.message : err}`); }
+      finally { releaseRelay(); }
     };
     // 1a. 全局 -> 项目：旧全局历史/活动任务延迟 150ms，新项目立即返回
     await check('scope-switch-history-active-old-global-delayed', async () => {
@@ -363,9 +412,65 @@ async function main() {
       await page.locator('.modal-backdrop[aria-label="编辑任务详情"] button').filter({ hasText: '取消' }).click();
       await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'hidden', timeout: 3000 });
     });
+    const editNormTaskAndSave = async () => {
+      await page.locator('.task-row .task-title').filter({ hasText: M.normTask }).first().click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'visible', timeout: 3000 });
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"] button[type="submit"]').click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'hidden', timeout: 4000 });
+    };
+    const waitRelayReceive = async (before, label) => {
+      const deadline = Date.now() + 5000;
+      while (relayReceived.length <= before && Date.now() < deadline) await sleep(80);
+      if (relayReceived.length <= before) throw new Error(`relay did not receive ${label}`);
+    };
+    // 7. P1-1 回归：引用任务在途时来源更新，前台 visibilitychange / 终态（成功与失败）均不得重新收养或渲染旧结果
+    await check('p1-1-stale-quoted-job-not-readopted-on-visibility-or-terminal', async () => {
+      for (const mode of ['success', 'failed']) {
+        await reloadHome(); await openQuoteFromTask();
+        const receivedBefore = relayReceived.length;
+        const staleMarker = mode === 'success' ? 'P1-1-STALE-SUCCESS-REPLY' : 'P1-1-STALE-FAIL-ERROR';
+        nextReplySpec = () => (mode === 'success' ? { text: staleMarker, hold: true } : { error: staleMarker, hold: true });
+        await page.locator('textarea[aria-label="向助手提问"]').first().fill(`P1-1-${mode}-引用提问`);
+        await page.locator('.assistant-send').first().click();
+        await page.locator('.chat-job-progress').first().waitFor({ state: 'visible', timeout: 4000 });
+        await waitRelayReceive(receivedBefore, `quoted job (${mode})`);
+        await editNormTaskAndSave();
+        await page.locator('.chat-job-progress').first().waitFor({ state: 'hidden', timeout: 4000 });
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await sleep(450);
+        if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error(`stale quoted job re-adopted on visibilitychange (${mode})`);
+        await page.context().setOffline(true); await sleep(200);
+        await page.context().setOffline(false); await sleep(1800);
+        if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error(`stale quoted job re-adopted on sse reconnect (${mode})`);
+        releaseRelay(); await sleep(800);
+        if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error(`stale quoted job progress reappeared after terminal (${mode})`);
+        if ((await page.locator('.assistant-pane').innerText()).includes(staleMarker)) throw new Error(`stale ${mode} terminal leaked into pane: ${staleMarker}`);
+        if (mode === 'failed' && (await page.locator('[data-failed-bubble="true"]').count()) !== 0) throw new Error('stale failed bubble rendered');
+      }
+    });
+    // 8. P1-2 回归：引用提问完成后，纯聊天在途期间编辑旧引用来源不得清掉纯聊天进度或丢失回复，且仅派发 1 次
+    await check('p1-2-completed-quote-does-not-clear-subsequent-plain-chat', async () => {
+      await reloadHome(); await openQuoteFromTask();
+      nextReplySpec = () => ({ text: 'P1-2-QUOTED-DONE-REPLY', hold: false });
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('P1-2-先完成引用提问');
+      await page.locator('.assistant-send').first().click();
+      await page.locator('.chat-bubble').filter({ hasText: 'P1-2-QUOTED-DONE-REPLY' }).first().waitFor({ state: 'visible', timeout: 6000 });
+      const receivedBefore = relayReceived.length; const postsBefore = postAttempts.length;
+      nextReplySpec = () => ({ text: 'P1-2-PLAIN-FINAL-REPLY', hold: true });
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('P1-2-纯聊天在途问题');
+      await page.locator('.assistant-send').first().click();
+      await page.locator('.chat-job-progress').first().waitFor({ state: 'visible', timeout: 4000 });
+      await waitRelayReceive(receivedBefore, 'plain chat job');
+      await editNormTaskAndSave(); await sleep(450);
+      if ((await page.locator('.chat-job-progress').count()) === 0) throw new Error('plain chat progress cleared when old quoted task updated');
+      releaseRelay();
+      await page.locator('.chat-bubble').filter({ hasText: 'P1-2-PLAIN-FINAL-REPLY' }).first().waitFor({ state: 'visible', timeout: 6000 });
+      if (postAttempts.length - postsBefore !== 1) throw new Error(`expected 1 plain chat POST, saw ${postAttempts.length - postsBefore}`);
+    });
     results.checks = checks;
     results.summary = { total: checks.length, passed: checks.filter((c) => c.ok).length, failed: checks.filter((c) => !c.ok).length, pageErrors: results.pageErrors.length };
   } finally {
+    relayRunning = false; releaseRelay();
+    if (relayLoop) await Promise.race([relayLoop, sleep(2000)]).catch(() => {});
     if (browser) await browser.close().catch(() => {});
     if (serverProc && serverProc.exitCode === null) {
       serverProc.kill('SIGTERM'); await sleep(300);

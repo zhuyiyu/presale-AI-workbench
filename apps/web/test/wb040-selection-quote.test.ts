@@ -384,3 +384,31 @@ test('wb040-s4a: 全部任务与今日聚焦显式登记正文并加边界，拖
   assert.ok(/entityType:\s*['"]project['"]|entityType="project"/.test(today));
   assert.ok(/entityType:\s*['"]event['"]|entityType="event"/.test(today));
 });
+test('wb040-s4a r2 (P1-1): 失效的带引用任务在账号/会话作用域内禁止重新收养、覆盖代次或渲染终态，且保留其他正常任务恢复', async () => {
+  const mod = await import('../src/components/AssistantPanel');
+  const createTracker = mod.createQuoteJobTracker;
+  assert.equal(typeof createTracker, 'function', '须导出 createQuoteJobTracker');
+  const tracker = createTracker();
+  tracker.register('job_q1', 'u1|1|global', 2);
+  tracker.register('job_q_other_scope', 'u1|1|project:p1', 2);
+  assert.equal(tracker.isQuoted('job_q1'), true); assert.equal(tracker.isInvalidated('job_q1'), false); assert.equal(tracker.isInvalidated('job_plain'), false);
+  tracker.invalidateForScope('u1|1|global', 'job_q1');
+  assert.equal(tracker.isInvalidated('job_q1'), true, '同作用域带引用任务失效后须拒绝重绑');
+  assert.equal(tracker.isInvalidated('job_q_other_scope'), false, '其他会话任务不得受牵连');
+  assert.equal(tracker.isInvalidated('job_plain'), false, '正常无引用任务仍允许恢复');
+  tracker.invalidateJob('job_pre202'); assert.equal(tracker.isInvalidated('job_pre202'), true, '202 晚到失效的引用任务亦须拒绝重绑');
+  tracker.clearAll(); assert.equal(tracker.isInvalidated('job_q1'), false, '切号须隔离清理失效集合');
+  const panel = readSrc('components/AssistantPanel.tsx');
+  assert.ok(panel.includes('quoteJobTrackerRef') && panel.includes('isInvalidated('), '恢复与终态入口须统一拦截已失效的带引用 jobId');
+});
+test('wb040-s4a r2 (P1-2): 来源版本监听按持有者同寿命释放，且引用失效不误清同会话纯聊天在途任务', async () => {
+  const storeMod = await import('../src/store/useWorkbenchStore');
+  const anyChanged = storeMod.anyTrackedQuoteSourceChanged;
+  assert.equal(typeof anyChanged, 'function', '须导出 anyTrackedQuoteSourceChanged');
+  const ctxKey = 'u1|1|global|tasks||';
+  const slicesV2 = { tasks: [{ id: 't1', version: 2 }], events: [], notes: [], projects: [] };
+  assert.equal(anyChanged({ 'job:j1': { source: reg({ version: 1 }), contextKey: ctxKey, generation: 1 } }, ctxKey, slicesV2), true);
+  assert.equal(anyChanged({}, ctxKey, slicesV2), false, '任务结束释放持有者后版本更新不得触发失效');
+  assert.ok(readSrc('store/useWorkbenchStore.tsx').includes('releaseQuoteSourceMeta'), 'store 须导出按身份释放来源跟踪的能力');
+  assert.ok(readSrc('components/AssistantPanel.tsx').includes('releaseQuoteSourceMeta(') && readSrc('components/AssistantPanel.tsx').includes('hasQuote'), '终态/取消/替换须释放来源且引用失效须区分 hasQuote');
+});
