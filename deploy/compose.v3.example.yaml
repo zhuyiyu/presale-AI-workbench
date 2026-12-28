@@ -9,8 +9,9 @@
 #
 # Compatibility & hardening notes:
 # - Reuses the V2.5 volume layout: /data (SQLite DB), /snapshots (SQLite VACUUM INTO backups),
-#   and ../news-feed/feed:/news (JSON news feed drop directory written by the retained
-#   plugins/news-reader/collect.py with WB_NEWS_STATE_DIR=./news-feed).
+#   and ../news-feed/feed:/news:ro (read-only public JSON news snapshot produced locally by
+#   plugins/news-reader/collect_local.py --refresh with explicit public-feed opt-in and
+#   WB_NEWS_STATE_DIR=./news-feed; keep ../news-feed private).
 # - Runs as non-root 1000:1000 with a read-only root filesystem, all capabilities dropped,
 #   no-new-privileges, 480 MB memory cap and 0.85 CPU quota.
 # - Zero secrets are stored in this file. Set WB_RELAY_AGENT_TOKEN via an untracked .env or
@@ -72,9 +73,11 @@ services:
     volumes:
       - wb_v3_data:/data
       - wb_v3_snapshots:/snapshots
-      # Repo-root news feed directory (collect.py writes $WB_NEWS_STATE_DIR/feed with
-      # WB_NEWS_STATE_DIR=./news-feed; V3.2 reads *.json from NEWS_DIR=/news).
-      - ../news-feed/feed:/news
+      # Read-only public news feed directory (host user pre-creates/owns news-feed/feed and
+      # runs collect_local.py --refresh with public-feed opt-in before starting Compose;
+      # V3.2 reads *.json from NEWS_DIR=/news). Keep news-feed root, sources.json, sync
+      # dir and keys private; only the dedicated feed directory is public.
+      - ../news-feed/feed:/news:ro
       # Retained legacy adapter modules from repo-root app/ (connectors.mjs, http-adapters.mjs)
       # mounted read-only so V3.2 SiYuan / external calendar sync works out of the box:
       - ../app:/app/legacy:ro

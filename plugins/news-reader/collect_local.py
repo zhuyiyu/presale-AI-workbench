@@ -6,6 +6,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -36,6 +37,72 @@ PUBLIC_FIELDS = {
 
 class LocalCollectError(RuntimeError):
     """Sanitized local collection/state/publish error."""
+
+
+def _public_enabled(override=None):
+    if override is not None:
+        return bool(override)
+    return os.environ.get("WB_NEWS_PUBLIC_FEED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _validate_public_target(feeds):
+    if os.environ.get("WB_SEARCH_URL", "").strip():
+        raise LocalCollectError(
+            "public feed refused when private search subscription is configured"
+        )
+    expected_feed = c.root / "feed"
+    if os.path.abspath(os.fspath(c.feed)) != os.path.abspath(os.fspath(expected_feed)):
+        raise LocalCollectError(
+            "public feed must be the dedicated feed directory under the state root"
+        )
+    if c.root.exists() or c.root.is_symlink():
+        if c.root.is_symlink():
+            raise LocalCollectError("public feed refused: state root is a symlink")
+        st = os.lstat(c.root)
+        if not stat.S_ISDIR(st.st_mode):
+            raise LocalCollectError(
+                "public feed refused: state root is not a directory"
+            )
+        if st.st_uid != os.geteuid():
+            raise LocalCollectError(
+                "public feed refused: state root is not owned by collector"
+            )
+        for name in ("sources.json", "lock", "pending"):
+            if (c.root / name).is_symlink():
+                raise LocalCollectError(
+                    "public feed refused: private state file is a symlink"
+                )
+    feed = c.feed
+    if feed.is_symlink():
+        raise LocalCollectError("public feed directory must not be a symlink")
+    if not feed.exists():
+        return
+    st = os.lstat(feed)
+    if not stat.S_ISDIR(st.st_mode):
+        raise LocalCollectError("public feed path is not a directory")
+    if st.st_uid != os.geteuid():
+        raise LocalCollectError("public feed directory is not owned by collector")
+    try:
+        entries = list(feed.iterdir())
+    except OSError as exc:
+        raise LocalCollectError("public feed directory is not readable") from exc
+    for entry in entries:
+        if entry.name != "current.json":
+            raise LocalCollectError(
+                "public feed directory contains mixed or private files"
+            )
+        if entry.is_symlink():
+            raise LocalCollectError("public feed snapshot must not be a symlink")
+        est = os.lstat(entry)
+        if not stat.S_ISREG(est.st_mode):
+            raise LocalCollectError("public feed snapshot is not a regular file")
+        if est.st_uid != os.geteuid():
+            raise LocalCollectError("public feed snapshot is not owned by collector")
 
 
 def _is_unconfigured_search(spec):
@@ -237,7 +304,7 @@ def _merge_failure(db, name, now, err):
     return {"rows": rows, "error": err, "time": now, "ok": ok, "fail": fail + 1}
 
 
-def _write_public_snapshot(path, data):
+def _write_public_snapshot(path, data, public=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=".current.", suffix=".tmp", dir=str(path.parent)
@@ -248,6 +315,8 @@ def _write_public_snapshot(path, data):
             json.dump(data, handle, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
+            if public:
+                os.fchmod(handle.fileno(), 0o644)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -273,7 +342,7 @@ def _save_state(path, db):
         raise LocalCollectError("private state save failed") from exc
 
 
-def _run_locked(refresh=False, tick=False):
+def _run_locked(refresh=False, tick=False, public=False):
     now = _fresh_now()
     state_path = c.root / "sources.json"
     pending = c.root / "pending"
@@ -364,26 +433,36 @@ def _run_locked(refresh=False, tick=False):
     pending.touch(exist_ok=True)
     _save_state(state_path, db)
     try:
-        _write_public_snapshot(snap_path, snap)
+        _write_public_snapshot(snap_path, snap, public=public)
     except Exception as exc:
         raise LocalCollectError("snapshot publish failed") from exc
+    if public:
+        try:
+            os.chmod(c.feed, 0o755)
+        except Exception as exc:
+            raise LocalCollectError("public feed permission update failed") from exc
     pending.unlink(missing_ok=True)
     return snap, {"status": status, "errors": errors}
 
 
-def _run_local(refresh=False, tick=False):
+def _run_local(refresh=False, tick=False, public_feed=None):
+    public = _public_enabled(public_feed)
+    if public:
+        _validate_public_target(list(c.feeds))
     c.root.mkdir(parents=True, exist_ok=True)
     lock_path = c.root / "lock"
     with lock_path.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            return _run_locked(refresh=refresh, tick=tick)
+            if public:
+                _validate_public_target(list(c.feeds))
+            return _run_locked(refresh=refresh, tick=tick, public=public)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def run_local(refresh=False, tick=False):
-    snap, _ = _run_local(refresh=refresh, tick=tick)
+def run_local(refresh=False, tick=False, public_feed=None):
+    snap, _ = _run_local(refresh=refresh, tick=tick, public_feed=public_feed)
     return snap
 
 
@@ -394,10 +473,14 @@ def main(argv=None):
     elif "--tick" in args:
         refresh, tick = False, True
     else:
-        print("usage: collect_local.py --refresh | --tick", file=sys.stderr)
+        print(
+            "usage: collect_local.py --refresh | --tick [--public-feed]",
+            file=sys.stderr,
+        )
         return 2
+    public_feed = True if "--public-feed" in args else None
     try:
-        _, outcome = _run_local(refresh=refresh, tick=tick)
+        _, outcome = _run_local(refresh=refresh, tick=tick, public_feed=public_feed)
     except LocalCollectError as exc:
         print(f"collect_local: {exc}", file=sys.stderr)
         return 1
