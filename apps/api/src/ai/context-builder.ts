@@ -17,6 +17,7 @@ import {
 import { sanitizeHistoryMessageForReplay, type RelayChatMessage } from './relay-bridge.js';
 import { computeCalendarFreeSlots, type FreeSlot } from './scheduler-assist.js';
 import { queryCalendarRange } from '../routes/calendar.js';
+import type { VerifiedQuote } from './quote-source.js';
 
 export interface GlobalAiContextSnapshot {
   today: string;
@@ -76,6 +77,8 @@ export interface UiScreenContext {
   focusedEntityId?: string | null;
   calendarRange?: { from: string; to: string } | null;
   selectedQuote?: string;
+  /** wb-040 来源绑定：服务端 resolveQuoteGuard 校验后才会注入划词与来源。 */
+  selectedQuoteSource?: unknown;
 }
 
 export interface HydratedProjectContext {
@@ -154,6 +157,7 @@ export interface HydratedScreenContext {
   focusedEntityType?: UiScreenContext['focusedEntityType'];
   focusedEntityId?: string | null;
   selectedQuote?: string;
+  quoteSourceLabel?: string;
   privacyBlocked?: boolean;
   project?: HydratedProjectContext | null;
   task?: HydratedTaskContext | null;
@@ -251,7 +255,7 @@ export function hydrateUiContext(
   db: DatabaseSync,
   actor: Actor,
   uiContext: UiScreenContext | null | undefined,
-  options: { isGlobalScope: boolean; todayYmd: string }
+  options: { isGlobalScope: boolean; todayYmd: string; verifiedQuote?: VerifiedQuote | null }
 ): HydratedScreenContext | null {
   if (!uiContext || typeof uiContext !== 'object' || Array.isArray(uiContext)) return null;
 
@@ -274,8 +278,10 @@ export function hydrateUiContext(
     focusedEntityType: uiContext.focusedEntityType ?? null,
     focusedEntityId: uiContext.focusedEntityId ?? null,
   };
-  if (quote) {
+  // 仅注入经服务端来源守卫核实过的划词（来源缺失/失效的纯文本划词一律不进入系统提示）。
+  if (options.verifiedQuote && options.verifiedQuote.quote === quote) {
     result.selectedQuote = truncateText(quote, 1500);
+    result.quoteSourceLabel = options.verifiedQuote.label;
   }
 
   const allVisibleProjects = listVisibleProjects(db, actor, { forGlobalAi: false });
@@ -633,7 +639,8 @@ function formatHydratedScreenContext(hydrated: HydratedScreenContext): string {
     lines.push(`日历范围 ${c.from} 至 ${c.to}：${c.summary}`);
   }
   if (hydrated.selectedQuote) {
-    lines.push(`用户划词引用：「${hydrated.selectedQuote}」`);
+    const source = hydrated.quoteSourceLabel ? `（来源：${hydrated.quoteSourceLabel}）` : '';
+    lines.push(`用户划词引用：「${hydrated.selectedQuote}」${source}`);
   }
   if (hydrated.privacyBlocked) {
     lines.push(

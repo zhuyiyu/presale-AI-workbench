@@ -101,3 +101,27 @@ export interface AiSuggestionParseNoticeDto {
 export type AiChannelTurnResult =
   | { kind: 'text'; text: string }
   | { kind: 'structured'; reply: string; suggestions: AiStructuredSuggestionDto[] };
+
+/**
+ * wb-040 事项16 划词来源契约（服务端权威核验，前端片3/4 按此登记来源）。
+ * 页面/焦点/父容器/客户端隔离标志均无权替代出处；缺省 source 的纯文本划词一律受保护。
+ */
+export type QuoteSourceEntityType = 'project' | 'task' | 'event' | 'note';
+
+export interface QuoteSourceDescriptor {
+  entityType: QuoteSourceEntityType;
+  entityId: string;
+  /** 捕获时对象的真实项目归属；无项目对象必须为 null，由服务端核实。 */
+  projectId: string | null;
+  /** 实选正文所在字段（task: title|note；event: title|note|location；note: content；project: name|client|progress_summary|next_step）。 */
+  field: string;
+  /** 捕获时对象版本；服务端比对当前版本，变化即失效。 */
+  version: number;
+}
+
+/** 可见隔离来源的固定提示（同步 200 / 异步 202 完成态唯一允许的回复）。 */
+export const ISOLATED_QUOTE_NOTICE = '这是隔离项目，暂不支持对选中的内容提问。';
+/** 来源缺失或失效时的中性提示（不冒称隔离、不透露项目存在）。 */
+export const QUOTE_SOURCE_UNVERIFIED_NOTICE = '无法确认选文来源，请重新选择。';
+/** 来源缺失/失效的错误码（HTTP 422，零落盘、零外发）。 */
+export const QUOTE_SOURCE_UNVERIFIED_CODE = 'quote_source_unverified';

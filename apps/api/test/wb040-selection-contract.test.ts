@@ -21,10 +21,13 @@ const NORM_NOTE = 'FACT-NOTE-6159: 琥珀号备件库位编号为B区四排九�
 const src = (entityType: string, entityId: string, projectId: string | null, field: string, version: number) => ({
   entityType, entityId, projectId, field, version,
 });
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 interface LocalTest {
   db: DatabaseSync;
   app: ReturnType<typeof createApiApp>['app'];
   bridge: RelayBridge;
+  worker: { seen: RelayDispatchPayload[]; stop: () => Promise<void> };
   ownerToken: string;
   strangerToken: string;
 }
@@ -48,19 +51,54 @@ function setup(): LocalTest {
   sql(`INSERT INTO notes (id, owner_id, project_id, content, created_at, updated_at) VALUES ('n_norm', ?, NULL, ?, ?, ?)`, oid, NORM_NOTE, NOW, NOW);
   const bridge = new RelayBridge();
   const { app } = createApiApp({ db, relayBridge: bridge, relayAgentToken: RELAY_TOKEN });
-  return { db, app, bridge, ownerToken: owner.token, strangerToken: stranger.token };
+  // 回环助手：持续 take 保持通道在线并即时回复，用于普通/无划词对照的真实派发收件核对。
+  const seen: RelayDispatchPayload[] = [];
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      try {
+        const task = await bridge.take(0);
+        if (!running) break;
+        if (!task) {
+          await sleep(10);
+          continue;
+        }
+        seen.push(task);
+        bridge.reply({ id: task.id, session: task.session, text: '【wb040回环】收到。' });
+      } catch {
+        if (!running) break;
+        await sleep(10);
+      }
+    }
+  })();
+  const worker = {
+    seen,
+    stop: async () => {
+      running = false;
+      await Promise.race([loop, sleep(100)]);
+    },
+  };
+  return { db, app, bridge, worker, ownerToken: owner.token, strangerToken: stranger.token };
 }
-async function takeTask(bridge: RelayBridge, timeoutMs = 2_000): Promise<RelayDispatchPayload> {
+
+async function teardown(t: LocalTest): Promise<void> {
+  await t.worker.stop();
+  await t.bridge.close();
+  t.db.close();
+}
+
+async function waitForDispatch(t: LocalTest, count = 1, timeoutMs = 3_000): Promise<RelayDispatchPayload[]> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const task = await bridge.take(0);
-    if (task) return task;
-    await new Promise((r) => setTimeout(r, 10));
+    if (t.worker.seen.length >= count) break;
+    await sleep(15);
   }
-  throw new Error('Timed out waiting for relay task');
+  assert.equal(t.worker.seen.length, count, '回环收件数量不符');
+  return t.worker.seen;
 }
-async function noDispatch(bridge: RelayBridge): Promise<void> {
-  assert.equal(await takeTask(bridge, 400).then(() => 'task').catch(() => 'none'), 'none', '保护分支不得派发');
+async function noDispatch(t: LocalTest): Promise<void> {
+  await sleep(120);
+  assert.equal(t.worker.seen.length, 0, '保护分支不得派发');
 }
 async function post(t: LocalTest, token: string, path: '/api/ai/chat' | '/api/ai/jobs', body: Record<string, unknown>) {
   const res = await t.app.request(`http://127.0.0.1${path}`, {
@@ -102,13 +140,12 @@ test('wb040 D1/D2: 双入口（鼠标与快捷键同构载荷）缺来源划词�
       });
       assertNeutral(res, `entry=${entry}`);
     }
-    await noDispatch(t.bridge);
+    await noDispatch(t);
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes(ISO_TITLE) && !persisted.chat.includes('wb040-D1'), '中性拒绝不得写对话');
     assert.ok(!persisted.jobs.includes(ISO_TITLE), '中性拒绝不得写作业');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -125,13 +162,12 @@ test('wb040 D3: 可见隔离来源同步 200 固定提示、助手收件 0、仅
     assert.equal(res.body.ok, true);
     assert.equal(res.body.reply, ISOLATED_NOTICE);
     assert.equal(res.body.shortCircuited, true);
-    await noDispatch(t.bridge);
+    await noDispatch(t);
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes(ISO_TITLE) && !persisted.chat.includes('wb040-D3'), '固定提示路径不得落盘选文或提问');
     assert.ok(persisted.chat.includes(ISOLATED_NOTICE), '仅固定回复允许落盘');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -149,12 +185,11 @@ test('wb040 D4: 可见隔离来源异步 202 完成态固定提示、零派发',
     assert.equal(res.body.stage, 'done');
     assert.equal(res.body.shortCircuited, true);
     assert.equal(res.body.detail, ISOLATED_NOTICE);
-    await noDispatch(t.bridge);
+    await noDispatch(t);
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes(ISO_TITLE) && !persisted.jobs.includes(ISO_TITLE), '异步固定提示不得落盘选文');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -170,14 +205,13 @@ test('wb040 D5: 合法普通来源照常派发，收件仅注入实选片段与�
     assert.equal(res.status, 200);
     assert.equal(res.body.ok, true);
     assert.notEqual(res.body.reply, ISOLATED_NOTICE);
-    const task = await takeTask(t.bridge);
-    const text = JSON.stringify(task.messages);
+    const [task] = await waitForDispatch(t);
+    const text = JSON.stringify(task!.messages);
     assert.ok(text.includes(NORM_NOTE), '助手收件必须包含实选划词');
     assert.ok(text.includes('note:n_norm@1'), '助手收件必须携带核实后的来源');
     assert.ok(!text.includes(ISOLATED_NOTICE));
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -188,20 +222,23 @@ test('wb040 D6: 无划词与纯聊天路径完全不受影响（含权限拒绝�
     const res = await post(t, t.ownerToken, '/api/ai/chat', { scopeId: 'global', message: 'wb040-D6 纯聊天对照' });
     assert.equal(res.status, 200);
     assert.equal(res.body.ok, true);
-    const task = await takeTask(t.bridge);
-    assert.ok(JSON.stringify(task.messages).includes('wb040-D6 纯聊天对照'));
+    const [task] = await waitForDispatch(t);
+    assert.ok(JSON.stringify(task!.messages).includes('wb040-D6 纯聊天对照'));
+    const noChat = createUser(t.db, { username: 'wb040-nochat', password: '{{SECRET_6k1fm0qa}}', role: 'member', aiPolicy: { chat: false } });
+    const noChatToken = createUserApiToken(t.db, { userId: noChat.id, name: 'wb040-nochat-full', scopes: ['full'], allowDirectWrite: true });
     const noPerm = await t.app.request('http://127.0.0.1/api/ai/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${t.strangerToken}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${noChatToken.plainToken}` },
       body: JSON.stringify({ scopeId: 'global', message: 'wb040-D6 无权对照' }),
     });
     assert.equal(noPerm.status, 403);
     const forbidden = (await noPerm.json()) as Record<string, unknown>;
     assert.equal(forbidden.ok, false);
     assert.equal(forbidden.code, 'forbidden');
+    await sleep(120);
+    assert.equal(t.worker.seen.length, 1, '403 不得派发');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -238,13 +275,12 @@ test('wb040 D7: 失效来源（版本过期/错配/无权/字段不符/非法作
       uiContext: { view: 'projects', selectedQuote: ISO_TITLE, selectedQuoteSource: src('task', 't_iso_allday', 'p_iso', 'title', 1) },
     });
     assert.equal(scopeRes.status, 403, '隔离项目作用域非法沿用权限拒绝');
-    await noDispatch(t.bridge);
+    await noDispatch(t);
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes('wb040-D7'), '失效来源不得落盘提问');
     assert.ok(!persisted.chat.includes('ISO不在库中的伪造文本'), '伪造文本不得落盘');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -264,10 +300,9 @@ test('wb040 D8: 客户端标志（页面 projectId/focusedEntity）无权替代�
       },
     });
     assertNeutral(res, '客户端标志');
-    await noDispatch(t.bridge);
+    await noDispatch(t);
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -283,12 +318,11 @@ test('wb040 D9: 异步派发前策略变更复核为中性保护', async () => {
     assert.equal(res.status, 202);
     assert.equal(res.body.status, 'completed');
     assert.equal(res.body.detail, ISOLATED_NOTICE);
-    await noDispatch(t.bridge);
+    await noDispatch(t);
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes(ISO_TITLE) && !persisted.jobs.includes(ISO_TITLE), '派发前复核不得落盘隔离选文');
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });
 
@@ -309,9 +343,8 @@ test('wb040 D10(单列冲突): 旧无权断言期望剥引用后放行一次，�
     // 新契约（仲裁规则4）：无法确认 → 中性提示、禁止静默转无引用聊天；裁定以不外发为准。
     // 旧断言保留于此作为失败证据，交主会话裁定后处置（不删改跳过）。
     assertNeutral(res, '旧无权断言冲突');
-    await noDispatch(t.bridge);
+    await noDispatch(t);
   } finally {
-    await t.bridge.close();
-    t.db.close();
+    await teardown(t);
   }
 });

@@ -2,7 +2,12 @@ import { generateId } from '../auth/crypto.js';
 import { Hono, type Context } from 'hono';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { ACTION_CONTRACTS, can, resolveRelayCapabilityMode, type Actor } from '@workbench/shared';
+import {
+  ACTION_CONTRACTS,
+  can,
+  resolveRelayCapabilityMode,
+  type Actor,
+} from '@workbench/shared';
 import type { ActionEngine } from '../actions/engine.js';
 import { normalizeSuggestion } from '../actions/suggestion-normalizer.js';
 import { isPendingSuggestionActionable, safePending } from '../actions/suggestion-guard.js';
@@ -33,6 +38,7 @@ import {
   planTop3FillProposals,
 } from '../ai/scheduler-assist.js';
 import { runControlledToolLoop } from '../ai/tool-loop.js';
+import { resolveQuoteGuard, type VerifiedQuote } from '../ai/quote-source.js';
 import type { AuthEnv } from '../auth/middleware.js';
 import { refreshActorFromDb } from '../auth/service.js';
 import { nowIso, withImmediateTransaction } from '../db/client.js';
@@ -85,6 +91,8 @@ const ChatPostBodySchema = z.object({
         .nullable()
         .optional(),
       selectedQuote: z.string().max(2000).optional(),
+      // 来源描述符按未知值接收，由 resolveQuoteGuard 统一校验；缺失/畸形一律走中性保护（422），不当作 schema 错误。
+      selectedQuoteSource: z.unknown().optional(),
     })
     .optional(),
 });
@@ -527,6 +535,7 @@ export function createAiRoutes(options: {
     sessionId?: string;
     onRelayTaskCreated?: (id: string) => void;
     checkCancelled?: () => boolean;
+    verifiedQuote?: VerifiedQuote | null;
   }) {
     const { actor, d } = input;
     const today = new Date().toISOString().slice(0, 10);
@@ -536,6 +545,7 @@ export function createAiRoutes(options: {
     const hydrated = hydrateUiContext(db, actor, d.uiContext, {
       isGlobalScope,
       todayYmd: today,
+      verifiedQuote: input.verifiedQuote ?? null,
     });
     let systemPrompt = buildNaturalChineseSystemPrompt(globalCtx, {
       hydrated,
@@ -1007,6 +1017,30 @@ export function createAiRoutes(options: {
     };
 
     try {
+      // wb-040 异步派发前复核：账号/策略/归属/版本变化时重新判定；隔离或未知一律不再派发、不写含正文内容。
+      const dispatchActor = refreshActorFromDb(db, actor, params.sessionId) ?? actor;
+      const recheck = resolveQuoteGuard(db, dispatchActor, d.uiContext);
+      if (recheck.action === 'isolated') {
+        finishAsyncIsolatedQuote({ jobId, actorId: actor.userId, scopeId: d.scopeId, notice: recheck.notice });
+        return;
+      }
+      if (recheck.action === 'neutral') {
+        const ts = nowIso();
+        const failed = db
+          .prepare(
+            `UPDATE ai_jobs
+             SET status = 'failed', stage = 'failed', detail = ?, error_code = ?, error_message = ?, updated_at = ?, finished_at = ?
+             WHERE id = ? AND status IN ('queued', 'running')`
+          )
+          .run(recheck.message, recheck.code, recheck.message, ts, ts, jobId);
+        if (failed.changes > 0) {
+          sseHub?.broadcastToUsers([actor.userId], {
+            type: 'ai.job_failed', jobId, scopeId: d.scopeId, errorCode: recheck.code, errorMessage: recheck.message, timestamp: ts,
+          });
+        }
+        return;
+      }
+      const verifiedQuote = recheck.action === 'allow' ? recheck.verified : null;
       reportProgress('dispatch', '已派发至个人 Agent…', 1);
       const result = await runChatFlow({
         actor,
@@ -1017,6 +1051,7 @@ export function createAiRoutes(options: {
         reportProgress,
         signal: runtime.controller.signal,
         sessionId: params.sessionId,
+        verifiedQuote,
         onRelayTaskCreated: (id) => {
           runtime.relayTaskId = id;
         },
@@ -1139,6 +1174,76 @@ export function createAiRoutes(options: {
     }
   }
 
+  // wb-040 隔离来源保护分支：只允许固定回复与必要状态落盘，绝不写选文/提问/附件名与内容。
+  function writeIsolatedQuoteNotice(actorId: string, scopeId: string, notice: string) {
+    const ts = nowIso();
+    const run = db
+      .prepare(
+        `INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at)
+         VALUES (?, ?, 'assistant', ?, '[]', ?)`
+      )
+      .run(actorId, scopeId, notice, ts);
+    const messageId = Number(run.lastInsertRowid);
+    return { ts, messageId, roundId: `chat_${messageId}` };
+  }
+
+  function isolatedJobResultJson(notice: string, createdAt: string, roundId: string, messageId: number): string {
+    return JSON.stringify({
+      reply: notice, createdAt, roundId, messageId, suggestions: [], appliedReceipts: [], toolTrace: [],
+      skippedCount: 0, shortCircuited: true, roundsUsed: 1, circuitBroken: false,
+    });
+  }
+
+  function broadcastIsolatedJobDone(input: {
+    actorId: string; jobId: string; scopeId: string; notice: string; createdAt: string; roundId: string; messageId: number;
+  }) {
+    sseHub?.broadcastToUsers([input.actorId], {
+      type: 'ai.job_done', jobId: input.jobId, scopeId: input.scopeId, reply: input.notice,
+      createdAt: input.createdAt, roundId: input.roundId, messageId: input.messageId,
+      suggestions: [], appliedReceipts: [], toolTrace: [], skippedCount: 0, timestamp: input.createdAt,
+    });
+  }
+
+  function insertCompletedIsolatedJob(input: {
+    jobId: string; actorId: string; scopeId: string; notice: string; createdAt: string; roundId: string; messageId: number;
+  }) {
+    db.prepare(
+      `INSERT INTO ai_jobs (
+         id, user_id, scope_id, kind, status, stage, detail, round,
+         user_message_id, assistant_message_id, result_json, error_code, error_message,
+         cancel_requested, last_heartbeat_at, started_at, updated_at, finished_at
+       ) VALUES (?, ?, ?, 'chat', 'completed', 'done', '已完成', 1, NULL, ?, ?, '', '', 0, ?, ?, ?, ?)`
+    ).run(
+      input.jobId, input.actorId, input.scopeId, input.messageId,
+      isolatedJobResultJson(input.notice, input.createdAt, input.roundId, input.messageId),
+      Date.now(), input.createdAt, input.createdAt, input.createdAt
+    );
+    broadcastIsolatedJobDone(input);
+  }
+
+  function finishAsyncIsolatedQuote(input: { jobId: string; actorId: string; scopeId: string; notice: string }) {
+    const notice = writeIsolatedQuoteNotice(input.actorId, input.scopeId, input.notice);
+    const ts = nowIso();
+    const updated = db
+      .prepare(
+        `UPDATE ai_jobs
+         SET status = 'completed', stage = 'done', detail = ?, round = 1,
+             assistant_message_id = ?, result_json = ?, error_code = '', error_message = '',
+             updated_at = ?, finished_at = ?
+         WHERE id = ? AND status IN ('queued', 'running')`
+      )
+      .run(
+        input.notice, notice.messageId,
+        isolatedJobResultJson(input.notice, notice.ts, notice.roundId, notice.messageId),
+        ts, ts, input.jobId
+      );
+    if (updated.changes === 0) return;
+    broadcastIsolatedJobDone({
+      actorId: input.actorId, jobId: input.jobId, scopeId: input.scopeId, notice: input.notice,
+      createdAt: notice.ts, roundId: notice.roundId, messageId: notice.messageId,
+    });
+  }
+
   async function handleChatPost(c: Context<AuthEnv>, forceAsync: boolean) {
     const actor = c.get('actor');
     if (!can(actor, 'ai.chat')) {
@@ -1159,6 +1264,40 @@ export function createAiRoutes(options: {
     if (!d.message.trim() && d.images.length === 0 && d.textAttachments.length === 0) {
       return c.json({ ok: false, code: 'validation_error', error: '请输入内容或添加附件' }, 400);
     }
+
+    // wb-040 划词来源守卫：先验目标作用域，再验来源；保护分支在附件、配额、通道与派发前结束。
+    const quoteGuard = resolveQuoteGuard(db, liveActorAfterBody, d.uiContext);
+    if (quoteGuard.action !== 'none') {
+      if (d.scopeId.startsWith('project:')) {
+        const scopePid = d.scopeId.slice('project:'.length);
+        if (!listVisibleProjects(db, liveActorAfterBody, { forGlobalAi: true }).some((p) => p.id === scopePid)) {
+          return c.json({ ok: false, error: '当前项目不可用于助手会话' }, 403);
+        }
+      }
+      if (quoteGuard.action === 'neutral') {
+        return c.json({ ok: false, code: quoteGuard.code, error: quoteGuard.message }, 422);
+      }
+      if (quoteGuard.action === 'isolated') {
+        const notice = writeIsolatedQuoteNotice(liveActorAfterBody.userId, d.scopeId, quoteGuard.notice);
+        if (forceAsync || d.async === true) {
+          const jobId = generateId('job');
+          const startedAt = nowIso();
+          insertCompletedIsolatedJob({
+            jobId, actorId: liveActorAfterBody.userId, scopeId: d.scopeId, notice: quoteGuard.notice,
+            createdAt: notice.ts, roundId: notice.roundId, messageId: notice.messageId,
+          });
+          return c.json(
+            { ok: true, jobId, status: 'completed', scopeId: d.scopeId, stage: 'done', detail: quoteGuard.notice, startedAt, shortCircuited: true },
+            202
+          );
+        }
+        return c.json({
+          ok: true, reply: quoteGuard.notice, createdAt: notice.ts, roundId: notice.roundId, messageId: notice.messageId,
+          suggestions: [], skippedCount: 0, appliedReceipts: [], toolTrace: [], roundsUsed: 1, circuitBroken: false, shortCircuited: true,
+        });
+      }
+    }
+    const verifiedQuote = quoteGuard.action === 'allow' ? quoteGuard.verified : null;
 
     let validatedImageUrls: string[] = [];
     let attachmentMeta: Array<Record<string, unknown>> = [];
@@ -1356,6 +1495,7 @@ export function createAiRoutes(options: {
         attachmentMeta,
         signal: c.req.raw.signal,
         sessionId: c.get('sessionId'),
+        verifiedQuote,
       });
       return c.json({
         ok: true,
