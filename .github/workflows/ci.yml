@@ -47,8 +47,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check tracked paths and private credentials
         run: |
-          if git ls-files | grep -Ei '(^|/)(private|data|backups|auth|runtime|dist)/|\.(pem|sqlite|key|db)$|(^|/)\.env$'; then exit 1; fi
-          if git grep -IlE 'BEGIN [A-Z ]+PRIVATE KEY|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{35,}'; then exit 1; fi
+          if git ls-files | grep -Ei '(^|/)(private|data|backups|auth|runtime|dist)/|\.(pem|sqlite|key|db)$|(^|/)\.env$' | grep -Eiv '^apps/api/src/auth/(bootstrap|crypto|middleware|service)\.ts$'; then exit 1; fi
+          if git grep --cached -IlE -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{35,}'; then exit 1; fi
       - name: Collector regression
         working-directory: plugins/news-reader
         run: |

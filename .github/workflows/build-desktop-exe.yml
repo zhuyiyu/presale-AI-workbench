@@ -182,6 +182,8 @@ jobs:
           )
           $readmeLines | Out-File -FilePath "$portableDir\data\README.txt" -Encoding utf8
 
+          node ..\..\scripts\runtime-manifest.mjs --check-portable-dir "$portableDir"
+          if ($LASTEXITCODE -ne 0) { throw "Portable directory manifest check failed (exit $LASTEXITCODE)" }
           Compress-Archive -Path "$portableDir\*" -DestinationPath (Join-Path $artifactsDir "workbench-standalone-win-x64-portable.zip") -Force
           Remove-Item -LiteralPath $portableDir -Recurse -Force
 

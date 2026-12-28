@@ -3,9 +3,10 @@
  * Unified runtime file manifest & consistency checker for Personal Workbench 0.4.0:
  * standalone (installer + portable), cloud-thin desktop client, Docker/Compose service,
  * and every local script/workflow path referenced by release workflows.
- * Usage: node scripts/runtime-manifest.mjs --check [--root <dir>]
+ * Usage: node scripts/runtime-manifest.mjs --check [--root <dir>] | --check-portable-dir <dir>
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,6 +55,26 @@ export const RUNTIME_MANIFEST = {
     ],
   },
 };
+export const PORTABLE_REQUIRED_FILES = [
+  'PersonalWorkbenchStandalone.exe',
+  ...Object.values(RUNTIME_MANIFEST.standalone.resources).filter((v) => !v.endsWith('/')).map((v) => `resources/${v}`),
+];
+export function checkPortableDir(dir) {
+  const root = resolve(dir);
+  const failures = [];
+  let checked = 0;
+  const check = (name, ok) => { if (ok) checked += 1; else failures.push(name); };
+  check(`portable dir exists (${root})`, existsSync(root) && statSync(root).isDirectory());
+  for (const rel of PORTABLE_REQUIRED_FILES) {
+    const p = resolve(root, rel);
+    check(`missing portable file: ${rel}`, existsSync(p) && statSync(p).isFile());
+  }
+  for (const rel of Object.values(RUNTIME_MANIFEST.standalone.resources).filter((v) => v.endsWith('/'))) {
+    const p = resolve(root, 'resources', rel);
+    check(`missing or empty portable dir: resources/${rel}`, existsSync(p) && statSync(p).isDirectory() && readdirSync(p).length > 0);
+  }
+  return { ok: failures.length === 0, dir: root, failures, checked };
+}
 const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function checkRuntimeManifest(root = DEFAULT_ROOT) {
   const failures = [];
@@ -135,6 +156,14 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT) {
     'workbench-cloud-win-x64-setup.exe', 'workbench-standalone-win-x64-portable.zip',
     'workbench-standalone-win-x64-setup.exe', 'agent-workbench-skill-v3.zip',
   ]);
+  for (const [label, text] of [['desktop workflow', dwf], ['desktop template', twf]]) {
+    const active = (text ?? '').split(/\r?\n/).map((l) => l.trim().replaceAll('\\', '/')).filter((l) => l && !l.startsWith('#'));
+    const copyAt = active.findIndex((l) => /^Copy-Item\b/i.test(l) && /-Path\s+["']?src-tauri\/resources\/\*["']?/i.test(l) && /-Destination\s+["']?\$portableDir\/resources\/?["']?/i.test(l) && /-Recurse\b/i.test(l));
+    const verifyAt = active.findIndex((l) => /^node\s+\S*scripts\/runtime-manifest\.mjs\s+--check-portable-dir\s+"\$portableDir"$/i.test(l));
+    const zipAt = active.findIndex((l) => /^Compress-Archive\b/i.test(l) && l.includes('"$portableDir/*"'));
+    check(`${label} portable resources copy`, copyAt >= 0);
+    check(`${label} portable dir check before zip`, copyAt >= 0 && verifyAt > copyAt && zipAt > verifyAt);
+  }
   check(
     'standalone tauri flags',
     /tauri\s+build\s+--features\s+standalone-sidecar\s+--config\s+src-tauri\/tauri\.standalone\.conf\.json\s+'--'\s+--no-default-features/.test(dn)
@@ -192,6 +221,23 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT) {
   ]);
   check('compose healthcheck /health', /healthcheck:[\s\S]*\/health/.test(compose));
   check('compose no host app/legacy mount', !compose.includes(':/app/legacy:ro'));
+  check('compose no SiYuan sync env or config', !/siyuan/i.test(compose));
+  if (spawnSync('docker', ['compose', 'version'], { stdio: 'ignore' }).status === 0) {
+    const cf = full(M.cloudService.compose);
+    const variants = [
+      { args: [], env: {} },
+      { args: [], env: { WB_SYNC_HOST_DIR: '/tmp/fake-sync', SIYUAN_TOKEN: 'x' } },
+      { args: ['--profile', 'agent-worker'], env: { SIYUAN_BASE_URL: 'http://127.0.0.1:6806' } },
+    ];
+    variants.forEach((v, i) => {
+      const r = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', cf, ...v.args, 'config', '--format', 'json'], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...v.env } });
+      let cfg = null;
+      if (r.status === 0) { try { cfg = JSON.parse(r.stdout); } catch { cfg = null; } }
+      check(`compose config variant ${i} expands`, cfg !== null, (r.stderr || '').trim().slice(0, 160));
+      const keys = Object.values(cfg?.services ?? {}).flatMap((s) => Object.keys(s?.environment ?? {}));
+      check(`compose config variant ${i} has no SIYUAN_* env`, !keys.some((k) => /SIYUAN/i.test(k)));
+    });
+  }
   // CI / release entry contracts
   const ciText = wfs['.github/workflows/ci.yml'] ?? '';
   hasAll('ci.yml', ciText, [
@@ -210,10 +256,16 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT) {
 function parseArgs(argv) {
   let check = false;
   let root = DEFAULT_ROOT;
+  let portableDir = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--check') check = true;
-    else if (arg === '--root') {
+    else if (arg === '--check-portable-dir' || arg.startsWith('--check-portable-dir=')) {
+      const value = arg === '--check-portable-dir' ? argv[i + 1] : arg.slice('--check-portable-dir='.length);
+      if (!value || value.startsWith('--')) throw new Error('--check-portable-dir requires a directory path');
+      if (arg === '--check-portable-dir') i += 1;
+      portableDir = resolve(value);
+    } else if (arg === '--root') {
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) throw new Error('--root requires a directory path');
       root = resolve(next);
@@ -224,11 +276,23 @@ function parseArgs(argv) {
       root = resolve(value);
     } else throw new Error(`Unknown argument: ${arg}`);
   }
-  return { check, root };
+  if (check && portableDir) throw new Error('Use either --check or --check-portable-dir, not both');
+  return { check, root, portableDir };
 }
 function main() {
   try {
-    const { check, root } = parseArgs(process.argv.slice(2));
+    const { check, root, portableDir } = parseArgs(process.argv.slice(2));
+    if (portableDir) {
+      const r = checkPortableDir(portableDir);
+      if (!r.ok) {
+        console.error(`Portable directory check FAILED (dir=${r.dir}):`);
+        for (const failure of r.failures) console.error(`  - ${failure}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`Portable directory check PASSED (dir=${r.dir}, checks=${r.checked}).`);
+      return;
+    }
     if (!check) {
       console.log(JSON.stringify(RUNTIME_MANIFEST, null, 2));
       return;
