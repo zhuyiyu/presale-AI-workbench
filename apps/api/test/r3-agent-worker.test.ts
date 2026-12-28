@@ -122,6 +122,12 @@ async function startModelServer() {
               summary: `摘要-${parsed.day}-${String(parsed.index)}`,
               body: `正文-${String(parsed.explore)}`,
               source: '本地夹具',
+              quiz: [1, 2, 3].map((n) => ({
+                question: `问题 ${n}`,
+                options: ['选项 A', '选项 B', '选项 C'],
+                answerIndex: 1,
+                explanation: `解析 ${n}`,
+              })),
             });
           }
         } catch {

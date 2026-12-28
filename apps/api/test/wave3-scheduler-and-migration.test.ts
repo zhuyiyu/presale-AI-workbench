@@ -18,6 +18,7 @@ import { createApiApp } from '../src/app.js';
 import type { RelayAskOptions, RelayBridge } from '../src/ai/relay-bridge.js';
 import { createUser, createUserApiToken } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
+import { computeLearningDayStatus } from '../src/jobs/learning-content.js';
 import {
   AUTO_OVERVIEW_BATCH_SIZE,
   AUTO_OVERVIEW_DAILY_LIMIT,
@@ -461,6 +462,15 @@ test('Wave3 WP3.1: runNewsQueueTick ingests unseen items from NEWS_DIR JSON feed
 // 4. Daily learning tick
 // ---------------------------------------------------------------------------
 
+function buildStrictQuiz(label: string) {
+  return [1, 2, 3].map((n) => ({
+    question: `${label} 问题 ${n}`,
+    options: ['选项 A', '选项 B', '选项 C'],
+    answerIndex: 1,
+    explanation: `${label} 解析 ${n}`,
+  }));
+}
+
 test('Wave3 WP3.1: runDailyLearningTick skips before 10:00, generates 4 cards with learning_generate, and dedupes same day', async () => {
   const db = openDatabase(':memory:', { initSchema: true });
   const user = createUser(db, {
@@ -471,12 +481,21 @@ test('Wave3 WP3.1: runDailyLearningTick skips before 10:00, generates 4 cards wi
 
   const { bridge, calls } = createMockRelayBridge({
     ask: (_opts, index) => {
-      if (index === 2) return '这是一段没有 JSON 的纯文本学习内容，用于验证兜底卡片解析。';
+      if (index === 2) {
+        return JSON.stringify({
+          title: `学习卡片 ${index + 1}`,
+          summary: `摘要 ${index + 1}`,
+          body: '这是一段包含纯文本学习内容标记的结构化学习正文。',
+          source: '测试来源',
+          quiz: buildStrictQuiz(`卡片${index + 1}`),
+        });
+      }
       return JSON.stringify({
         title: `学习卡片 ${index + 1}`,
         summary: `摘要 ${index + 1}`,
         body: `## 正文 ${index + 1}\n\n要点说明`,
         source: '测试来源',
+        quiz: buildStrictQuiz(`卡片${index + 1}`),
       });
     },
   });
@@ -540,6 +559,25 @@ test('Wave3 WP3.1: runDailyLearningTick skips before 10:00, generates 4 cards wi
     assert.equal(second.skippedReason, 'already_generated');
     assert.equal(second.generated, 0);
     assert.equal(calls.length, 4);
+
+    // 0.4.0 strict contract: plain prose replies without structured JSON/source/quiz are strictly rejected.
+    const proseOnly = createMockRelayBridge({
+      ask: () => '这是一段没有 JSON 的纯文本学习内容，0.4.0 严格契约必须拒收。',
+    });
+    const rejected = await runDailyLearningTick({
+      db,
+      relayBridge: proseOnly.bridge,
+      now: new Date('2026-12-26T10:00:00+08:00'),
+      env: {},
+    });
+    assert.equal(rejected.executed, true);
+    assert.equal(rejected.generated, 0);
+    assert.ok((rejected.failed ?? 0) > 0);
+    assert.match(rejected.error ?? '', /校验失败/);
+    const rejectedRow = db
+      .prepare('SELECT article_json FROM learning_days WHERE user_id = ? AND day = ?')
+      .get(user.id, '2026-12-26');
+    assert.equal(rejectedRow, undefined);
   } finally {
     db.close();
   }
@@ -559,6 +597,8 @@ test('Wave3 WP3.1: runDailyLearningTick persists partial cards incrementally whe
         title: `部分卡片 ${index + 1}`,
         summary: '部分摘要',
         body: '部分正文',
+        source: '测试来源',
+        quiz: buildStrictQuiz(`部分${index + 1}`),
       });
     },
   });
@@ -579,7 +619,10 @@ test('Wave3 WP3.1: runDailyLearningTick persists partial cards incrementally whe
       .get(user.id, '2026-12-25') as { article_json: string; status: string };
     const partial = JSON.parse(row.article_json) as { items?: unknown[] };
     assert.equal(partial.items?.length, 2);
-    assert.match(row.status, /2\/4/);
+    const partialState = computeLearningDayStatus(partial.items);
+    assert.equal(row.status, 'partial');
+    assert.equal(partialState.validCount, 2);
+    assert.equal(partialState.targetCount, 4);
 
     const working = createMockRelayBridge({
       ask: (_opts, index) =>
@@ -587,6 +630,8 @@ test('Wave3 WP3.1: runDailyLearningTick persists partial cards incrementally whe
           title: `补全卡片 ${index + 1}`,
           summary: '补全摘要',
           body: '补全正文',
+          source: '测试来源',
+          quiz: buildStrictQuiz(`补全${index + 1}`),
         }),
     });
     const second = await runDailyLearningTick({
@@ -788,6 +833,7 @@ test('Wave3 WP3.1: GET /api/workspace/health-meta and POST /api/siyuan/status ex
 
   const envKeys = [
     'WB_NEWS_DELIVERY',
+    'WB_NEWS_BUILTIN_SOURCES',
     'WB_STANDALONE_DESKTOP',
     'WB_SNAPSHOT_DIR',
     'WB_BACKUP_DIR',
@@ -802,6 +848,7 @@ test('Wave3 WP3.1: GET /api/workspace/health-meta and POST /api/siyuan/status ex
     savedEnv[key] = process.env[key];
     delete process.env[key];
   }
+  process.env.WB_NEWS_BUILTIN_SOURCES = '0';
 
   insertNewsItem(db, 'h_news_1', { title: '已总结资讯', source: '测试源' }, { summary: '已有摘要' });
   insertNewsItem(db, 'h_news_2', { title: '待总结资讯', source: '测试源' }, {});

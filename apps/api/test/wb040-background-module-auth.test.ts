@@ -10,6 +10,7 @@ import type { RelayAskOptions, RelayBridge } from '../src/ai/relay-bridge.js';
 import { createUser } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
 import { mapUserRow } from '../src/db/repositories.js';
+import { computeLearningDayStatus } from '../src/jobs/learning-content.js';
 import {
   createBackgroundScheduler,
   runDailyLearningTick,
@@ -21,6 +22,15 @@ import {
 
 const NOW_IN_WINDOW = new Date('2026-12-25T10:05:00+08:00');
 const DAY = '2026-12-25';
+
+function buildStrictQuiz(label: string) {
+  return [1, 2, 3].map((n) => ({
+    question: `${label} 问题 ${n}`,
+    options: ['选项 A', '选项 B', '选项 C'],
+    answerIndex: 1,
+    explanation: `${label} 解析 ${n}`,
+  }));
+}
 
 function createLoopbackRelay(options: {
   ask?: (opts: RelayAskOptions, index: number) => string | Promise<string>;
@@ -37,6 +47,8 @@ function createLoopbackRelay(options: {
           title: `合成学习卡片 ${index + 1}`,
           summary: `合成摘要 ${index + 1}`,
           body: `合成正文 ${index + 1}`,
+          source: '合成学习源',
+          quiz: buildStrictQuiz(`卡片${index + 1}`),
         });
       }
       return `合成新闻摘要 ${index + 1}`;
@@ -546,6 +558,8 @@ test('WB-040 撤权：每次派发前复核，撤权后不再新发，进行中�
           title: `撤权前卡片 ${index + 1}`,
           summary: '摘要',
           body: '正文',
+          source: '合成学习源',
+          quiz: buildStrictQuiz(`撤权前${index + 1}`),
         });
       },
     });
@@ -559,7 +573,14 @@ test('WB-040 撤权：每次派发前复核，撤权后不再新发，进行中�
       const summary = readLearningSummary(db, owner.id, DAY);
       assert.ok(summary);
       assert.equal(summary.cards, 2);
-      assert.match(summary.status, /2\/4/);
+      const rawRow = db
+        .prepare('SELECT article_json FROM learning_days WHERE user_id = ? AND day = ?')
+        .get(owner.id, DAY) as { article_json: string };
+      const parsedArticle = JSON.parse(rawRow.article_json) as { items?: unknown[] };
+      const dayState = computeLearningDayStatus(parsedArticle.items);
+      assert.equal(summary.status, 'partial');
+      assert.equal(dayState.validCount, 2);
+      assert.equal(dayState.targetCount, 4);
 
       const after = await runDailyLearningTick({ db, relayBridge: bridge, now: NOW_IN_WINDOW, env: {} });
       assert.equal(after.executed, false);
@@ -645,7 +666,7 @@ test('WB-040 刷新重启与手动定时路径：新调度器与 runTickNow 均�
   insertNewsItem(db, 'restart_news_1');
   const { bridge, calls } = createLoopbackRelay();
   const { actionEngine, sseHub } = createApiApp({ db, relayBridge: bridge });
-  const schedulerEnv = { WB_DISABLE_PATROL: '1' };
+  const schedulerEnv = { WB_DISABLE_PATROL: '1', WB_NEWS_BUILTIN_SOURCES: '0' };
 
   const makeScheduler = () =>
     createBackgroundScheduler({

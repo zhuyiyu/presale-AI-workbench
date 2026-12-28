@@ -30,7 +30,23 @@ async function startModelFixture() {
     let raw = ''; req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const text = ((JSON.parse(raw || '{}') as { messages?: Array<{ content?: string }> }).messages ?? []).map((m) => String(m.content ?? '')).join('\n');
-      const content = text.includes('JSON') || (text.includes('每日一知') && text.includes('title')) ? JSON.stringify({ title: 'T', summary: 'S', content: 'C', takeaways: ['k1'], tags: ['t1'] }) : 'OK_REPLY';
+      const content =
+        text.includes('JSON') || (text.includes('每日一知') && text.includes('title'))
+          ? JSON.stringify({
+              title: 'T',
+              summary: 'S',
+              body: 'C',
+              source: '本地夹具',
+              quiz: [1, 2, 3].map((n) => ({
+                question: `Q${n}`,
+                options: ['A', 'B', 'C'],
+                answerIndex: 0,
+                explanation: `E${n}`,
+              })),
+              takeaways: ['k1'],
+              tags: ['t1'],
+            })
+          : 'OK_REPLY';
       res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ choices: [{ message: { content } }] }));
     });
   });

@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApiApp } from '../src/app.js';
 import { createUser, createUserApiToken } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
+import type { NewsFetchFn } from '../src/jobs/news-sources.js';
 
 function authHeaders(token: string): Record<string, string> {
   return {
@@ -188,10 +192,20 @@ test('V2.5 Parity: Daily Learning GET/progress/vault/ask/retry + capability rest
       headers: authHeaders(tokSa.plainToken),
     });
     assert.equal(retryRes.status, 200);
-    const retryBody = (await retryRes.json()) as { ok: boolean; status: string; message: string };
+    const retryBody = (await retryRes.json()) as {
+      ok: boolean;
+      status: string;
+      skipped: boolean;
+      skippedReason?: string;
+      generated: number;
+      message: string;
+    };
     assert.equal(retryBody.ok, true);
-    assert.equal(retryBody.status, '等待今日更新');
-    assert.match(retryBody.message, /本地\/离线环境/);
+    assert.equal(retryBody.status, 'skipped');
+    assert.equal(retryBody.skipped, true);
+    assert.equal(retryBody.skippedReason, 'relay_offline');
+    assert.equal(retryBody.generated, 0);
+    assert.match(retryBody.message, /离线/);
 
     // 6. Online ask with member token: capabilityMode MUST be hard-enforced to restricted
     const memberArticle = {
@@ -238,10 +252,35 @@ test('V2.5 Parity: News list/detail/state/archive-note/chat/refresh + 4-tile sta
   const db = openDatabase(':memory:', { initSchema: true });
   const sa = createUser(db, { username: 'sa', password: 'pass-sa-123', role: 'super_admin' });
   const tokSa = createUserApiToken(db, { userId: sa.id, name: 'sa-full', scopes: ['full'], allowDirectWrite: true });
-  const { app, relayBridge } = createApiApp({ db });
+  const tmpDir = mkdtempSync(join(tmpdir(), 'wb-v25-news-'));
+  const newsCacheDir = join(tmpDir, 'cache');
+  mkdirSync(newsCacheDir, { recursive: true });
+  writeFileSync(
+    join(newsCacheDir, 'news-sources.json'),
+    JSON.stringify({
+      defaults: false,
+      sources: [{ name: '离线测试源', url: 'https://offline.example/v25-rss', category: '科技与职业' }],
+    })
+  );
+  let fetchCount = 0;
+  const newsFetchFn: NewsFetchFn = async (url) => {
+    fetchCount += 1;
+    if (url !== 'https://offline.example/v25-rss') throw new Error(`unexpected fetch url: ${url}`);
+    const xml =
+      '<?xml version="1.0"?><rss version="2.0"><channel><title>离线源</title>' +
+      '<item><title>离线刷新测试资讯</title><link>https://offline.example/v25-news-1</link>' +
+      '<pubDate>Mon, 28 Dec 2026 02:00:00 GMT</pubDate><description>离线抓取正文</description></item>' +
+      '</channel></rss>';
+    return new Response(xml, { status: 200 });
+  };
+  const { app, relayBridge } = createApiApp({ db, newsFetchFn, newsCacheDir });
   const savedDelivery = process.env.WB_NEWS_DELIVERY;
+  const savedNewsDir = process.env.NEWS_DIR;
+  const savedBuiltin = process.env.WB_NEWS_BUILTIN_SOURCES;
 
   try {
+    delete process.env.NEWS_DIR;
+    delete process.env.WB_NEWS_BUILTIN_SOURCES;
     const seedRes = await app.request('http://127.0.0.1/api/onboarding/seed-demo', {
       method: 'POST',
       headers: authHeaders(tokSa.plainToken),
@@ -448,6 +487,7 @@ test('V2.5 Parity: News list/detail/state/archive-note/chat/refresh + 4-tile sta
     assert.equal(refreshDisabledBody.ok, true);
     assert.equal(refreshDisabledBody.skipped, true);
     assert.equal(refreshDisabledBody.message, '当前处于隔离模式（已禁用外部新闻拉取），保留现有本地资讯。');
+    assert.equal(fetchCount, 0);
 
     delete process.env.WB_NEWS_DELIVERY;
     const refreshQueuedRes = await app.request('http://127.0.0.1/api/news/refresh', {
@@ -455,15 +495,40 @@ test('V2.5 Parity: News list/detail/state/archive-note/chat/refresh + 4-tile sta
       headers: authHeaders(tokSa.plainToken),
     });
     assert.equal(refreshQueuedRes.status, 200);
-    const refreshQueuedBody = (await refreshQueuedRes.json()) as { ok: boolean; queued: boolean; message: string };
+    const refreshQueuedBody = (await refreshQueuedRes.json()) as {
+      ok: boolean;
+      queued: boolean;
+      status: string;
+      skipped: boolean;
+      skippedReason?: string;
+      ingested: number;
+      summarized: number;
+      errors: string[];
+      message: string;
+    };
     assert.equal(refreshQueuedBody.ok, true);
     assert.equal(refreshQueuedBody.queued, true);
-    assert.match(refreshQueuedBody.message, /刷新请求/);
+    assert.equal(fetchCount, 1);
+    assert.equal(refreshQueuedBody.ingested, 1);
+    assert.equal(refreshQueuedBody.summarized, 0);
+    assert.equal(refreshQueuedBody.status, 'skipped');
+    assert.equal(refreshQueuedBody.skipped, true);
+    assert.ok(
+      refreshQueuedBody.skippedReason === 'relay_offline' ||
+        refreshQueuedBody.skippedReason === 'outside_window'
+    );
+    assert.deepEqual(refreshQueuedBody.errors, []);
+    assert.match(refreshQueuedBody.message, /资讯刷新/);
   } finally {
     if (savedDelivery === undefined) delete process.env.WB_NEWS_DELIVERY;
     else process.env.WB_NEWS_DELIVERY = savedDelivery;
+    if (savedNewsDir === undefined) delete process.env.NEWS_DIR;
+    else process.env.NEWS_DIR = savedNewsDir;
+    if (savedBuiltin === undefined) delete process.env.WB_NEWS_BUILTIN_SOURCES;
+    else process.env.WB_NEWS_BUILTIN_SOURCES = savedBuiltin;
     relayBridge.close();
     db.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

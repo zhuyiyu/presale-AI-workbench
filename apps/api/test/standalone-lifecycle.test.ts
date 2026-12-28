@@ -339,7 +339,13 @@ test('P1-2: stopping news tick preserves undispatched items instead of marking t
     for (const id of ['n1', 'n2', 'n3']) db.prepare(`INSERT INTO news_items (id, data_json, ai_cache_json, first_seen_at, last_seen_at) VALUES (?, ?, '{}', ?, ?)`).run(id, JSON.stringify({ title: `Item ${id}` }), ts, ts);
     const relay = new RelayBridge({ defaultTimeoutMs: 5_000 }), waiter = relay.take(5_000);
     let stopping = false;
-    const tick = runNewsQueueTick({ db, relayBridge: relay, now: new Date('2026-12-26T04:00:00Z'), env: { ...process.env, WB_NEWS_DELIVERY: 'enabled' }, isStopping: () => stopping });
+    const tick = runNewsQueueTick({
+      db,
+      relayBridge: relay,
+      now: new Date('2026-12-26T04:00:00Z'),
+      env: { ...process.env, WB_NEWS_DELIVERY: 'enabled', WB_NEWS_BUILTIN_SOURCES: '0' },
+      isStopping: () => stopping,
+    });
     assert.ok(await waiter);
     stopping = true; relay.close(); await tick; db.close();
     const reopened = openDatabase(dbPath, { initSchema: false });

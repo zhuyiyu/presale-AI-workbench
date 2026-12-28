@@ -92,7 +92,7 @@ test('R2 item 1: real legacy SiYuan modules sync non-empty data and keep missing
   }
 });
 
-test('R2 item 2: compose expands paired WB_SYNC_FILE, SiYuan env and read-only sync mount with empty env', (t) => {
+test('R2 item 2: compose expands paired WB_SYNC_FILE, omits frozen SiYuan env, and keeps read-only sync mount with empty env', (t) => {
   if (spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status !== 0) {
     t.skip('docker compose CLI unavailable');
     return;
@@ -104,7 +104,7 @@ test('R2 item 2: compose expands paired WB_SYNC_FILE, SiYuan env and read-only s
   assert.ok(svc, 'workbench-v3 service missing');
   assert.equal(svc.environment.WB_SYNC_FILE, '/run/wb-sync/sync.json');
   for (const key of ['SIYUAN_BASE_URL', 'SIYUAN_TOKEN', 'SIYUAN_API_TOKEN', 'SIYUAN_NOTEBOOK_ID', 'SIYUAN_ROOT_PATH']) {
-    assert.ok(key in svc.environment, `compose environment missing ${key}`);
+    assert.equal(key in svc.environment, false, `compose environment must not pass frozen ${key}`);
   }
   const mount = svc.volumes.find((volume) => volume.target === '/run/wb-sync');
   assert.ok(mount, 'compose must mount the read-only sync config directory');
