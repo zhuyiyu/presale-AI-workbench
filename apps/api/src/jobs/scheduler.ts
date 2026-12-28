@@ -105,6 +105,7 @@ function buildSystemActor(row: DbUserRow): Actor {
     status: mapped.status,
     moduleFlags: mapped.moduleFlags,
     aiPolicy: mapped.aiPolicy,
+    aiLimits: mapped.aiLimits,
     authType: 'session',
     allowDirectWrite: false,
     tenantId: row.tenant_id ?? 'default',
@@ -126,6 +127,20 @@ function resolveOwnerActor(db: DatabaseSync, ownerActor?: Actor): Actor | null {
   if (ownerActor) return ownerActor;
   const row = findDefaultOwnerRow(db);
   return row ? buildSystemActor(row) : null;
+}
+
+function resolveTargetActor(
+  db: DatabaseSync,
+  options: { actor?: Actor; actorUserId?: string; ownerActor?: Actor }
+): Actor | null {
+  if (options.actorUserId) {
+    const row = db
+      .prepare(`SELECT * FROM users WHERE id = ? AND status = 'active' LIMIT 1`)
+      .get(options.actorUserId) as DbUserRow | undefined;
+    return row ? buildSystemActor(row) : null;
+  }
+  if (options.actor) return options.actor;
+  return resolveOwnerActor(db, options.ownerActor);
 }
 
 function resolveOwnerUserId(db: DatabaseSync): string | null {
@@ -218,7 +233,7 @@ function createBackgroundAuthorizer(
 // News queue tick
 // ---------------------------------------------------------------------------
 
-export type BackgroundJobStatus = 'completed' | 'running' | 'deduped' | 'skipped';
+export type BackgroundJobStatus = 'completed' | 'partial' | 'failed' | 'running' | 'deduped' | 'skipped';
 export interface NewsQueueTickOptions {
   db: DatabaseSync;
   relayBridge: RelayBridge;
@@ -226,6 +241,8 @@ export interface NewsQueueTickOptions {
   env?: NodeJS.ProcessEnv;
   newsDir?: string;
   ownerActor?: Actor;
+  actor?: Actor;
+  actorUserId?: string;
   isStopping?: () => boolean;
   fetchFn?: NewsFetchFn;
   cacheDir?: string;
@@ -285,14 +302,12 @@ function collectNewsDirItems(rawNewsDir: string | undefined): unknown[] {
 
 function isBuiltinNewsEnabled(
   env: NodeJS.ProcessEnv,
-  hasFetchFn: boolean,
-  hasCacheDir: boolean
+  options: Pick<NewsQueueTickOptions, 'env' | 'fetchFn' | 'cacheDir'>
 ): boolean {
   const raw = String(env.WB_NEWS_BUILTIN_SOURCES ?? '').trim().toLowerCase();
   if (['0', 'false', 'off', 'disabled', 'no'].includes(raw)) return false;
-  if (raw) return true;
-  if (hasFetchFn || hasCacheDir || env.WB_NEWS_CACHE_DIR || env.WB_DB_PATH) return true;
-  return env === process.env;
+  if (raw || options.fetchFn || options.cacheDir) return true;
+  return !(options.env !== undefined && Object.keys(options.env).length === 0);
 }
 
 async function ingestNewsSources(
@@ -306,7 +321,7 @@ async function ingestNewsSources(
     const stats = ingestNewsBatch(db, collectNewsDirItems(newsDirRaw), { now });
     return { inserted: stats.inserted, updated: stats.updated, errors: [] };
   }
-  if (!isBuiltinNewsEnabled(env, Boolean(options.fetchFn), Boolean(options.cacheDir))) {
+  if (!isBuiltinNewsEnabled(env, options)) {
     return { inserted: 0, updated: 0, errors: [] };
   }
   try {
@@ -358,6 +373,22 @@ function writeNewsDailyQuota(
   ).run(userId, JSON.stringify({ date: ymd, count: Math.max(0, Math.floor(count)) }), ts);
 }
 
+function mergeNewsAiCache(
+  db: DatabaseSync,
+  itemId: string,
+  patch: Record<string, unknown>,
+  deleteKeys: string[] = []
+): void {
+  const current = db
+    .prepare('SELECT ai_cache_json FROM news_items WHERE id = ?')
+    .get(itemId) as { ai_cache_json: string | null } | undefined;
+  const existing = safeJsonParse<Record<string, unknown>>(current?.ai_cache_json ?? '{}', {});
+  const next: Record<string, unknown> = isPlainObject(existing) ? { ...existing } : {};
+  for (const key of deleteKeys) delete next[key];
+  Object.assign(next, patch);
+  db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run(JSON.stringify(next), itemId);
+}
+
 function buildNewsOverviewMessages(row: { id: string; data_json: string }): RelayChatMessage[] {
   const data = safeJsonParse<Record<string, unknown>>(row.data_json, {});
   const payload = {
@@ -405,7 +436,7 @@ async function executeNewsQueueTick(
   const updated = sourceStats.updated;
   const errors = sourceStats.errors;
   const { ymd } = getBeijingParts(now);
-  const actor = resolveOwnerActor(db, options.ownerActor);
+  const actor = resolveTargetActor(db, options);
 
   if (!isNewsAiWindow(now)) {
     const dailyUsed = actor ? readNewsDailyQuota(db, actor.userId, ymd) : 0;
@@ -504,6 +535,22 @@ async function executeNewsQueueTick(
   let failed = 0;
   const ts = now.toISOString();
   const newsAuthorize = createBackgroundAuthorizer(db, actor, 'news');
+  if (pending.length > 0) {
+    const initialAuth = newsAuthorize({ model: resolveBackgroundModel(relayBridge, actor), stage: 'dispatch' });
+    if (!initialAuth.ok) {
+      return {
+        executed: false,
+        skippedReason: initialAuth.error instanceof DomainError ? initialAuth.error.code : 'forbidden',
+        ingested,
+        updated,
+        summarized: 0,
+        failed: 0,
+        dailyUsed,
+        status: 'skipped',
+        errors,
+      };
+    }
+  }
   for (const row of pending) {
     if (options.isStopping?.()) break;
     try {
@@ -528,13 +575,11 @@ async function executeNewsQueueTick(
       if (!postAuth.ok) break;
       const summary = reply.trim();
       if (!summary) throw new Error('AI 未返回有效摘要');
-      db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run(
-        JSON.stringify({
-          status: 'ready',
-          summary: truncateText(summary, 2000),
-          updatedAt: ts,
-        }),
-        row.id
+      mergeNewsAiCache(
+        db,
+        row.id,
+        { status: 'ready', summary: truncateText(summary, 2000), updatedAt: ts },
+        ['error']
       );
       summarized += 1;
       dailyUsed += 1;
@@ -544,10 +589,7 @@ async function executeNewsQueueTick(
       failed += 1;
       const message = truncateText(err instanceof Error ? err.message : 'AI 概述失败', 120);
       try {
-        db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run(
-          JSON.stringify({ status: 'failed', error: message, updatedAt: ts }),
-          row.id
-        );
+        mergeNewsAiCache(db, row.id, { status: 'failed', error: message, updatedAt: ts });
       } catch {
         // Ignore single update failure
       }
@@ -580,8 +622,8 @@ const inFlightNewsJobs = new Map<string, Promise<NewsQueueTickResult>>();
 const inFlightLearningJobs = new Map<string, Promise<DailyLearningTickResult>>();
 
 export function runNewsQueueTick(options: NewsQueueTickOptions): Promise<NewsQueueTickResult> {
-  const actor = resolveOwnerActor(options.db, options.ownerActor);
-  const key = `news:${dbInstanceId(options.db)}:${actor?.userId ?? 'anonymous'}`;
+  const actor = resolveTargetActor(options.db, options);
+  const key = `news:${dbInstanceId(options.db)}:${options.actorUserId ?? actor?.userId ?? 'anonymous'}`;
   const existing = inFlightNewsJobs.get(key);
   if (existing) {
     return existing.then((result) => ({ ...result, status: 'deduped', deduped: true }));
@@ -607,6 +649,8 @@ export interface DailyLearningTickOptions {
   now?: Date;
   env?: NodeJS.ProcessEnv;
   ownerActor?: Actor;
+  actor?: Actor;
+  actorUserId?: string;
   isStopping?: () => boolean;
   manual?: boolean;
 }
@@ -762,7 +806,7 @@ async function executeDailyLearningTick(
     return { executed: false, skippedReason: 'before_10am', generated: 0, jobStatus: 'skipped' };
   }
 
-  const actor = resolveOwnerActor(db, options.ownerActor);
+  const actor = resolveTargetActor(db, options);
   if (!actor) {
     return { executed: false, skippedReason: 'no_actor', generated: 0, jobStatus: 'skipped' };
   }
@@ -810,6 +854,20 @@ async function executeDailyLearningTick(
   const createdAt = now.toISOString();
   const difficultyFeedback = buildDifficultyFeedbackPrompt(readRecentLearningRatings(db, actor.userId));
   const learningAuthorize = createBackgroundAuthorizer(db, actor, 'learning');
+  const initialAuth = learningAuthorize({ model: resolveBackgroundModel(relayBridge, actor), stage: 'dispatch' });
+  if (!initialAuth.ok) {
+    return {
+      executed: false,
+      skippedReason: initialAuth.error instanceof DomainError ? initialAuth.error.code : 'forbidden',
+      generated: 0,
+      status: existingStatus.status,
+      dayStatus: existingStatus.status,
+      jobStatus: 'skipped',
+      failed: 0,
+      retried: 0,
+      ...(initialAuth.error?.message ? { error: initialAuth.error.message } : {}),
+    };
+  }
   const maxInvalidAttempts = 2;
 
   while (computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET).missingCount > 0) {
@@ -886,6 +944,11 @@ async function executeDailyLearningTick(
   }
 
   const finalStatus = computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET);
+  const jobStatus: BackgroundJobStatus = finalStatus.ready
+    ? 'completed'
+    : generated > 0
+      ? 'partial'
+      : 'failed';
   return {
     executed: true,
     generated,
@@ -893,7 +956,7 @@ async function executeDailyLearningTick(
     retried,
     status: finalStatus.status,
     dayStatus: finalStatus.status,
-    jobStatus: 'completed',
+    jobStatus,
     ...(lastError ? { error: lastError } : {}),
   };
 }
@@ -902,9 +965,9 @@ export function runDailyLearningTick(
   options: DailyLearningTickOptions
 ): Promise<DailyLearningTickResult> {
   const now = options.now ?? new Date();
-  const actor = resolveOwnerActor(options.db, options.ownerActor);
+  const actor = resolveTargetActor(options.db, options);
   const ymd = getBeijingParts(now).ymd;
-  const key = `learning:${dbInstanceId(options.db)}:${actor?.userId ?? 'anonymous'}:${ymd}`;
+  const key = `learning:${dbInstanceId(options.db)}:${options.actorUserId ?? actor?.userId ?? 'anonymous'}:${ymd}`;
   const existing = inFlightLearningJobs.get(key);
   if (existing) {
     return existing.then((result) => ({

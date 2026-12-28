@@ -102,7 +102,7 @@ export function registerWorkspaceNewsRoutes(
     const result = await runNewsQueueTick({
       db,
       relayBridge: relayBridge as RelayBridge,
-      env: { ...process.env },
+      actorUserId: actor.userId,
       ...(routeOptions.newsFetchFn ? { fetchFn: routeOptions.newsFetchFn } : {}),
       ...(routeOptions.newsCacheDir ? { cacheDir: routeOptions.newsCacheDir } : {}),
     });
@@ -124,7 +124,9 @@ export function registerWorkspaceNewsRoutes(
               ? '新闻模块未启用，本次仅完成资讯采集入库。'
               : result.skippedReason === 'daily_limit_reached'
                 ? '今日 AI 概述配额已用完，已保留新入库资讯。'
-                : '资讯刷新已执行，AI 概述将在可用时段继续。';
+                : result.skippedReason === 'forbidden' || result.skippedReason === 'model_not_allowed'
+                  ? '当前账号未授权 AI 概述，已保留新入库资讯。'
+                  : '资讯刷新已执行，AI 概述将在可用时段继续。';
     return c.json({
       ok: true,
       queued: true,

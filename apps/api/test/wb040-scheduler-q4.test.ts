@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -199,6 +199,193 @@ test('Q4 news: concurrent manual refresh and scheduler tick execute one fetch, r
     assert.equal(recovered.ingested, 1);
   } finally {
     scheduler.stop();
+    db.close();
+    await relay.bridge.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Q4 R2 P1-1: default POST /api/news/refresh runs built-in collection without injected fetchFn or env paths', async (t) => {
+  isolateEnv(t);
+  const prevDbPath = process.env.WB_DB_PATH;
+  delete process.env.WB_DB_PATH;
+  const dataDir = resolve('./data');
+  const cacheDir = resolve('./data/news-cache');
+  const sourcesFile = join(cacheDir, 'news-sources.json');
+  const hadDataDir = existsSync(dataDir);
+  const hadCacheDir = existsSync(cacheDir);
+  const prevSources = existsSync(sourcesFile) ? readFileSync(sourcesFile, 'utf8') : null;
+  const origFetch = globalThis.fetch;
+  const db = openDatabase(':memory:', { initSchema: true });
+  const owner = createUser(db, { username: 'q4-p1-1', password: '{{SECRET_q1apass}}', role: 'super_admin' });
+  const token = createUserApiToken(db, { userId: owner.id, name: 'q4-p1-1', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const offline = mockRelay({ online: false });
+  let fetchCount = 0;
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      sourcesFile,
+      JSON.stringify({ defaults: false, sources: [{ name: '默认源', url: 'https://default-p1.example/rss', category: '科技与职业' }] })
+    );
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response(rssWith('默认路径新闻', 'https://default-p1.example/news/1'), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const app = createApiApp({ db, relayBridge: offline.bridge });
+    const res = await app.app.request('http://127.0.0.1/api/news/refresh', { method: 'POST', headers: hdr(token), body: '{}' });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(fetchCount, 1);
+    assert.equal(body.ingested, 1);
+    assert.equal((db.prepare('SELECT COUNT(*) AS c FROM news_items').get() as { c: number }).c, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevDbPath === undefined) delete process.env.WB_DB_PATH;
+    else process.env.WB_DB_PATH = prevDbPath;
+    db.close();
+    await offline.bridge.close();
+    if (prevSources !== null) writeFileSync(sourcesFile, prevSources);
+    else if (!hadDataDir) rmSync(dataDir, { recursive: true, force: true });
+    else if (!hadCacheDir) rmSync(cacheDir, { recursive: true, force: true });
+    else rmSync(sourcesFile, { force: true });
+  }
+});
+
+test('Q4 R2 P1-2: news summary success, failure, and in-flight update preserve translation and extra ai_cache_json fields', async (t) => {
+  isolateEnv(t);
+  const db = openDatabase(':memory:', { initSchema: true });
+  const owner = createUser(db, { username: 'q4-p1-2', password: '{{SECRET_q1apass}}', role: 'super_admin' });
+  const token = createUserApiToken(db, { userId: owner.id, name: 'q4-p1-2', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const ts = NOW_AI.toISOString();
+  const insertItem = (id: string, title: string, aiCache: Record<string, unknown>) => {
+    db.prepare('INSERT INTO news_items (id, data_json, ai_cache_json, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)').run(
+      id, JSON.stringify({ id, title, source: '源', url: `https://p12.example/${id}` }), JSON.stringify(aiCache), ts, ts
+    );
+  };
+  const app = createApiApp({ db, relayBridge: mockRelay({ online: false }).bridge });
+  try {
+    insertItem('p12_ok', '成功保留译文', { translation: '译文', titleZh: '中文题', ext: { keep: 1 }, error: '旧错' });
+    const okRelay = mockRelay({ ask: () => '新摘要' });
+    await runNewsQueueTick({ db, relayBridge: okRelay.bridge, now: NOW_AI, env: { WB_NEWS_BUILTIN_SOURCES: '0' } });
+    const okCache = JSON.parse((db.prepare('SELECT ai_cache_json FROM news_items WHERE id = ?').get('p12_ok') as { ai_cache_json: string }).ai_cache_json) as Record<string, unknown>;
+    assert.equal(okCache.status, 'ready');
+    assert.equal(okCache.summary, '新摘要');
+    assert.equal(okCache.translation, '译文');
+    assert.equal(okCache.titleZh, '中文题');
+    assert.deepEqual(okCache.ext, { keep: 1 });
+    assert.equal('error' in okCache, false);
+    const detail = (await (await app.app.request('http://127.0.0.1/api/news/p12_ok', { headers: hdr(token) })).json()) as { item: { translation: string; summary: string } };
+    assert.equal(detail.item.translation, '译文');
+    assert.equal(detail.item.summary, '新摘要');
+
+    insertItem('p12_fail', '失败保留译文', { translation: '译文', ext: 'keep' });
+    const failRelay = mockRelay({ ask: () => { throw new Error('summary boom'); } });
+    await runNewsQueueTick({ db, relayBridge: failRelay.bridge, now: NOW_AI, env: { WB_NEWS_BUILTIN_SOURCES: '0' } });
+    const failCache = JSON.parse((db.prepare('SELECT ai_cache_json FROM news_items WHERE id = ?').get('p12_fail') as { ai_cache_json: string }).ai_cache_json) as Record<string, unknown>;
+    assert.equal(failCache.status, 'failed');
+    assert.match(String(failCache.error), /summary boom/);
+    assert.equal(failCache.translation, '译文');
+    assert.equal(failCache.ext, 'keep');
+
+    insertItem('p12_race', '在途更新译文', {});
+    let started!: () => void;
+    let release!: () => void;
+    const startedP = new Promise<void>((res) => { started = res; });
+    const gateP = new Promise<void>((res) => { release = res; });
+    const raceRelay = mockRelay({ ask: async () => { started(); await gateP; return '在途摘要'; } });
+    const tickP = runNewsQueueTick({ db, relayBridge: raceRelay.bridge, now: NOW_AI, env: { WB_NEWS_BUILTIN_SOURCES: '0' } });
+    await startedP;
+    db.prepare('UPDATE news_items SET ai_cache_json = ? WHERE id = ?').run(JSON.stringify({ translation: '在途译文', ext: 2 }), 'p12_race');
+    release();
+    await tickP;
+    const raceCache = JSON.parse((db.prepare('SELECT ai_cache_json FROM news_items WHERE id = ?').get('p12_race') as { ai_cache_json: string }).ai_cache_json) as Record<string, unknown>;
+    assert.equal(raceCache.status, 'ready');
+    assert.equal(raceCache.summary, '在途摘要');
+    assert.equal(raceCache.translation, '在途译文');
+    assert.equal(raceCache.ext, 2);
+  } finally {
+    db.close();
+    await app.relayBridge.close();
+  }
+});
+
+test('Q4 R2 P1-3: manual learning/news bind authenticated actor, isolate locks, and keep scheduled tick owner-only', async (t) => {
+  isolateEnv(t);
+  t.mock.timers.enable({ apis: ['Date'], now: NOW_AI.getTime() });
+  const { tmp, cacheDir } = newsFixture('p1-3-actor');
+  const db = openDatabase(':memory:', { initSchema: true });
+  const owner = createUser(db, { username: 'q4-p13-owner', password: '{{SECRET_q1apass}}', role: 'super_admin' });
+  const member = createUser(db, { username: 'q4-p13-member', password: '{{SECRET_q1apass}}', role: 'member' });
+  const noAiMember = createUser(db, { username: 'q4-p13-noai', password: '{{SECRET_q1apass}}', role: 'member', aiPolicy: { chat: false } });
+  const ownerToken = createUserApiToken(db, { userId: owner.id, name: 'owner', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const memberToken = createUserApiToken(db, { userId: member.id, name: 'member', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const noAiToken = createUserApiToken(db, { userId: noAiMember.id, name: 'noai', scopes: ['full'], allowDirectWrite: true }).plainToken;
+  const fetchFn: NewsFetchFn = async () => new Response(rssWith('成员新闻', 'https://offline.example/news/p13'), { status: 200 });
+  let ownerStarted!: () => void;
+  let releaseOwner!: () => void;
+  const ownerStartedP = new Promise<void>((res) => { ownerStarted = res; });
+  const ownerGateP = new Promise<void>((res) => { releaseOwner = res; });
+  const relay = mockRelay({
+    ask: async (opts) => {
+      const payload = JSON.parse(String(opts.messages[1]!.content)) as { index?: number };
+      if (opts.actor.userId === owner.id && payload.index === 1) {
+        ownerStarted();
+        await ownerGateP;
+      }
+      return strictCard(payload.index ?? 1, { id: `${opts.actor.username}_${payload.index ?? 1}` });
+    },
+  });
+  const app = appWithNews({ db, relayBridge: relay.bridge, newsFetchFn: fetchFn, newsCacheDir: cacheDir });
+  try {
+    // 1) Owner has 4 ready cards, member has 0: noAiMember must not get owner's ready/already_generated; member generates own 4 cards.
+    const ownerCards = [1, 2, 3, 4].map((i) => JSON.parse(strictCard(i, { id: `owner_seed_${i}` })));
+    db.prepare('INSERT INTO learning_days (user_id, day, article_json, progress_json, status) VALUES (?, ?, ?, ?, ?)').run(
+      owner.id, '2026-12-28', JSON.stringify({ items: ownerCards }), '{}', 'ready'
+    );
+    const deniedRes = await app.app.request('http://127.0.0.1/api/learning/retry', { method: 'POST', headers: hdr(noAiToken), body: '{}' });
+    const deniedBody = (await deniedRes.json()) as Record<string, unknown>;
+    assert.equal(deniedBody.skippedReason, 'forbidden');
+    assert.notEqual(deniedBody.dayStatus, 'ready');
+    assert.equal(relay.calls.length, 0);
+
+    const memberRes = await app.app.request('http://127.0.0.1/api/learning/retry', { method: 'POST', headers: hdr(memberToken), body: '{}' });
+    const memberBody = (await memberRes.json()) as Record<string, unknown>;
+    assert.notEqual(memberBody.skippedReason, 'already_generated');
+    assert.equal(memberBody.generated, 4);
+    assert.equal(memberBody.dayStatus, 'ready');
+    const memberRow = db.prepare('SELECT status FROM learning_days WHERE user_id = ? AND day = ?').get(member.id, '2026-12-28') as { status: string } | undefined;
+    assert.equal(memberRow?.status, 'ready');
+
+    // 2) Concurrent manual triggers for owner and member do not collide on locks or overwrite each other.
+    db.prepare('DELETE FROM learning_days WHERE day = ?').run('2026-12-28');
+    const ownerP = app.app.request('http://127.0.0.1/api/learning/retry', { method: 'POST', headers: hdr(ownerToken), body: '{}' });
+    await ownerStartedP;
+    const memberConcurrentBody = (await (await app.app.request('http://127.0.0.1/api/learning/retry', { method: 'POST', headers: hdr(memberToken), body: '{}' })).json()) as Record<string, unknown>;
+    assert.equal(memberConcurrentBody.generated, 4);
+    assert.equal(memberConcurrentBody.deduped, false);
+    releaseOwner();
+    const ownerConcurrentBody = (await (await ownerP).json()) as Record<string, unknown>;
+    assert.equal(ownerConcurrentBody.generated, 4);
+
+    // 3) Owner disables learning -> scheduled tick stops and never falls back to member.
+    db.prepare('DELETE FROM learning_days WHERE day = ?').run('2026-12-28');
+    db.prepare('UPDATE users SET module_flags_json = ? WHERE id = ?').run(JSON.stringify({ learning: false, news: true }), owner.id);
+    const callsBeforeSched = relay.calls.length;
+    const schedTick = await runDailyLearningTick({ db, relayBridge: relay.bridge, now: NOW_AI, env: {} });
+    assert.equal(schedTick.skippedReason, 'module_disabled');
+    assert.equal(schedTick.generated, 0);
+    assert.equal(relay.calls.length, callsBeforeSched);
+
+    // 4) News manual refresh by member without AI summary permission must not consume owner's summary quota.
+    const newsRes = await app.app.request('http://127.0.0.1/api/news/refresh', { method: 'POST', headers: hdr(noAiToken), body: '{}' });
+    const newsBody = (await newsRes.json()) as Record<string, unknown>;
+    assert.equal(newsBody.ingested, 1);
+    assert.equal(newsBody.summarized, 0);
+    assert.equal(newsBody.skippedReason, 'forbidden');
+    assert.equal(relay.calls.length, callsBeforeSched);
+    const ownerQuota = db.prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'news_ai_daily_quota'`).get(owner.id);
+    assert.equal(ownerQuota, undefined);
+  } finally {
     db.close();
     await relay.bridge.close();
     rmSync(tmp, { recursive: true, force: true });

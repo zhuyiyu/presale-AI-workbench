@@ -901,6 +901,7 @@ export function registerWorkspaceLearningRoutes(
       db,
       relayBridge: relayBridge as RelayBridge,
       env: { ...process.env },
+      actorUserId: actor.userId,
       manual: true,
     });
     const jobStatus =
@@ -914,7 +915,11 @@ export function registerWorkspaceLearningRoutes(
         ? '已有每日一知生成任务在运行，已合并本次请求。'
         : jobStatus === 'completed'
           ? `已生成 ${result.generated} 篇学习卡片${result.error ? `（${result.error}）` : ''}。`
-          : result.skippedReason === 'module_disabled'
+          : jobStatus === 'partial'
+            ? `已部分生成 ${result.generated} 篇学习卡片${result.error ? `（${result.error}）` : ''}。`
+            : jobStatus === 'failed'
+              ? `每日一知生成失败${result.error ? `（${result.error}）` : ''}。`
+              : result.skippedReason === 'module_disabled'
             ? '每日一知模块未启用，已跳过生成。'
             : result.skippedReason === 'relay_offline'
               ? 'AI 助手当前离线，暂无法生成每日一知。'
@@ -922,6 +927,8 @@ export function registerWorkspaceLearningRoutes(
                 ? '今日每日一知已生成完成。'
                 : result.skippedReason === 'external_disabled'
                   ? '当前处于隔离模式，已跳过每日一知生成。'
+                  : result.skippedReason === 'forbidden' || result.skippedReason === 'model_not_allowed'
+                    ? result.error ?? '当前账号无权生成每日一知，已跳过。'
                   : result.error ?? '每日一知生成已跳过。';
     return c.json({
       ok: true,
