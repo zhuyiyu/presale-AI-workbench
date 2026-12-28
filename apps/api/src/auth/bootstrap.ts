@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -83,6 +83,7 @@ export class BootstrapDeployerGate {
   private readonly ticketTtlMs: number;
   private readonly codeHash: string;
   private readonly codeExpiresAtMs: number;
+  private readonly generatedCodePath: string | null = null;
   private codeConsumed = false;
   private activeTicket: TicketState | null = null;
 
@@ -104,6 +105,7 @@ export class BootstrapDeployerGate {
     if (generated && options.dataDir) {
       mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
       const outPath = join(options.dataDir, 'bootstrap-deployer-code.txt');
+      this.generatedCodePath = outPath;
       writeFileSync(
         outPath,
         `instance_id=${this.instanceId}\ncode=${plainCode}\nexpires_at=${new Date(this.codeExpiresAtMs).toISOString()}\n`,
@@ -164,6 +166,9 @@ export class BootstrapDeployerGate {
   markCompleted(): void {
     this.codeConsumed = true;
     if (this.activeTicket) this.activeTicket.consumed = true;
+    if (this.generatedCodePath) {
+      try { unlinkSync(this.generatedCodePath); } catch { /* already removed */ }
+    }
   }
 }
 

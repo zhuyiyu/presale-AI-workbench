@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import { createApiApp } from '../src/app.js';
+import { startServer } from '../src/index.js';
 import { openDatabase } from '../src/db/client.js';
 import { createUser, createUserApiToken, revokeUserApiToken } from '../src/auth/service.js';
 import { runDailyLearningTick, runNewsQueueTick } from '../src/jobs/scheduler.js';
@@ -236,4 +239,218 @@ test('FIRST-02.003..009 & FIRST-05.003/004/008: assist-preview rejects password 
   assert.equal(revokeUserApiToken(db, bootBody.user.id, issued.id), true);
   assert.equal((await app.request('http://127.0.0.1/api/auth/me', { headers: { authorization: `Bearer ${issued.plainToken}` } })).status, 401);
   db.close();
+});
+
+async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+  const prev = { ...process.env };
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try { return await fn(); } finally {
+    for (const k of Object.keys(process.env)) if (!(k in prev)) delete process.env[k];
+    Object.assign(process.env, prev);
+  }
+}
+function countUsers(db: DatabaseSync): number {
+  return Number((db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n);
+}
+async function startListening() {
+  const started = startServer();
+  await new Promise<void>((resolve) => started.server.once('listening', () => resolve()));
+  return started;
+}
+async function api(base: string, path: string, body?: unknown) {
+  const res = await fetch(`${base}${path}`, body === undefined ? undefined : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, any> };
+}
+const baseEnv = (dbPath: string, standalone: boolean): Record<string, string | undefined> => ({
+  WB_HOST: '127.0.0.1', WB_PORT: '0', WB_DB_PATH: dbPath,
+  WB_STANDALONE_DESKTOP: standalone ? '1' : '0',
+  WB_STANDALONE_SECRET: standalone ? 'standalone-handshake-r2' : undefined,
+  WB_STANDALONE_CONTROL_SECRET: standalone ? 'standalone-control-r2' : undefined,
+  WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1',
+  WB_DEPLOYER_CODE: undefined, WB_DEPLOYER_CODE_FILE: undefined,
+  WB_INIT_ADMIN_USER: undefined, WB_INIT_ADMIN_PASSWORD_FILE: undefined,
+});
+test('startServer cloud empty: 0 users until bootstrap, auto 0600 deployer code, code rejected after init, restart initialized', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-start-cloud-'));
+  const dbPath = join(dir, 'workbench.sqlite');
+  const codePath = join(dir, 'bootstrap-deployer-code.txt');
+  try {
+    await withEnv(baseEnv(dbPath, false), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        const logs: string[] = [];
+        const origLog = console.log;
+        console.log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+        try { started = await startListening(); } finally { console.log = origLog; }
+        assert.equal(countUsers(started.db), 0);
+        const base = `http://127.0.0.1:${started.port}`;
+        const statusText = await (await fetch(`${base}/api/auth/bootstrap-status`)).text();
+        const status = JSON.parse(statusText) as Record<string, unknown>;
+        assert.deepEqual({ needsBootstrap: status.needsBootstrap, mode: status.mode, state: status.state, users: countUsers(started.db) }, { needsBootstrap: true, mode: 'cloud', state: 'needs_bootstrap', users: 0 });
+        const code = /^code=(.+)$/m.exec(readFileSync(codePath, 'utf8'))?.[1];
+        assert.ok(code);
+        assert.equal(statSync(codePath).mode & 0o777, 0o600);
+        assert.equal(logs.some((line) => line.includes(codePath)), true);
+        assert.equal(logs.join('\n').includes(code), false);
+        assert.equal(statusText.includes(code), false);
+        const verify = await api(base, '/api/auth/bootstrap/deployer-verify', { code });
+        assert.equal(verify.status, 200);
+        const created = await api(base, '/api/auth/bootstrap', { username: 'cloud_owner_r2', displayName: '云端机主', password: 'SYNTH-PASS-CLOUD-R2', confirmPassword: 'SYNTH-PASS-CLOUD-R2', bootstrapTicket: verify.body.bootstrapTicket });
+        assert.equal(created.status, 201);
+        assert.equal(countUsers(started.db), 1);
+        assert.equal(existsSync(codePath), false);
+        const reuse = await api(base, '/api/auth/bootstrap/deployer-verify', { code });
+        assert.equal(reuse.status, 409);
+        assert.equal(reuse.body.code, 'already_initialized');
+        await started.shutdown();
+        started = null;
+        started = await startListening();
+        const restart = await api(`http://127.0.0.1:${started.port}`, '/api/auth/bootstrap-status');
+        assert.deepEqual({ needsBootstrap: restart.body.needsBootstrap, mode: restart.body.mode, state: restart.body.state, users: countUsers(started.db) }, { needsBootstrap: false, mode: 'cloud', state: 'initialized', users: 1 });
+        assert.equal(existsSync(codePath), false);
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('startServer cloud empty with explicit WB_DEPLOYER_CODE verifies and bootstraps without auto code file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-start-cloud-explicit-'));
+  const dbPath = join(dir, 'workbench.sqlite');
+  const codePath = join(dir, 'bootstrap-deployer-code.txt');
+  const code = 'SYNTH-DEPLOYER-CODE-R2';
+  try {
+    await withEnv({ ...baseEnv(dbPath, false), WB_DEPLOYER_CODE: code }, async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startListening();
+        assert.equal(existsSync(codePath), false);
+        const base = `http://127.0.0.1:${started.port}`;
+        const status = await api(base, '/api/auth/bootstrap-status');
+        assert.equal(status.body.needsBootstrap, true);
+        assert.equal(status.body.mode, 'cloud');
+        assert.equal(countUsers(started.db), 0);
+        const verify = await api(base, '/api/auth/bootstrap/deployer-verify', { code });
+        assert.equal(verify.status, 200);
+        const created = await api(base, '/api/auth/bootstrap', { username: 'cloud_owner_explicit', password: 'SYNTH-PASS-CLOUD-R2', confirmPassword: 'SYNTH-PASS-CLOUD-R2', bootstrapTicket: verify.body.bootstrapTicket });
+        assert.equal(created.status, 201);
+        assert.equal(countUsers(started.db), 1);
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('startServer standalone empty: 0 users until bootstrap, no deployer file, 1 bound owner, restart initialized', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-start-standalone-'));
+  const dbPath = join(dir, 'workbench.sqlite');
+  const codePath = join(dir, 'bootstrap-deployer-code.txt');
+  try {
+    await withEnv(baseEnv(dbPath, true), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startListening();
+        assert.equal(countUsers(started.db), 0);
+        const base = `http://127.0.0.1:${started.port}`;
+        const status = await api(base, '/api/auth/bootstrap-status');
+        assert.deepEqual({ needsBootstrap: status.body.needsBootstrap, mode: status.body.mode, state: status.body.state, deployer: status.body.deployerVerificationRequired, users: countUsers(started.db) }, { needsBootstrap: true, mode: 'standalone', state: 'needs_bootstrap', deployer: false, users: 0 });
+        assert.equal(existsSync(codePath), false);
+        const created = await api(base, '/api/auth/bootstrap', { username: 'standalone_owner_r2', displayName: '本机机主', password: 'SYNTH-PASS-LOCAL-R2', confirmPassword: 'SYNTH-PASS-LOCAL-R2', enablePasscodeLock: true });
+        assert.equal(created.status, 201);
+        assert.equal(countUsers(started.db), 1);
+        assert.equal((started.db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n, 1);
+        await started.shutdown();
+        started = null;
+        process.env.WB_STANDALONE_SECRET = 'standalone-handshake-r2';
+        process.env.WB_STANDALONE_CONTROL_SECRET = 'standalone-control-r2';
+        started = await startListening();
+        const restart = await api(`http://127.0.0.1:${started.port}`, '/api/auth/bootstrap-status');
+        assert.deepEqual({ needsBootstrap: restart.body.needsBootstrap, mode: restart.body.mode, state: restart.body.state, users: countUsers(started.db) }, { needsBootstrap: false, mode: 'standalone', state: 'initialized', users: 1 });
+        assert.equal(existsSync(codePath), false);
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('FIRST-06.005/011: two processes on one SQLite file allow one owner (manual/manual & manual/assisted)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-multiproc-'));
+  const appUrl = new URL('../src/app.ts', import.meta.url).href;
+  const dbUrl = new URL('../src/db/client.ts', import.meta.url).href;
+  const script = `
+    import { openDatabase } from ${JSON.stringify(dbUrl)};
+    import { createApiApp } from ${JSON.stringify(appUrl)};
+    const db = openDatabase(process.env.WB_TEST_DB_PATH, { initSchema: false });
+    const { app } = createApiApp({ db, standaloneDesktop: true, edition: 'personal' });
+    process.stdout.write('READY\\n');
+    process.stdin.once('data', async () => {
+      const via = process.env.WB_TEST_VIA;
+      const res = await app.request('http://127.0.0.1/api/auth/bootstrap', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'race_' + via, password: 'SYNTH-PASS-RACE-R2', confirmPassword: 'SYNTH-PASS-RACE-R2', via }),
+      });
+      const body = await res.json().catch(() => ({}));
+      process.stdout.write(JSON.stringify({ status: res.status, code: body.code }) + '\\n');
+      db.close();
+      process.exit(0);
+    });
+  `;
+  const runChild = (dbPath: string, via: string) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      env: { ...process.env, WB_TEST_DB_PATH: dbPath, WB_TEST_VIA: via }, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let resolveReady!: () => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      child.once('error', reject);
+      child.once('exit', (code) => { if (!out.includes('READY\n')) reject(new Error(`child exited early code=${code}`)); });
+    });
+    child.stdout.on('data', (chunk: Buffer) => { out += chunk.toString('utf8'); if (out.includes('READY\n')) resolveReady(); });
+    const result = new Promise<{ status: number; code?: string }>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => {
+        const line = out.split('\n').find((l) => l.startsWith('{'));
+        if (line) resolve(JSON.parse(line) as { status: number; code?: string });
+        else reject(new Error(`no result code=${code} stderr=${out}`));
+      });
+    });
+    result.catch(() => {});
+    child.stdin.on('error', () => {});
+    return { child, ready, result };
+  };
+  const runRound = async (dbPath: string, vias: [string, string]) => {
+    const seed = openDatabase(dbPath, { initSchema: true });
+    seed.close();
+    const children = vias.map((via) => runChild(dbPath, via));
+    try {
+      await Promise.all(children.map((entry) => entry.ready));
+      for (const entry of children) entry.child.stdin.write('go\n');
+      const results = await Promise.all(children.map((entry) => entry.result));
+      assert.deepEqual(results.map((r) => r.status).sort((a, b) => a - b), [201, 409]);
+      assert.equal(results.find((r) => r.status === 409)?.code, 'already_initialized');
+      const check = openDatabase(dbPath, { initSchema: false });
+      try { assert.equal(countUsers(check), 1); } finally { check.close(); }
+    } finally {
+      for (const entry of children) if (entry.child.exitCode === null) entry.child.kill('SIGKILL');
+    }
+  };
+  try {
+    await runRound(join(dir, 'manual.sqlite'), ['manual', 'manual']);
+    await runRound(join(dir, 'mixed.sqlite'), ['manual', 'assisted']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

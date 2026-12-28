@@ -1,6 +1,6 @@
 import { serve } from '@hono/node-server';
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { clearAllSessions, ensureInitialSuperAdmin, resolveStandaloneOwner } from './auth/service.js';
@@ -120,6 +120,9 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
   }
 
   const db = openDatabase(dbPath, { initSchema: true });
+  const existingUsers = Number(
+    (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number } | undefined)?.n ?? 0
+  );
   if (standaloneDesktop) {
     // Clear leftover sessions from previous launches so stale persisted cookies
     // cannot bypass standalone passcode lock checks after restart.
@@ -129,20 +132,25 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
       const anyAdmin = db
         .prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1")
         .get() as { id: string } | undefined;
-      if (!anyAdmin) {
-        ensureInitialSuperAdmin(db, { dataDir: dirname(dbPath), standaloneDesktop: true, edition });
-      } else {
+      if (anyAdmin) {
         console.error('[workbench-v3-api] standalone owner disabled; passwordless auth disabled');
+      } else if (existingUsers > 0) {
+        ensureInitialSuperAdmin(db, { dataDir: dirname(dbPath), standaloneDesktop: true, edition });
       }
     } else if (owner.status !== 'bound') {
       console.error(`[workbench-v3-api] standalone owner state=${owner.status}; passwordless auth disabled`);
     }
   } else {
-    ensureInitialSuperAdmin(db, {
-      dataDir: dirname(dbPath),
-      standaloneDesktop: false,
-      edition,
-    });
+    const legacySeedEnv = Boolean(
+      (process.env.WB_INIT_ADMIN_USER ?? '').trim() || (process.env.WB_INIT_ADMIN_PASSWORD_FILE ?? '').trim()
+    );
+    if (existingUsers > 0 || legacySeedEnv) {
+      ensureInitialSuperAdmin(db, {
+        dataDir: dirname(dbPath),
+        standaloneDesktop: false,
+        edition,
+      });
+    }
   }
 
   let schedulerRef: BackgroundScheduler | null = null;
@@ -152,6 +160,11 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
   let shutdownPromise: Promise<void> | null = null;
   let exitCodeOverride: number | null = null;
   const isCliEntry = Boolean(options.exitOnFatal);
+
+  const cloudEmptyBootstrap = !standaloneDesktop && existingUsers === 0;
+  if (cloudEmptyBootstrap && !(process.env.WB_DEPLOYER_CODE ?? '').trim() && !(process.env.WB_DEPLOYER_CODE_FILE ?? '').trim()) {
+    console.log(`[workbench-v3-api] bootstrap deployer code file: ${join(dirname(dbPath), 'bootstrap-deployer-code.txt')}`);
+  }
 
   const api = createApiApp({
     db,
@@ -165,6 +178,7 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
     mountRelayOnMainApp: !relayPort,
     staticDir,
     edition,
+    ...(cloudEmptyBootstrap ? { bootstrap: { dataDir: dirname(dbPath) } } : {}),
     getSchedulerStatus: (): SchedulerStatusSnapshot | null =>
       schedulerRef ? schedulerRef.getStatus() : null,
   });
