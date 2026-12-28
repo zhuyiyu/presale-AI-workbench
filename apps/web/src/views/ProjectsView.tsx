@@ -2119,6 +2119,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           >
             {p.name ? (
               <QuotableText
+                className="select-text"
                 entityType="project"
                 entityId={p.id}
                 projectId={p.id}
@@ -2310,6 +2311,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           >
             {p.name ? (
               <QuotableText
+                className="select-text"
                 entityType="project"
                 entityId={p.id}
                 projectId={p.id}

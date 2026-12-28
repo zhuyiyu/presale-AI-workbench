@@ -200,6 +200,7 @@ export function NotesView() {
                   <i className={projDotClass(n.project_id)} aria-hidden="true" />
                   {proj ? (
                     <QuotableText
+                      className="select-text"
                       entityType="project"
                       entityId={proj.id}
                       projectId={proj.id}

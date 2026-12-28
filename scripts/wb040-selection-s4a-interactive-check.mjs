@@ -525,6 +525,77 @@ async function main() {
       if (await page.locator('.assistant-send').first().isDisabled()) throw new Error('order B: send button stuck disabled');
       if ((await page.locator('.assistant-pane').innerText()).includes(markerB)) throw new Error(`order B: stale reply leaked into pane: ${markerB}`);
     });
+    // 10. 片 4b r2 P1 反例：延迟 202 期间改来源后纯聊天触发 409 不得收养未知/失效引用任务，草稿与发送态正常
+    await check('s4b-r2-delayed-202-409-plain-chat-no-readopt', async () => {
+      await reloadHome(); await openQuoteFromTask();
+      const receivedBefore = relayReceived.length;
+      const staleMarker = 'S4B-R2-STALE-409-REPLY';
+      nextReplySpec = () => ({ text: staleMarker, hold: true });
+      const release202 = armPost202Delay();
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('S4B-R2-延迟202带引用');
+      await page.locator('.assistant-send').first().click();
+      await waitRelayReceive(receivedBefore, 'delayed-202 409 quoted job');
+      await editNormTaskAndSave(); await sleep(250);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await sleep(350);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('progress appeared on visibilitychange before 409');
+      const plainDraft = 'S4B-R2-后续纯聊天草稿';
+      const resp409 = page.waitForResponse((r) => r.url().endsWith('/api/ai/jobs') && r.request().method() === 'POST' && r.status() === 409, { timeout: 6000 });
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill(plainDraft);
+      await page.locator('.assistant-send').first().click();
+      await resp409; await sleep(450);
+      if ((await page.locator('textarea[aria-label="向助手提问"]').first().inputValue()) !== plainDraft) throw new Error('plain chat draft lost on 409 with pending quote');
+      if (await page.locator('.assistant-send').first().isDisabled()) throw new Error('send button stuck disabled after 409 with pending quote');
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('409 adopted unknown/stale quoted job');
+      releaseRelay(); await sleep(600);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('progress appeared after stale relay finished');
+      if ((await page.locator('.assistant-pane').innerText()).includes(staleMarker)) throw new Error(`stale 409 reply leaked before 202: ${staleMarker}`);
+      release202(); await sleep(600);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('progress appeared after delayed 202');
+      if ((await page.locator('.assistant-pane').innerText()).includes(staleMarker)) throw new Error(`stale 409 reply leaked after 202: ${staleMarker}`);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await sleep(350);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('progress appeared on visibilitychange after 202');
+      if ((await page.locator('.assistant-pane').innerText()).includes(staleMarker)) throw new Error(`stale 409 reply leaked after visibilitychange: ${staleMarker}`);
+    });
+    // 11. 片 4b r2 P1 对照：无未决引用时普通重复提交触发真实 409 须正常恢复进度并显示回复
+    await check('s4b-r2-normal-409-recovers-progress-and-reply', async () => {
+      await reloadHome();
+      const receivedBefore = relayReceived.length;
+      const normalMarker = 'S4B-R2-NORMAL-409-REPLY';
+      nextReplySpec = () => ({ text: normalMarker, hold: true });
+      const bgStatus = await page.evaluate(async () => {
+        const res = await fetch('/api/ai/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scopeId: 'global', message: 'S4B-R2-普通任务占位' }) });
+        return res.status;
+      });
+      if (bgStatus !== 202) throw new Error(`expected 202 for background plain job, got ${bgStatus}`);
+      await waitRelayReceive(receivedBefore, 'normal 409 baseline job');
+      const resp409 = page.waitForResponse((r) => r.url().endsWith('/api/ai/jobs') && r.request().method() === 'POST' && r.status() === 409, { timeout: 6000 });
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('S4B-R2-触发普通409');
+      await page.locator('.assistant-send').first().click();
+      await resp409;
+      await page.locator('.chat-job-progress').first().waitFor({ state: 'visible', timeout: 4000 });
+      releaseRelay();
+      await page.locator('.chat-bubble').filter({ hasText: normalMarker }).first().waitFor({ state: 'visible', timeout: 6000 });
+    });
+    // 12. 片 4b r2 P2 回归：桌面项目列表项目名真实鼠标局部拖选可浮出「问 AI」且不误跳详情，清选区后单击正常进详情
+    await check('s4b-r2-project-list-name-drag-vs-click', async () => {
+      await reloadHome(); await goView('项目');
+      const link = page.locator('.project-link').filter({ hasText: M.normProject }).first();
+      await link.waitFor({ state: 'visible', timeout: 4000 });
+      const rect = await link.locator('[data-quote-body]').first().evaluate((el) => {
+        const r = el.getClientRects()[0] ?? el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      });
+      if (!rect) throw new Error('project list name quote body rect missing');
+      const partialRect = { x: rect.x, y: rect.y, width: Math.min(rect.width, 48), height: rect.height };
+      const selected = (await dragRect(page, partialRect)).trim();
+      if (!selected) throw new Error('project list name partial drag selection empty');
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+      if ((await link.count()) === 0) throw new Error('project list name drag navigated into detail');
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      await page.keyboard.press('Escape'); await sleep(200);
+      await link.click();
+      await page.waitForSelector('.assistant-scope-btn:not([disabled])', { timeout: 5000 });
+    });
     results.checks = checks;
     results.summary = { total: checks.length, passed: checks.filter((c) => c.ok).length, failed: checks.filter((c) => !c.ok).length, pageErrors: results.pageErrors.length };
   } finally {

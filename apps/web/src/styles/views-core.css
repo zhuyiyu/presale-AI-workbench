@@ -4247,3 +4247,8 @@ svg .review-bar-added.is-zero {
   .conflict-grid { grid-template-columns: minmax(0, 1fr); }
   .doc-history { border-left: 0; border-top: 1px solid var(--border-subtle); padding-left: 0; padding-top: 12px; }
 }
+
+.select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}

@@ -1556,6 +1556,7 @@ export function AssistantPanel() {
       if (err instanceof ApiError && err.status === 409 && err.code === 'job_already_running') {
         const recSession = getAccountSession();
         const recLocalGen = generation.current;
+        const scopeKey = `${accountKey}|${scopeForRequest}`;
         const isRecCurrent = () => {
           const cur = getAccountSession();
           return (
@@ -1566,11 +1567,23 @@ export function AssistantPanel() {
             scopeForRequest === effectiveScopeRef.current
           );
         };
+        if (quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) {
+          if (isRecCurrent()) {
+            setSending(false);
+            showToast('当前会话已有进行中的任务，请稍候', 'error');
+          }
+          return;
+        }
         try {
           const activeRes = await apiFetch<{ ok: true; job: AiJobPublicView | null }>(
             `/api/ai/jobs/active?scopeId=${encodeURIComponent(scopeForRequest)}`
           );
           if (!isRecCurrent()) return;
+          if (quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) {
+            setSending(false);
+            showToast('当前会话已有进行中的任务，请稍候', 'error');
+            return;
+          }
           if (activeRes.job && !activeJobRef.current && adoptJobFromView(activeRes.job, scopeForRequest)) {
             showToast('当前会话已有进行中的任务，已为你恢复进度');
             return;

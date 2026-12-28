@@ -457,3 +457,21 @@ test('wb040-s4b: 随手记、项目列表、项目详情与阶段看板显式登
   }
   assert.ok(/entityType[=:]\s*['"]task['"]/.test(projects) && /field[=:]\s*['"]title['"]/.test(projects), 'ProjectsView 详情内子任务须显式按 task.title 登记');
 });
+test('wb040-s4b r2: 409 恢复路径双点检查未决引用提交，原生项目名按钮启用文本选择并保留拖选防误触', () => {
+  const panel = readSrc('components/AssistantPanel.tsx');
+  const idx409 = panel.indexOf("err.status === 409 && err.code === 'job_already_running'");
+  assert.ok(idx409 > 0, 'AssistantPanel 缺少 409 恢复分支');
+  const branch409 = panel.slice(idx409, idx409 + 1800);
+  const activePos = branch409.indexOf('/api/ai/jobs/active');
+  const adoptPos = branch409.indexOf('adoptJobFromView(');
+  const firstPending = branch409.indexOf('hasPendingSubmit(');
+  const secondPending = branch409.indexOf('hasPendingSubmit(', activePos);
+  assert.ok(firstPending > 0 && firstPending < activePos, '409 查询 /jobs/active 前须检查同作用域未决带引用提交');
+  assert.ok(secondPending > activePos && secondPending < adoptPos, '409 收到 /jobs/active 响应准备收养前须再次检查未决带引用提交');
+  const projects = readSrc('views/ProjectsView.tsx');
+  const notes = readSrc('views/NotesView.tsx');
+  const coreCss = readSrc('styles/views-core.css');
+  assert.match(coreCss, /\.select-text\s*\{[^}]*user-select:\s*text\s*;/s, 'views-core.css 须定义 .select-text { user-select: text; }');
+  assert.ok(projects.split('className="select-text"').length - 1 >= 2, 'ProjectsView 桌面列表与移动卡片项目名按钮内须启用 select-text');
+  assert.ok(notes.includes('className="select-text"'), 'NotesView 关联项目按钮内须启用 select-text');
+});
