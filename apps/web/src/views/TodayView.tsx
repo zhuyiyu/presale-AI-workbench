@@ -899,6 +899,7 @@ export function TodayView() {
     events,
     settings,
     highlightedId,
+    focusLocateTarget,
     globalModal,
     setGlobalModal,
     runAction,
@@ -925,8 +926,24 @@ export function TodayView() {
   const [eventOpen, setEventOpen] = useState(false);
   const [pickValue, setPickValue] = useState('');
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
+  const [focusSectionHighlight, setFocusSectionHighlight] = useState(false);
 
   const eodOpen = globalModal === 'eod_summary';
+
+  useEffect(() => {
+    if (!focusLocateTarget) return;
+    setFocusSectionHighlight(!focusLocateTarget.taskId);
+    const scrollTimer = window.setTimeout(() => {
+      const tid = focusLocateTarget.taskId;
+      const el = tid ? document.querySelector(`[data-entity-id="${CSS.escape(tid)}"]`) : null;
+      (el ?? document.getElementById('today-sec-focus'))?.scrollIntoView({ behavior: 'smooth', block: el ? 'center' : 'start' });
+    }, 80);
+    const clearTimer = window.setTimeout(() => setFocusSectionHighlight(false), 2400);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [focusLocateTarget]);
 
   useEffect(() => {
     if (!eodOpen) return;
@@ -1835,7 +1852,7 @@ export function TodayView() {
       <div className="today-layout">
         <div className="section-stack">
           {/* TOP 3 */}
-          <section className="card card-pad today-card">
+          <section id="today-sec-focus" className={`card card-pad today-card${focusSectionHighlight ? ' pulse-highlight' : ''}`}>
             <div className="card-head">
               <div className="card-head-left">
                 <h2>今日重点 TOP 3</h2>

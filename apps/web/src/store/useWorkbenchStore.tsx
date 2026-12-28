@@ -106,6 +106,61 @@ export interface ToastNotice {
   tone: 'success' | 'error' | 'warning';
 }
 
+export interface ReviewLocateTarget {
+  mode: 'week' | 'month' | null;
+  dateYmd: string | null;
+  nonce: number;
+}
+
+export interface FocusLocateTarget {
+  taskId: string | null;
+  nonce: number;
+}
+
+function mondayYmdOf(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+  return addDaysYmdLocal(ymd, -((dt.getUTCDay() + 6) % 7));
+}
+
+function validCalendarDate(y: number, m: number, d: number): boolean {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return m >= 1 && m <= 12 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function parseReviewLocateTarget(raw?: string | null): { mode: 'week' | 'month' | null; dateYmd: string | null } {
+  const text = (raw ?? '').trim();
+  if (!text) return { mode: null, dateYmd: null };
+  const tagged = /(?:review:)?(week|month):(\d{4}-\d{2}(?:-\d{2})?|\d{4}-W\d{1,2})/i.exec(text);
+  const bare = /^(\d{4}-\d{2}(?:-\d{2})?)$/.exec(text);
+  const kind = tagged ? (tagged[1] ?? '').toLowerCase() : bare ? (bare[1]?.length === 7 ? 'month' : 'week') : '';
+  const token = tagged ? tagged[2] : bare ? bare[1] : undefined;
+  if (!token) return { mode: null, dateYmd: null };
+  if (kind === 'week' && token.includes('-W')) {
+    const [yStr, wStr] = token.split('-W');
+    const y = Number(yStr), w = Number(wStr);
+    if (!y || w < 1 || w > 53) return { mode: null, dateYmd: null };
+    const jan4 = new Date(Date.UTC(y, 0, 4));
+    const monday = new Date(Date.UTC(y, 0, 4 - ((jan4.getUTCDay() + 6) % 7) + (w - 1) * 7));
+    return { mode: 'week', dateYmd: monday.toISOString().slice(0, 10) };
+  }
+  const [yStr = '', mStr = '', dStr] = token.split('-');
+  const y = Number(yStr), m = Number(mStr), d = Number(dStr ?? '1');
+  if (!validCalendarDate(y, m, d)) return { mode: null, dateYmd: null };
+  const ymd = `${yStr}-${mStr}-${String(d).padStart(2, '0')}`;
+  return kind === 'month' ? { mode: 'month', dateYmd: `${yStr}-${mStr}-01` } : { mode: 'week', dateYmd: mondayYmdOf(ymd) };
+}
+
+export function resolveFocusLocateTaskId(raw?: string | null): string | null {
+  const v = (raw ?? '').trim();
+  if (!v || v === 'focus' || v === 'today' || v === 'top3' || v.endsWith(':focus')) return null;
+  if (v.startsWith('focus:')) {
+    const rest = v.slice(6).trim();
+    return rest && rest !== 'focus' && !rest.endsWith(':focus') ? rest : null;
+  }
+  return v;
+}
+
 interface ModelCatalogItem {
   id: string;
   label: string;
@@ -244,7 +299,9 @@ interface WorkbenchContextValue {
   assistantAutoSend: string;
   setAssistantAutoSend: (text: string) => void;
   highlightedId: string | null;
-  locateEntity: (entityType: string, entityId: string, projectId?: string | null) => void;
+  reviewLocateTarget: ReviewLocateTarget | null;
+  focusLocateTarget: FocusLocateTarget | null;
+  locateEntity: (entityType: string, entityId?: string, projectId?: string | null) => void;
   subscribeAiJobEvent: (
     listener: (type: string, data: Record<string, unknown>) => void
   ) => () => void;
@@ -411,6 +468,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [globalModal, setGlobalModal] = useState<GlobalModalId>(null);
   const [assistantAutoSend, setAssistantAutoSend] = useState('');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [reviewLocateTarget, setReviewLocateTarget] = useState<ReviewLocateTarget | null>(null);
+  const [focusLocateTarget, setFocusLocateTarget] = useState<FocusLocateTarget | null>(null);
+  const locateNonceRef = useRef(0);
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
@@ -1551,16 +1611,29 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, [clearPrivateState, makeCoordinator, showToast]);
 
   const locateEntity = useCallback(
-    (entityType: string, entityId: string, projectId?: string | null) => {
+    (entityType: string, entityId = '', projectId?: string | null) => {
+      const targetId = (entityId ?? '').trim();
+      const docReviewKey = targetId.split('|').find((part) => part.startsWith('review:')) ?? targetId;
+      const isReview =
+        entityType === 'review' ||
+        (entityType === 'document' && parseReviewLocateTarget(docReviewKey).mode !== null);
+      const focusTaskId = entityType === 'focus' ? resolveFocusLocateTaskId(targetId) : null;
+
       if (entityType === 'project') {
         setActiveView('projects');
-        setSelectedProjectId(entityId);
+        if (targetId) setSelectedProjectId(targetId);
       } else if (entityType === 'task') {
         setActiveView('tasks');
       } else if (entityType === 'note') {
         setActiveView('notes');
       } else if (entityType === 'event') {
         setActiveView('calendar');
+      } else if (isReview) {
+        setActiveView('review');
+        setReviewLocateTarget({ ...parseReviewLocateTarget(docReviewKey), nonce: ++locateNonceRef.current });
+      } else if (entityType === 'focus') {
+        setActiveView('today');
+        setFocusLocateTarget({ taskId: focusTaskId, nonce: ++locateNonceRef.current });
       } else if (entityType === 'document' && projectId) {
         setActiveView('projects');
         setSelectedProjectId(projectId);
@@ -1571,14 +1644,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         setAssistantOpen(false);
       }
 
-      setHighlightedId(entityId);
-      window.setTimeout(() => {
-        const el = document.querySelector(`[data-entity-id="${CSS.escape(entityId)}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 80);
-      window.setTimeout(() => {
-        setHighlightedId((prev) => (prev === entityId ? null : prev));
-      }, 2400);
+      if (isReview) {
+        setHighlightedId(null);
+      } else {
+        const hl = entityType === 'focus' ? focusTaskId : targetId || null;
+        setHighlightedId(hl);
+        if (typeof window !== 'undefined' && hl) {
+          if (entityType !== 'focus') {
+            window.setTimeout(() => {
+              const el = document.querySelector(`[data-entity-id="${CSS.escape(hl)}"]`);
+              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 80);
+          }
+          window.setTimeout(() => {
+            setHighlightedId((prev) => (prev === hl ? null : prev));
+          }, 2400);
+        }
+      }
     },
     [setActiveView]
   );
@@ -1650,6 +1732,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       assistantAutoSend,
       setAssistantAutoSend,
       highlightedId,
+      reviewLocateTarget,
+      focusLocateTarget,
       locateEntity,
       subscribeAiJobEvent,
       projects,
@@ -1740,6 +1824,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       globalModal,
       assistantAutoSend,
       highlightedId,
+      reviewLocateTarget,
+      focusLocateTarget,
       locateEntity,
       subscribeAiJobEvent,
       projects,

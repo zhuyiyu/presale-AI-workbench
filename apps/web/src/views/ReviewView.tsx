@@ -135,11 +135,13 @@ export function ReviewView() {
     setAssistantOpen,
     setAssistantDraftPrefill,
     setFocusedEntity,
+    reviewLocateTarget,
   } = useWorkbench();
   const today = todayYmdLocal();
 
   const [mode, setMode] = useState<ReviewMode>('week');
   const [offset, setOffset] = useState(0);
+  const [locateHighlight, setLocateHighlight] = useState(false);
   const [savedMarkdown, setSavedMarkdown] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [docVersion, setDocVersion] = useState(0);
@@ -154,6 +156,28 @@ export function ReviewView() {
   const latestKeyRef = useRef(range.docKey);
   latestKeyRef.current = range.docKey;
   const periodWord = mode === 'week' ? '周' : '月';
+
+  useEffect(() => {
+    if (!reviewLocateTarget) return;
+    if (reviewLocateTarget.mode === 'week' && reviewLocateTarget.dateYmd) {
+      setMode('week');
+      setOffset(Math.round(daysBetween(mondayOf(today), reviewLocateTarget.dateYmd) / 7));
+    } else if (reviewLocateTarget.mode === 'month' && reviewLocateTarget.dateYmd) {
+      const [y, m] = reviewLocateTarget.dateYmd.split('-').map(Number);
+      const [ty, tm] = today.split('-').map(Number);
+      setMode('month');
+      setOffset((y || 1970) * 12 + (m || 1) - ((ty || 1970) * 12 + (tm || 1)));
+    }
+    setLocateHighlight(true);
+    const scrollTimer = window.setTimeout(() => {
+      document.querySelector('.review-period-nav')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 80);
+    const clearTimer = window.setTimeout(() => setLocateHighlight(false), 2400);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [reviewLocateTarget, today]);
 
   const reminders = (settings.reminders as Record<string, unknown> | undefined) ?? {};
   const staleDays = Number(reminders.staleDays ?? 7);
@@ -503,7 +527,7 @@ export function ReviewView() {
             每月分析
           </button>
         </div>
-        <div className="review-period-nav toolbar-group">
+        <div className={`review-period-nav toolbar-group${locateHighlight ? ' pulse-highlight' : ''}`} data-review-locate={locateHighlight ? 'true' : undefined}>
           <button type="button" className="btn small ghost" onClick={() => setOffset((o) => o - 1)}>
             ← 上一{periodWord}
           </button>
@@ -518,6 +542,11 @@ export function ReviewView() {
           ) : null}
         </div>
       </div>
+      {locateHighlight ? (
+        <div className="muted small" role="status" data-review-locate-status="true">
+          已定位复盘周期：{range.label} · {mode === 'week' ? '每周复盘' : '每月分析'}
+        </div>
+      ) : null}
 
       {/* 4 KPI stat cards */}
       <div className="review-stats-grid stats-row">

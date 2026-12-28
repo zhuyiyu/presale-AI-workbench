@@ -27,7 +27,7 @@ import type {
   ChatToolTraceEntry,
   InboxSuggestionItem,
 } from '../lib/types';
-import { useWorkbench } from '../store/useWorkbenchStore';
+import { parseReviewLocateTarget, useWorkbench } from '../store/useWorkbenchStore';
 
 const VIEW_LABELS: Record<string, string> = {
   today: '今日聚焦',
@@ -294,6 +294,8 @@ const ENTITY_ZH: Record<string, string> = {
   project: '项目',
   doc: '文档',
   document: '文档',
+  review: '复盘',
+  focus: '聚焦',
   user: '账号',
   settings: '设置',
 };
@@ -461,6 +463,54 @@ function entityTypeOfAction(actionName: string): string {
   if (lower.includes('doc')) return 'document';
   const entity = lower.split('.')[0] ?? '';
   return entity === 'doc' ? 'document' : entity;
+}
+
+export function shouldSendComposerOnKeyDown(e: {
+  key: string;
+  shiftKey: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean };
+}): boolean {
+  if (e.key !== 'Enter') return false;
+  if (e.nativeEvent?.isComposing || e.keyCode === 229) return false;
+  return !e.shiftKey || Boolean(e.ctrlKey || e.metaKey);
+}
+
+export function canLocate(entry: Record<string, unknown> | null | undefined): boolean {
+  if (!entry) return false;
+  const type = String(entry.entityType || entry.entity || '').trim();
+  if (!type) return false;
+  if (type === 'review' || type === 'focus' || type === 'event') return true;
+  return Boolean(entry.entityId || entry.id || entry.projectId);
+}
+
+export function resolveReceiptLocateArgs(
+  entry: Record<string, unknown>,
+  projectId?: string | null
+): { entityType: string; entityId: string; projectId?: string | null } {
+  const rawType = String(entry.entityType || entry.entity || '').trim();
+  const rawId = typeof entry.entityId === 'string' ? entry.entityId : typeof entry.id === 'string' ? entry.id : '';
+  const after = (entry.afterRow && typeof entry.afterRow === 'object' ? entry.afterRow : {}) as Record<string, unknown>;
+  if (rawType === 'review') {
+    const candidates = [rawId, entry.periodKey, entry.period, after.project_id].filter((x): x is string => typeof x === 'string');
+    return { entityType: 'review', entityId: candidates.find((c) => parseReviewLocateTarget(c).mode !== null) ?? rawId };
+  }
+  if (rawType === 'document') {
+    const reviewKey = [after.project_id, rawId].find((x): x is string => typeof x === 'string' && parseReviewLocateTarget(x).mode !== null);
+    if (reviewKey) return { entityType: 'review', entityId: reviewKey };
+  }
+  if (rawType === 'settings' && (rawId.endsWith(':focus') || after.setting_key === 'focus')) {
+    return { entityType: 'focus', entityId: '' };
+  }
+  if (rawType === 'focus') {
+    const hit = [entry.taskId, entry.focusTaskId, after.taskId, rawId].find(
+      (x): x is string => typeof x === 'string' && Boolean(x.trim()) && x.trim() !== 'focus' && !x.trim().endsWith(':focus')
+    );
+    return { entityType: 'focus', entityId: hit ?? '' };
+  }
+  return { entityType: rawType, entityId: rawId, projectId };
 }
 
 function displayValue(v: unknown): string {
@@ -1821,7 +1871,7 @@ export function AssistantPanel() {
 
   const locateSuggestion = (item: InboxSuggestionItem) => {
     const entityType = entityTypeOfAction(item.actionName);
-    const targetId = typeof item.payload.id === 'string' ? item.payload.id : null;
+    const targetId = typeof item.payload.id === 'string' ? item.payload.id.trim() : '';
     if (targetId) {
       locateEntity(entityType, targetId, item.projectId);
       return;
@@ -1830,11 +1880,13 @@ export function AssistantPanel() {
       locateEntity('project', item.projectId, item.projectId);
       return;
     }
-    const viewByEntity: Record<string, 'tasks' | 'notes' | 'calendar' | 'projects'> = {
+    const viewByEntity: Record<string, 'tasks' | 'notes' | 'calendar' | 'projects' | 'review' | 'today'> = {
       task: 'tasks',
       note: 'notes',
       event: 'calendar',
       project: 'projects',
+      review: 'review',
+      focus: 'today',
     };
     setActiveView(viewByEntity[entityType] ?? 'today');
     if (typeof window !== 'undefined' && window.innerWidth <= 1000) setAssistantOpen(false);
@@ -2128,20 +2180,26 @@ export function AssistantPanel() {
         <div className="assistant-receipt-list">
           {batch.entries.slice(0, 3).map((ent, idx) => {
             const opBadge = receiptOpBadge(ent.op);
+            const entRecord = ent as unknown as Record<string, unknown>;
             return (
               <div key={`${batch.id}-${idx}`} className="assistant-receipt-item">
                 <div className="assistant-receipt-item-top">
                   <span className={`assistant-op-tag ${opBadge.cls}`}>{opBadge.label}</span>
                   <span className="assistant-receipt-name">
-                    {ENTITY_ZH[ent.entityType] ?? ent.entityType}
+                    {ENTITY_ZH[String(entRecord.entityType || entRecord.entity || '')] ?? String(entRecord.entityType || entRecord.entity || '')}
                   </span>
-                  <button
-                    type="button"
-                    className="assistant-receipt-locate"
-                    onClick={() => locateEntity(ent.entityType, ent.entityId, batch.projectId)}
-                  >
-                    ↗ 定位
-                  </button>
+                  {canLocate(entRecord) ? (
+                    <button
+                      type="button"
+                      className="assistant-receipt-locate"
+                      onClick={() => {
+                        const args = resolveReceiptLocateArgs(entRecord, batch.projectId);
+                        locateEntity(args.entityType, args.entityId, args.projectId);
+                      }}
+                    >
+                      ↗ 定位
+                    </button>
+                  ) : null}
                 </div>
               </div>
             );
@@ -2683,10 +2741,9 @@ export function AssistantPanel() {
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={(e) => void handlePaste(e)}
                 onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSend(e);
-                  }
+                  if (!shouldSendComposerOnKeyDown(e)) return;
+                  e.preventDefault();
+                  void handleSend(e);
                 }}
                 placeholder="输入消息，支持粘贴截图或拖入文件…"
                 aria-label="向助手提问"

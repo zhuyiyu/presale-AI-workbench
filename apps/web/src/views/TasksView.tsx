@@ -3,6 +3,7 @@ import { FollowupDraftModal } from '../components/FollowupDraftModal';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { addDaysYmdLocal, todayYmdLocal } from '../lib/api';
 import { quoteBodyAttrs } from '../lib/selection-quote';
+import { resolveWidgetWeekRange } from '../lib/widget-weekly-todos';
 import type { ProjectItem, TaskItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
@@ -56,6 +57,14 @@ function ymdToUtc(ymd: string): number {
 /** a - b in whole days. */
 function diffDays(a: string, b: string): number {
   return Math.round((ymdToUtc(a) - ymdToUtc(b)) / 86400000);
+}
+
+/** 「本周内」时间分桶：严格为明天起至当周周日（含周日，周一至周日口径）。 */
+export function taskTimeBucketKey(u: string, today: string): 'overdue' | 'today' | 'week' | 'later' {
+  const diff = diffDays(u, today);
+  if (diff < 0) return 'overdue';
+  if (diff === 0) return 'today';
+  return u.slice(0, 10) <= resolveWidgetWeekRange(today).endYmd ? 'week' : 'later';
 }
 
 function shortDate(value: string, today: string): string {
@@ -428,11 +437,7 @@ export function TasksView() {
         byKey.get('nodate')?.items.push(t);
         continue;
       }
-      const diff = diffDays(u, today);
-      if (diff < 0) byKey.get('overdue')?.items.push(t);
-      else if (diff === 0) byKey.get('today')?.items.push(t);
-      else if (diff <= 7) byKey.get('week')?.items.push(t);
-      else byKey.get('later')?.items.push(t);
+      byKey.get(taskTimeBucketKey(u, today))?.items.push(t);
     }
     return buckets.filter((b) => b.items.length > 0);
   }, [filteredTasks, statusFilter, today]);
