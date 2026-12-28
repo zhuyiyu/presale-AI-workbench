@@ -2,31 +2,30 @@
 
 <h1>Presale AI Workbench</h1>
 
-<p>面向 ICT 售前、解决方案顾问与多项目并行工作者的本地工作台<br/>基于 Node.js 22 原生 HTTP + SQLite，零外部 npm 依赖，专为与你自己的 AI Agent 协同而设计</p>
+<p>面向 ICT 售前、解决方案顾问与多项目并行工作者的通用独立工作台<br/>0.4.0：一套后端 + 业务 SQLite + 统一后台调度 + 单一助手入口，Node.js 22 与 React 19，专为与你自己的 AI Agent 协同而设计</p>
 
 <p>
   <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest"><img src="https://img.shields.io/github/v/release/zhuyiyu/presale-AI-workbench?style=flat-square&color=2563eb" alt="Release"></a>
   <a href="https://github.com/zhuyiyu/presale-AI-workbench/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/zhuyiyu/presale-AI-workbench/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-16a34a?style=flat-square" alt="License"></a>
-  <img src="https://img.shields.io/badge/Node.js-22.14%2B-339933?style=flat-square" alt="Node.js 22.14+">
+  <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" alt="Node.js 22.13+">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Docker-64748b?style=flat-square" alt="Platform">
 </p>
 
 <p>
   <strong>简体中文</strong> ·
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">下载 v0.3.1 发行版</a> ·
-  <a href="https://gitee.com/xian-yi/presale-AI-workbench/releases/tag/v0.3.1">Gitee 发行版下载</a> ·
+  <a href="https://github.com/zhuyiyu/presale-AI-workbench/releases/latest">下载 v0.4.0 发行版</a> ·
   <a href="https://gitee.com/xian-yi/presale-AI-workbench">Gitee 镜像</a> ·
   <a href="docs/getting-started.md">新手与 Agent 初始化教程</a> ·
-  <a href="#agent-交互设计">Agent 交互设计</a> ·
-  <a href="#快速开始">快速开始</a> ·
+  <a href="#agent-协作设计">Agent 协作设计</a> ·
+  <a href="#三种交付形态与快速开始">快速开始</a> ·
   <a href="docs/migration.md">历史数据迁移</a>
 </p>
 
 </div>
 
-![Presale AI Workbench 今日聚焦与 AI 助手待确认建议界面](docs/today.png)
+![Presale AI Workbench 今日聚焦与助手建议界面（示例数据截图）](docs/today.png)
 
 ---
 
@@ -34,29 +33,26 @@
 
 同时跟进几个售前项目，最容易出岔子的就三件事：方案周五要交，但厂商报价周三就得催；项目资料和进展散在聊天记录与表格里；忙起来顾不上更新，周五写周报全靠回想。
 
-这个工作台把全部业务数据留在本地 SQLite，按三条很实际的原则来做：
+0.4.0 把全部核心业务数据放进一个 SQLite 数据库，按三条原则来做：
 
-- **交付日和跟进日分开记**：方案哪天交、报价哪天催各填各的，到点自动浮到「今日聚焦」，不用等截标前才想起催人。
-- **本体不存大模型 API Key**：工作台只管数据和界面，通过 `Skill + CLI` 连接你已经在用的个人 Agent（WorkBuddy、Claude Code、Codex、OpenClaw、Hermes），也可以按需接右侧栏单一 Relay 通道。
-- **AI 提建议，人来拍板**：不管是外部 CLI 还是右侧栏对话，助手整理出的任务和进度改动默认先落进「待确认建议」，先看逐字段对比，你点确认才入库，改完还能一键安全撤销。
+- **交付日和跟进日分开记**：方案哪天交、报价哪天催各记各的，到点自动浮到「今日聚焦」与本地规则提醒，不用等截标前才想起催人。
+- **一套自包含服务，不绑私有网关**：后端基于 Node.js 22 原生 HTTP + Hono 与内置 `node:sqlite`（WAL 模式），单进程内建统一后台调度器与单一助手入口。聊天模型可走本机 CLI Agent、OpenAI 兼容网关或独立 Relay worker，不依赖外部私有网关或旧项目目录挂载。
+- **AI 提建议，人来拍板**：外部助手通过 `Skill + CLI`（或可选 MCP 薄桥）接入，默认只能提交「待确认建议」。你先看字段对比、确认后才入库；改完还能按批次安全撤销。
 
 ---
 
-## Agent 交互设计
+## Agent 协作设计
 
-`v0.3.1`（基于 `v0.3.0` / 个人自用 V2.5.4 基线，含「每日一知」通用化清理与最新脱敏截图）围绕「让 Agent 真能帮着推进日常工作，但不越权、不打断人」补齐了完整的人机交互体验：
+`0.4.0` 围绕「让 Agent 真能帮着推进日常工作，但不越权、不打断人、不泄露隔离项目」设计：
 
-- **两套入口，共用一套动作与护栏**：
-  - **外部 Agent 接入（Skill + CLI，不用折腾 MCP）**：一份标准 `skills/presale-ai-workbench/` + 单文件零依赖 `cli/wb.mjs`，同时覆盖桌面 Agent 上传 Skill ZIP 和终端 Agent。网页下班结转、建议箱确认和 `wb action` 共用同一套 6 个底层动作与乐观锁。
-  - **网页右侧栏直连（可选单一 Relay 通道）**：按 [channels/PROTOCOL.md](channels/PROTOCOL.md) 接入一条轻量长轮询通道，内置 `drivers.py` 多 Agent 驱动抽象（Hermes / OpenAI 兼容 / OpenClaw / WorkBuddy / Claude Code / Codex），不用为不同能力另起服务或配多套密钥。支持直接粘贴截图、拖入文本文件，以及兼容严格 CSP 的富文本 Markdown 渲染。
-- **指哪干哪，页面上下文自动带入**：任务行和随手记上点「问 AI」，周月复盘页点「交给 AI」（会自动带入还没保存的草稿），或者在页面任意位置划词按 `Ctrl/⌘ + I`，右侧助手直接接住当前记录。回复和建议卡带经校验的 `↗ 定位` 按钮，点一下跳回原项目或任务并高亮。
-- **聊天智能建议自校验与自动补救**：聊天中明确说出项目进展、等待阻塞或任务变化时，后端严格校验布尔与日期字段、过滤重复和无实际变更项；模型漏出卡或误报已写入时会自动纠错一次，并在需要时提供带草稿保护的「重新生成建议」按钮；普通咨询只回文字不出卡。
-- **改前看 Diff，改后留回执，错了能安全撤销**：每条待确认建议展示「旧值 → 新值」对比，日期或模块没理解准可以直接行内修改再确认。落库后聊天区保留持久「已生效」回执卡，顶栏「变更」抽屉随时回看最近 20 笔记录；撤销时校验版本号，若期间你已手动改过数据则返回 `409` 冲突提示，不会顶掉后续改动。
-- **外部 Agent 改完，网页静默热同步**：在终端或桌面 Agent 里跑完 `wb` 命令，网页空闲时自动拉取新状态。如果你正开着弹窗或写文档，页面绝不跳动打断，只在顶栏亮出「有新变更 · 同步」按钮。
-- **全局总控视角 + 项目级隐私硬隔离**：全局会话默认带入非隐私在手项目、已有模块和在途任务，方便跨项目盘进度、调模块和写周报。敏感客户项目勾选「禁止带入全局 AI」和「禁止跨项目引用」后彻底屏蔽；客户名称、负责人和项目文档也不会自动带出。
-- **每日一知与即改即存设置页**：新增一级栏目「每日一知」（接通 Relay 后每天 10:00 逐篇生成 4 张主题短文卡片 + 3 道理解自测题，按答题与自评动态调难度）；设置页收拢为 6 块卡片、选完即自动保存，随时一键停用不需要的插件。
+- **单一助手入口，按需选模型通道**：网页右侧助手面板统一承接对话、页面上下文引用与建议确认。模型侧可接本机 Agent（本机 Claude Code / Codex / OpenCode CLI 或本机 OpenAI 兼容网关，提示词经 stdin 传给 CLI，复用你本机 CLI 的登录凭据），也可接独立 Relay worker（[channels/agent-worker/README.md](channels/agent-worker/README.md)）。工作台服务端不为聊天主链路建商业模型 Key 库。
+- **标准 Skill + 零依赖 CLI，可选 MCP 薄桥**：一份标准技能目录 `skills/agent-workbench/` 加零第三方依赖的 `cli/wb.mjs`（内部同源入口为 `skills/agent-workbench/scripts/wb.mjs`），桌面 Agent 可直接上传 `agent-workbench-skill-v3.zip`；只能用 MCP 的客户端可挂零依赖 stdio 薄桥 `plugins/mcp-bridge/wb-mcp.mjs`（10 个工具）。建议确认、任务写入与 `wb` 共用同一套动作注册表、权限检查与乐观锁。
+- **鼠标划词浮出「问 AI」与 `Ctrl/⌘ + I` 共用规则**：在已登记正文上划词会浮出「问 AI」按钮，或按 `Ctrl/⌘ + I`，两者走完全相同的选文仲裁与引用逻辑：只把核实来源后的选文放进右侧助手草稿并打开助手，保留你正在写的输入，绝不自动发送。滚动、切视图、换账号或源记录版本变化会让旧引用失效。
+- **隔离项目选文发送前硬拦截、零外发给模型**：项目可设为「隐私隔离」（`ai_scope_policy = 'isolated'`）。跨对象或混入隔离项目的选文只生成不携带正文的受保护引用，点击发送时在本地直接短路，不发请求、不进入模型；服务端来源守卫在接收请求与模型派发前再次核验真实归属、权限、版本与原文包含关系。来源缺失或失效一律返回中性提示，不冒称隔离也不透露项目是否存在。
+- **改前看对比，改后留回执，错了能撤销**：外部助手默认走建议箱（`propose`），写入前支持 `--dry-run` 真实校验不落库。确认落库后保留变更批次记录；撤销会检查后续版本，避免覆盖你之后的手动修改。
+- **复盘未保存草稿可直接交给 AI**：周/月复盘页点「交给 AI」会自动取编辑区实时稿或当前周期未保存草稿（截取上限 2500 字），先实时探测助手在线与对话权限，可用才填入右侧助手草稿供你补充后手动发送；助手离线时草稿原样保留、绝不硬发。
 
-![Presale AI Workbench 每日一知界面（脱敏示例数据）](docs/learning.png)
+![Presale AI Workbench 每日一知界面（示例数据截图）](docs/learning.png)
 
 ---
 
@@ -64,119 +60,169 @@
 
 | 模块 | 说明 |
 | --- | --- |
-| **今日聚焦** | 安排当天 TOP 3 重点，集中查看逾期/到期任务、按紧迫度排序的等待跟进与右侧日程时间轴。 |
-| **每日一知** | 每天 4 张认知拓展卡片（Markdown 富文本 + 3 题自测 + 收藏批注与草稿保存），可在设置页一键开关。 |
-| **本地规则提醒（需要留意）** | 纯本地计算标出逾期任务、跟进逾期、临期无待办和长期停滞项目，不调模型。 |
-| **多项目与阶段看板** | 表格与看板双视图；内置 ICT 售前模板（标书、方案交流、POC、展厅讲解、技术规格）与通用项目模板。 |
-| **版本化 Markdown 文档** | 项目和子任务内置 Markdown 编辑器，保留历史版本并带并发冲突保护，表格对齐兼容严格 CSP。 |
-| **下班总结与周月复盘** | 未完成任务一键顺延到明天，或行内转等待并设跟进日；周报、月报自动汇总完成数与项目健康排查。 |
-| **数据导出与历史迁移** | 一键导出完整 JSON 备份或可读 Markdown 目录；提供 CSV 模板与冲突预检合并导入。 |
-| **自定义导航与可选插件** | 常用入口可在「应用导航」页面增删改或隐藏；思源双向同步与分时批量概述新闻阅读器放在 `plugins/` 下，默认关闭。 |
+| **今日聚焦与本地提醒** | 安排当天 TOP 3 重点，集中查看逾期/到期任务、按紧迫度排序的等待跟进与日程时间轴；本地规则提醒纯本地计算，不调用模型。 |
+| **多项目与阶段看板** | 表格与看板视图，内置 ICT 售前与通用工作流模板；支持项目成员共享与细粒度角色权限。 |
+| **Markdown 文档版本历史与冲突合并** | 项目与子任务各自独立保存 Markdown 文档，每次保存生成新版本并保留全部历史（可查看正文或载入编辑区为未保存草稿）。版本冲突时双栏对照「服务器版本 / 本地修改」并提供三选一处理。 |
+| **下班总结与周/月复盘** | 未完成任务一键顺延或转等待跟进；复盘支持「刷新复盘」「编辑」「交给 AI」（未保存草稿直接引用给助手）与「保存复盘」。 |
+| **新闻推送（按需启用）** | 首次建机主默认关闭。开启后提供内置跨平台 RSS / Atom / JSON 采集与可写缓存（不强依赖 Python 或外部目录），也支持可选只读外部快照导入；支持正文划线摘录、批注与知识库 Markdown 草稿确认后落盘到本地草稿目录。 |
+| **每日一知（按需启用）** | 首次建机主默认关闭。每天目标 4 张学习卡，严格 3 道自测题与来源字段/绑定校验，多篇分卡独立进度、追问对话与笔记草稿；可在设置页一键开关。 |
+| **桌面悬浮待办** | Tauri 桌面端悬浮窗按本周周一至周日真实日期分桶展示本周待办与本周完成进度，附「今日日程」视图；支持图钉置顶、收起悬浮球、全局快捷键、托盘驻留、开机自启与断网离线队列回放。 |
+| **备份与历史迁移** | 设置页一键导出 JSON 与 Markdown 汇总，提供项目表/任务表 CSV 模板与预检合并导入；配置快照目录后自动做 SQLite `VACUUM INTO` 一致性快照。详见 [docs/migration.md](docs/migration.md)。 |
+| **思源笔记同步（0.4.0 冻结下线）** | 思源笔记双向同步在 0.4.0 已冻结并暂时下线，列入后续待开发路线：界面、默认后台调度与云部署模板均不启用。需要同步外部笔记时，可由你自己的 Agent 通过标准只读 API 或 Skill 定时拉取。 |
 
 ---
 
-## 快速开始
+## 三种交付形态与快速开始
 
-第一次部署或准备让自己的 Agent 自动初始化？直接看完整的 **[新手与 AI Agent 初始化教程（docs/getting-started.md）](docs/getting-started.md)**（含可直接复制发给 Agent 的初始化提示词、全量环境变量表和报错速查）。
+第一次部署或准备让 Agent 自动初始化？先看 **[新手与 AI Agent 初始化教程](docs/getting-started.md)**（含三种形态完整步骤、环境变量表与报错速查），桌面端细节见 [apps/desktop/README.md](apps/desktop/README.md)。
 
-| 方式 | 适合谁 | 前置环境 |
-| --- | --- | --- |
-| **Windows 绿色便携包（推荐）** | 个人电脑解压双击即用 | 无（内置官方 Node.js 22） |
-| **Docker** | 服务器、NAS 或容器部署（AMD64 / ARM64） | Docker |
-| **Linux / macOS 原生** | 本机或自建主机直接运行 | Node.js 22.14+ |
+| 交付形态 | 适合谁 | 发行产物 / 入口 | 前置环境 |
+| --- | --- | --- | --- |
+| **Windows 单机桌面版**（安装版 / 便携版） | 个人电脑纯本地离线使用，数据留在本机 | `workbench-standalone-win-x64-setup.exe` 或 `workbench-standalone-win-x64-portable.zip` | Windows；内置 Node `22.24.0` 等运行资源，无需另装 Node |
+| **云服务 Docker Compose** | 服务器、NAS 或长期在线容器服务（AMD64 / ARM64） | `deploy/compose.v3.example.yaml` + 根目录 `Dockerfile`；GHCR 镜像 `ghcr.io/zhuyiyu/presale-ai-workbench:v0.4.0` | Docker Compose v2 |
+| **Windows 轻客户端** | 在 Windows 上连接已有云服务并常驻桌面悬浮窗 | `workbench-cloud-win-x64-setup.exe` 或 `workbench-cloud-win-x64-portable.exe` | 一个运行中的 0.4.0 云服务地址与个人访问令牌 |
 
-### 1. Windows 绿色便携包
+以上 5 个桌面/技能文件与 `SHA256SUMS.txt` 由 `.github/workflows/release.yml` 在 `v*` 标签发布时统一产出，可下载校验和核对完整性。
 
-1. 从 [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 下载 `presale-ai-workbench-v0.3.1-win-x64-portable.zip` 并解压。
-2. 双击 `start.bat`，服务在 `http://127.0.0.1:8080/` 启动并自动打开浏览器（仅监听本机时默认免登录）。
-3. 退出时双击 `stop.bat` 或关闭命令行窗口。
+### 1. Windows 单机桌面版（内置本地运行资源）
 
-### 2. Docker
+1. 从 [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 下载安装版 `workbench-standalone-win-x64-setup.exe` 或便携版 `workbench-standalone-win-x64-portable.zip`。便携版解压后双击 `PersonalWorkbenchStandalone.exe`（保持 `resources/` 目录与 exe 同级）。
+2. 首次打开进入离线机主引导：选「亲自创建机主账号」，或「让助手协助填写（口令仍由本人输入）」（助手只能协助账号名、显示名等非秘密项）。密码可选（至少 6 位），勾选「重启时需要输入口令解锁」后重启需输口令；留空密码则本机回环免密进入。此过程完全在本机回环完成，不需要部署者验证码。
+3. 数据默认保存在可执行文件旁的 `data\` 目录（不可写时回退到系统应用数据目录下的 `data\`），并自动写入 `~/.workbench/runtime.json` 供 CLI / MCP 自动发现本机端口。
 
-```bash
-docker run -d --name presale-wb -p 127.0.0.1:8080:8080 \
-  -v presale-data:/data -v presale-backups:/snapshots \
-  ghcr.io/zhuyiyu/presale-ai-workbench:v0.3.1
+> 说明：
+> - 安装版与便携版的 NSIS 安装器对 WebView2 使用内置引导器：若目标电脑尚未安装 WebView2 运行时，首次安装需联网补齐；已具备 WebView2 的 Windows 可直接离线使用。
+> - 单机桌面版默认处于外部任务隔离模式（内置环境 `WB_STANDALONE_DESKTOP=1`、`WB_NEWS_DELIVERY=disabled`），不在后台或手动触发外部新闻拉取与每日一知模型生成，避免本机无值守外呼；右侧助手对话在本机运行，可在「设置 → 外部助手接入 → 连接本机 Agent」选择本机 CLI 或本机/内网 OpenAI 兼容网关。
 
-# 查看首次自动生成的登录口令（请仅在本人终端查看）
-docker exec presale-wb cat /data/.wb-login
-```
+### 2. 云服务 Docker Compose 部署
 
-<details>
-<summary>使用 Docker Compose 从源码启动</summary>
+服务默认仅发布到 `127.0.0.1:18088`（可用 `WB_PUBLISHED_PORT` 调整宿主端口），容器内监听 `8080`。
+
+**方式 A：从源码构建**（`Dockerfile` 位于仓库根目录，直接复制预构建产物，因此干净克隆须先构建）：
 
 ```bash
-git clone https://github.com/zhuyiyu/presale-AI-workbench.git
-cd presale-AI-workbench/deploy
-docker compose up -d
-docker compose exec workbench cat /data/.wb-login
+npm ci && npm run build
+docker compose -f deploy/compose.v3.example.yaml up -d --build
+# 若本机已有兼容 Node 22 基础镜像、不想访问 Docker Hub：
+# WB_BASE_IMAGE=<本地基础镜像名> docker compose -f deploy/compose.v3.example.yaml up -d --build
 ```
 
-</details>
+**方式 B：使用已构建的镜像**（镜像内已烘入全部运行文件，无需源码目录和 `--build`）：
 
-### 3. Linux / macOS 原生
+- Compose 模板默认本地镜像名为 `personal-workbench-v3:local`。拉取官方多架构镜像并打本地标签后，可只把 `deploy/compose.v3.example.yaml` 复制到任意部署目录运行：
 
-下载 [Linux 发行包](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 解压后运行 `./start.sh`，或从源码启动：
+```bash
+docker pull ghcr.io/zhuyiyu/presale-ai-workbench:v0.4.0
+docker tag ghcr.io/zhuyiyu/presale-ai-workbench:v0.4.0 personal-workbench-v3:local
+
+# 将 deploy/compose.v3.example.yaml 放到你的部署目录后执行（--no-build 使用上面本地镜像）：
+docker compose -f compose.v3.example.yaml up -d --no-build
+```
+
+也可以直接用 `docker run` 启动已构建镜像（镜像已内置 `WB_HOST=0.0.0.0`、`WB_PORT=8080`、数据库与快照路径等环境变量和 `/health` 健康检查）：
+
+```bash
+docker run -d --name workbench \
+  -p 127.0.0.1:18088:8080 \
+  -v wb-data:/data -v wb-snapshots:/snapshots \
+  ghcr.io/zhuyiyu/presale-ai-workbench:v0.4.0
+```
+
+**首次部署：用部署者验证码创建唯一机主号**
+
+空库首次启动不会自动建管理员，而是生成一次性部署者验证码（默认写在数据卷 `/data/bootstrap-deployer-code.txt`，权限 `0600`，默认 15 分钟有效；也可用环境变量 `WB_DEPLOYER_CODE` 或文件 `WB_DEPLOYER_CODE_FILE` 自行指定）：
+
+```bash
+# Compose 方式查看部署者验证码（Compose 服务名为 workbench-v3）
+docker compose -f deploy/compose.v3.example.yaml exec workbench-v3 cat /data/bootstrap-deployer-code.txt
+# 若用上面的 docker run 容器名：
+# docker exec workbench cat /data/bootstrap-deployer-code.txt
+```
+
+浏览器打开 `http://127.0.0.1:18088/`，在引导页输入「部署者验证码」点「验证部署者」，换取一次性建票后设置账号名、显示名和机主密码（至少 8 位并确认）创建唯一机主。建号成功后验证码文件自动删除、再次初始化返回 HTTP 409，令牌票据也随之失效。
+
+**持久卷与挂载边界**（详见 [docs/getting-started.md](docs/getting-started.md) 与 [deploy/compose.v3.example.yaml](deploy/compose.v3.example.yaml)）：
+
+- **必需持久卷**：`/data`（SQLite 数据库 `workbench-v3.sqlite` 与可写新闻缓存 `news-cache/`）和 `/snapshots`（`VACUUM INTO` 快照目录，保留最近 28 份）。
+- **可选只读挂载**：`../news-feed/feed:/news:ro`（`NEWS_DIR=/news` 外部 JSON 快照输入）与 `${WB_SYNC_HOST_DIR:-../news-feed/wb-sync}:/run/wb-sync:ro`（`WB_SYNC_FILE=/run/wb-sync/sync.json` 外部日历 JSON 配置输入）。两者都是只读输入，文件不存在不阻塞启动。注意：**`NEWS_DIR` 非空时新闻采集步骤从该目录导入快照，而不运行内置在线抓取**（源码默认 `NEWS_DIR` 为空即走内置 RSS/Atom/JSON 采集；Compose 模板默认设了 `/news`，若希望使用内置在线采集，请在覆盖配置中把 `NEWS_DIR` 设为空字符串 `""`）。
+- **不要挂载宿主源码覆盖 `/app`**：兼容适配模块 `connectors.mjs`、`http-adapters.mjs` 已在镜像构建时烘入 `/app/legacy`（根目录 `app/` 的这两个文件），Compose 模板不挂载任何 `/app` 路径；切勿自行添加任何把宿主源码目录映射到 `/app` 或 `/app/legacy` 的卷挂载，空宿主目录会遮蔽镜像内模块。
+- **安全默认值**：容器以非 root `1000:1000` 运行、只读根文件系统、丢弃全部 capabilities、`no-new-privileges`、内存与 CPU 限额。配置文件里零密钥；如启用可选 `agent-worker`（`--profile agent-worker`），模型密钥 `WB_MODEL_KEY` 只传给独立 worker 进程，不进入主服务环境。公网访问请放在 HTTPS 反向代理之后（建议代理层配置登录限速）。
+
+### 3. Windows 轻客户端（连接云服务）
+
+1. 下载 `workbench-cloud-win-x64-setup.exe`（安装版）或 `workbench-cloud-win-x64-portable.exe`（单文件便携版）并运行。
+2. 首次打开进入配对页，填入你的云服务地址（如 `https://workbench.example.com`）和在该云端「设置 → 外部助手接入」生成的个人访问令牌（`wba_` 前缀）。
+3. 配对令牌通过 **Windows 凭据管理器**加密保管（不落明文配置）；模型密钥与模型调用凭据由连接端本机环境或云端外部 worker 侧各自保管，轻客户端本身不含本地数据库和 API sidecar。断网时的本地操作进入离线队列，联网后按 FIFO 自动回放，冲突项留待人工核对。
+
+### 4. 从源码本机运行（Linux / macOS / Windows）
+
+需要 Node.js `>=22.13.0`。根目录无 `start` 脚本，构建后直接运行打包好的服务端入口：
 
 ```bash
 git clone https://github.com/zhuyiyu/presale-AI-workbench.git
 cd presale-AI-workbench
-./deploy/start.sh
+npm ci && npm run build
+node apps/api/dist/server.mjs
 ```
 
-### 首次打开：3 种起步方式
-
-| 起步方式 | 适合谁 | 怎么做 |
-| --- | --- | --- |
-| **载入演示数据** | 想花 1 分钟先看效果 | 点「载入演示数据体验」（全虚构脱敏示例），试一次「问 AI」、确认并撤销建议，用完一键清空。 |
-| **导入历史记录** | 手上有 Excel / CSV / 笔记台账 | 去「设置 → 备份与迁移」下载模板预检导入，或交给 Agent 清洗。详见 [docs/migration.md](docs/migration.md)。 |
-| **从 0 开始** | 直接记眼下在跟的项目 | 点「新建项目」，选好模板，填上交付日和下次跟进日。 |
+默认监听 `http://127.0.0.1:18097`（`WB_HOST` / `WB_PORT` 可改），默认数据库 `./data/workbench-v3.sqlite`（`WB_DB_PATH` 可改），自动查找 `apps/web/dist`。源码空库启动同样走部署者验证码引导（验证码文件默认在 `./data/bootstrap-deployer-code.txt`）。
 
 ---
 
-## 接入个人 AI 助手
+## 首次打开怎么开局
 
-只要你的助手支持跑本地命令，3 步就能接上（完整步骤、Agent 自动初始化提示词与环境变量表见 [docs/getting-started.md](docs/getting-started.md)，WorkBuddy 专篇见 [docs/workbuddy-quickstart.md](docs/workbuddy-quickstart.md)）：
+完成机主创建并登录后：
 
-1. **生成访问密钥**：进「设置 → 外部助手接入」生成专用令牌，存到本地仅自己可读的文件（如 `~/.wb-agent`）。即使本机网页免登录，CLI 仍需要令牌授权。
-2. **导入 Skill**：
-   - **WorkBuddy**：在「专家 · 技能 · 连接器 → 技能 → 添加技能 → 上传技能」上传 `presale-ai-workbench-skill-v0.3.1.zip`，并告知助手便携目录下 `cli\wb.cmd` 路径。
-   - **Claude Code / Codex / OpenCode / Hermes / OpenClaw**：直接导入仓库里的 `skills/presale-ai-workbench/`。
-3. **跑一次初始化核验**：把下面这段发给你的助手：
+| 起步方式 | 怎么做 |
+| --- | --- |
+| **直接记正在跟的项目** | 点「新建项目」，选项目类型与阶段模板，填上交付日和下次跟进日。 |
+| **导入历史记录** | 去「设置 → 备份与迁移」下载 CSV 模板或选 JSON/CSV 文件，先「预览」预检新增与重复项，再「确认导入」。详见 [docs/migration.md](docs/migration.md)。 |
+| **先接上自己的 AI 助手** | 生成专用令牌，导入 `agent-workbench` 技能或配置 CLI，先跑只读盘点，再试提交一条建议卡。 |
 
-> 用 `presale-ai-workbench` 技能连接 `http://127.0.0.1:8080`（令牌在 `~/.wb-agent`），先跑 `status` 和 `today`，再把这段会后记录整理成 2 条待办建议提交到收件箱等我确认：示例项目 A 下周五看新版方案，厂商报价周三再催一次。
+---
+
+## 接入个人 AI 助手（Skill + CLI / MCP）
+
+1. **生成访问令牌**：进入「设置 → 外部助手接入」，点「生成密钥」。页面只显示一次明文 `wba_` 令牌（服务端只存 SHA-256 哈希），立即复制到仅本人可读的文件（如 `~/.wb-agent`），不要发进聊天或截图。
+2. **安装 Skill（或配置 MCP）**：
+   - 支持上传技能 ZIP 的桌面 Agent：上传 Releases 的 `agent-workbench-skill-v3.zip`（或在仓库根目录执行 `npm run build:skill-zip` 生成 `build/agent-workbench-skill-v3.zip`），压缩包内技能名为 `agent-workbench`。WorkBuddy 也可参考 [plugins/workbuddy/README.md](plugins/workbuddy/README.md)。
+   - Claude Code / Codex / OpenCode / Hermes 等终端 Agent：直接导入仓库的 `skills/agent-workbench/` 目录（说明见 [skills/agent-workbench/SKILL.md](skills/agent-workbench/SKILL.md)），或运行 OpenCode 适配脚本（[plugins/opencode/README.md](plugins/opencode/README.md)）。
+   - 仅支持 MCP 的宿主：使用 `plugins/mcp-bridge/wb-mcp.mjs`（配置示例见 [plugins/mcp-bridge/README.md](plugins/mcp-bridge/README.md)）。
+3. **跑一次只读初始化核验**：把下面这段发给你的助手：
+
+> 用 `agent-workbench` 技能连接工作台（令牌在 `~/.wb-agent`，本机地址先用 `~/.workbench/runtime.json` 或 `http://127.0.0.1:18097`），先跑 `status`、`today` 和 `stale`，再把这段会后记录整理成 2 条待办建议用 `propose --dry-run` 预检后提交到待确认建议箱，不要直接改库。
 
 <details>
-<summary>常用 wb CLI 命令速查（默认输出 JSON，加 --human 适合人看）</summary>
+<summary>常用 wb CLI 命令与参数规则（默认输出 JSON，加 --human 可读）</summary>
 
-令牌只从环境变量 `WB_TOKEN` 或 `--token-file` 读取，拒绝命令行明文 `--token`。
+- 地址解析顺序：`--url <url>` > 环境变量 `WB_URL` > `WB_RUNTIME_FILE` 或 `~/.workbench/runtime.json` 的 `baseUrl` > `http://127.0.0.1:18097`。
+- 令牌解析顺序：`--token-file <path>` > 环境变量 `WB_TOKEN`。CLI 明确拒绝命令行明文 `--token` 参数。
 
 | 命令 | 作用 |
 | --- | --- |
-| `wb status` | 查看工作台状态、版本、数据计数、权限模式与提醒统计 |
-| `wb schema` | 获取项目/任务/建议卡字段契约 |
-| `wb actions` | 查看所有统一写动作（创建/修改/顺延/转等待/随手记/项目进展） |
-| `wb action <name> --file <json> [--dry-run]` | 调用单个统一写动作（需先在设置页开启「允许直接修改数据」） |
-| `wb today` | 获取今日 TOP 3、到期任务、等待跟进与日程 |
-| `wb stale` | 拉取逾期任务、跟进逾期、临期无待办和停滞项目 |
-| `wb propose --file <json> [--dry-run]` | 提交建议卡到「待确认建议」（默认安全写入） |
-| `wb export --format markdown --out <dir>` | 导出全量可读 Markdown 文件夹（也支持 `--format json`） |
-| `wb import --file <path> --dry-run` | 预检导入 JSON / CSV 历史记录 |
+| `wb status` / `wb schema` / `wb actions` | 查看状态、版本、写权限模式与动作字段契约 |
+| `wb today` / `wb stale` | 今日 TOP 3、到期与等待跟进、本地规则风险预警 |
+| `wb projects` / `wb tasks` / `wb events` / `wb inbox` | 只读查询项目、任务、日程与待确认建议（标准 Agent 接口自动排除隔离项目） |
+| `wb doc get --project <id> [--task <id>]` | 读取项目或子任务最新 Markdown 文档 |
+| `wb propose --file <json> [--dry-run]` | 提交建议卡到「待确认建议」（加 `--dry-run` 只校验不落库） |
+| `wb apply --action <name> --file <json> --base-version N` | 直写动作（须令牌与设置同时允许直写，否则返回 403 / 退出码 3） |
+| `wb undo --batch-id <batchId>` | 撤销指定变更批次 |
+| `wb export --format json --out <backup.json>` | 导出项目、任务与日程 JSON（完整数据库备份请用快照或设置页导出） |
+
+标准预检提示词、完整命令契约与退出码见 [docs/getting-started.md](docs/getting-started.md) 和 [skills/agent-workbench/references/cli-contract.md](skills/agent-workbench/references/cli-contract.md)。
 
 </details>
 
-> 说明：CLI、Skill 脚本、Docker 与 Linux/Windows 发行包均已通过自动化测试；WorkBuddy 桌面客户端的实际上传界面暂未在真机实测。
-
 ---
 
-## 安全边界与可选插件
+## 安全边界与插件说明
 
-详细配置见 [docs/security.md](docs/security.md) 和 [plugins/README.md](plugins/README.md)：
+详细设计见 [docs/security.md](docs/security.md) 与 [plugins/README.md](plugins/README.md)：
 
-- **分级鉴权**：仅绑定 `127.0.0.1` 时默认免密直进；监听局域网、公网或容器生产模式时强制校验 24 位以上随机口令。
-- **默认防误写**：外部助手默认只能提交建议卡；只有你在设置页手动开启「允许直接修改数据」后，才放行直写接口。
-- **项目级隐私控制**：敏感项目可勾选「禁止跨项目引用」和「禁止带入全局 AI 上下文」。
-- **附加插件默认关闭**：思源笔记双向同步（`plugins/siyuan-sync/`）和新闻阅读器（`plugins/news-reader/`，支持分时批量概述降耗）按需开启，不启不影响核心使用。
+- **机主与登录鉴权**：首次使用必须建立唯一机主账号（单机离线引导建号，服务端/容器走部署者验证码 + ≥8 位密码）。会话 Cookie 为 `HttpOnly`、`SameSite=Lax`，非 GET 写请求校验 CSRF 令牌或同源 `Origin`。空库初始化后即强制登录，不存在未登录免密直进业务接口的默认配置。
+- **默认仅建议护栏**：外部助手默认只能提交建议卡（`propose`）；「允许直接修改数据」关闭时，服务端 fail-closed 拦截一切直写（含 `--dry-run` 直写预检）并返回 `403 direct_write_disabled`。令牌还按 `agent:read`、`agent:propose`、`agent:apply`、`widget:rw`、`full` 等 scope 独立限权。
+- **项目级隐私隔离与划词守卫**：隔离项目不进入全局 AI 上下文和标准 Agent 读取接口；划词引用在客户端发送前与服务端派发前双重拦截未核实或隔离来源。令牌代表用户身份，请只授权给受信任的本机/个人 Agent 环境并妥善保管。
+- **内置模块按需开，思源冻结**：新闻与每日一知内置于后端、通过设置页模块开关按需启用；思源双向同步在 0.4.0 已冻结下线，`plugins/siyuan-sync/` 仅作存档保留（[plugins/README.md](plugins/README.md)）。
 
 ---
 
@@ -187,23 +233,29 @@ cd presale-AI-workbench
 
 ```text
 presale-AI-workbench/
-├── app/                            # 核心服务（Node.js 22 原生 HTTP + node:sqlite，含每日一知）
-├── cli/                            # 零依赖 CLI（wb.mjs / wb / wb.cmd）
-├── skills/presale-ai-workbench/    # 标准 Agent Skill（SKILL.md + references/ + scripts/）
-├── channels/                       # 可选右侧栏单一 Relay 协议与多 Agent 驱动适配
-├── plugins/                        # 可选附加插件（思源同步 / 分时新闻阅读器，默认关闭）
-├── deploy/                         # Dockerfile / docker-compose.yml / 启动与打包脚本
-└── docs/                           # 新手与 Agent 初始化教程、迁移、安全说明与界面截图
+├── apps/
+│   ├── api/                  # 后端（TypeScript + Hono + node:sqlite，打包为单文件 server.mjs）
+│   ├── web/                  # 前端（React 19 + Vite + TypeScript）
+│   └── desktop/              # Tauri v2 Windows 桌面壳（cloud-thin 轻客户端 / standalone-sidecar 单机版）
+├── packages/shared/          # 前后端共享类型、Schema、RBAC 权限、目录模板与 Markdown 工具
+├── cli/wb.mjs                # CLI 兼容入口（转发到 skills/agent-workbench/scripts/wb.mjs）
+├── skills/agent-workbench/   # 标准 Agent Skill（SKILL.md + scripts/wb.mjs + references/）
+├── plugins/                  # 可选适配：MCP 薄桥、本机 CLI 驱动、OpenCode / WorkBuddy 适配、存档插件
+├── channels/agent-worker/    # 可选独立 Relay Agent Worker（纯 Node 内置模块、出站连接）
+├── deploy/                   # Compose 示例（compose.v3.example.yaml）、桌面工作流模板与镜像同步脚本
+├── scripts/                  # 版本与运行清单校验、Skill ZIP 打包、桌面产物选择与验收测试脚本
+├── app/                      # 历史遗留代码；0.4.0 镜像仅烘入 connectors.mjs 与 http-adapters.mjs 两个兼容适配文件
+└── docs/                     # 初始化教程、架构导读、迁移、安全说明与截图
 ```
 
 </details>
 
 ## 参与贡献
 
-欢迎通过 **GitHub**（唯一 PR 源站；Gitee 仅作只读镜像）提交插件、Agent 驱动、场景模板、文档改进或真机实测反馈：
+欢迎通过 **GitHub**（唯一协作与 PR 源站；Gitee 仅作只读镜像）提交 Issue、Discussion、插件扩展、Agent 适配与文档改进：
 
-- [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md) · [架构导读（docs/architecture.md）](docs/architecture.md)
-- [社区行为准则（CODE_OF_CONDUCT.md）](CODE_OF_CONDUCT.md) · [安全漏洞私密上报（SECURITY.md）](SECURITY.md)
+- [贡献指南](CONTRIBUTING.md) · [英文贡献指南](CONTRIBUTING.en.md) · [架构导读](docs/architecture.md)
+- [社区行为准则](CODE_OF_CONDUCT.md) · [安全漏洞私密上报政策](SECURITY.md) · [安全设计说明](docs/security.md)
 
 ## License
 
