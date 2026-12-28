@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
@@ -119,8 +119,13 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
     validateStandaloneSecrets(standaloneHandshakeSecret, standaloneControlSecret, relayAgentToken);
   }
 
+  const dbDir = dirname(dbPath);
+  if (!existsSync(dbDir)) {
+    mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+    chmodSync(dbDir, 0o700);
+  }
   const db = openDatabase(dbPath, { initSchema: true });
-  const existingUsers = Number(
+  let existingUsers = Number(
     (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number } | undefined)?.n ?? 0
   );
   if (standaloneDesktop) {
@@ -150,6 +155,9 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
         standaloneDesktop: false,
         edition,
       });
+      existingUsers = Number(
+        (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number } | undefined)?.n ?? 0
+      );
     }
   }
 

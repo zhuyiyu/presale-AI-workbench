@@ -454,3 +454,32 @@ test('FIRST-06.005/011: two processes on one SQLite file allow one owner (manual
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('startup creates missing nested data dir as 0700 with 0600 deployer code, and legacy WB_INIT_ADMIN_USER seed skips deployer code file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-start-perms-'));
+  const dataDir = join(dir, 'nested', 'data');
+  const codePath = join(dataDir, 'bootstrap-deployer-code.txt');
+  try {
+    await withEnv(baseEnv(join(dataDir, 'test.sqlite'), false), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startListening();
+        assert.deepEqual([statSync(dataDir).mode & 0o777, statSync(codePath).mode & 0o777, countUsers(started.db)], [0o700, 0o600, 0]);
+        await started.shutdown(); started = null;
+      } finally { if (started) await started.shutdown(); }
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const legacyDir = mkdtempSync(join(tmpdir(), 'wb040-start-legacy-seed-'));
+  const legacyDbPath = join(legacyDir, 'nested', 'workbench.sqlite');
+  try {
+    await withEnv({ ...baseEnv(legacyDbPath, false), WB_INIT_ADMIN_USER: 'legacy_owner' }, async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startListening();
+        const status = await api(`http://127.0.0.1:${started.port}`, '/api/auth/bootstrap-status');
+        assert.deepEqual([countUsers(started.db), existsSync(join(legacyDir, 'nested', 'bootstrap-deployer-code.txt')), status.body.needsBootstrap, status.body.state], [1, false, false, 'initialized']);
+        await started.shutdown(); started = null;
+      } finally { if (started) await started.shutdown(); }
+    });
+  } finally { rmSync(legacyDir, { recursive: true, force: true }); }
+});

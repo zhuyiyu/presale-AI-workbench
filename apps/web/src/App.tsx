@@ -4,11 +4,14 @@ import {
   checkSidecarHealth,
   initialSidecarStatusState,
   isTauriDesktop,
+  openDesktopMainWindow,
   restartSidecar,
   transitionSidecarStatus,
 } from './lib/desktop';
 import { AssistantPanel } from './components/AssistantPanel';
+import { CloudPairingGuide } from './components/CloudPairingGuide';
 import { DailyShutdownModal } from './components/DailyShutdownModal';
+import { FirstUseOnboarding } from './components/FirstUseOnboarding';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import {
   AdminIcon,
@@ -131,6 +134,10 @@ function WorkbenchShell() {
     edition,
     standaloneDesktop,
     standaloneLockEnabled,
+    bootstrapGate,
+    dismissBootstrapGate,
+    completeBootstrap,
+    pairingRequired,
     actor,
     accountGeneration,
     capabilities,
@@ -250,6 +257,16 @@ function WorkbenchShell() {
         <div className="muted">正在连接个人工作台…</div>
       </main>
     );
+  }
+
+  if (pairingRequired) {
+    return <CloudPairingGuide variant="page" useCredentialStore onPaired={async (cfg) => {
+      const opened = await openDesktopMainWindow(cfg.serverUrl);
+      if (!opened && typeof window !== 'undefined') window.location.assign(cfg.serverUrl);
+    }} />;
+  }
+  if (!actor && bootstrapGate) {
+    return <FirstUseOnboarding status={bootstrapGate} onCompleted={completeBootstrap} onGoLogin={dismissBootstrapGate} />;
   }
 
   if (!actor) {

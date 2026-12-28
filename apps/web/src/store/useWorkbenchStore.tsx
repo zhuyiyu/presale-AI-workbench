@@ -28,8 +28,10 @@ import {
 } from './mutation-effects';
 import { getDesktopModeInfo, sendDesktopNotification } from '../lib/desktop';
 import { nextRecoveryDelayMs } from '../lib/assistant-job-recovery';
+import { resolveBootstrapEntry } from '../lib/onboarding-flow';
+import { loadWidgetConnectionAsync } from '../lib/offline/sync-queue';
 import { resolveStageTemplateEntries, stagesOfProjectType } from '@workbench/shared';
-import type { StageTemplateEntry } from '@workbench/shared';
+import type { BootstrapStatusResponse, StageTemplateEntry } from '@workbench/shared';
 import type {
   ActorCapabilities,
   AiJobPublicView,
@@ -193,6 +195,10 @@ interface WorkbenchContextValue {
   setStandaloneLockIssue: (issue: StandaloneLockIssue | null) => void;
   applyStandaloneLockState: (next: { enabled: boolean; configured: boolean }) => void;
   refreshAuthMode: (opts?: { rethrow?: boolean }) => Promise<void>;
+  bootstrapGate: BootstrapStatusResponse | null;
+  dismissBootstrapGate: () => void;
+  completeBootstrap: (result: { csrfToken?: string }) => Promise<void>;
+  pairingRequired: boolean;
   features: WorkbenchFeatures;
   actor: CurrentActor | null;
   capabilities: ActorCapabilities;
@@ -339,6 +345,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [booting, setBooting] = useState(true);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const clearLogoutError = useCallback(() => setLogoutError(null), []);
+  const [bootstrapGate, setBootstrapGate] = useState<BootstrapStatusResponse | null>(null);
+  const [pairingRequired, setPairingRequired] = useState(false);
   const [edition, setEdition] = useState<'personal' | 'enterprise'>('personal');
   const [standaloneDesktop, setStandaloneDesktop] = useState(false);
   const [standaloneLockEnabled, setStandaloneLockEnabled] = useState(false);
@@ -778,10 +786,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       let standaloneLocked = false;
       let hasStandaloneSecret = false;
       let isStandaloneShell = false;
+      let bootDesktopMode = 'web';
 
       // 1. In standalone desktop mode, install the local handshake header BEFORE any API call.
       try {
         const desktopInfo = await getDesktopModeInfo();
+        bootDesktopMode = desktopInfo.mode;
         if (desktopInfo.mode === 'standalone-sidecar') {
           isStandaloneShell = true;
           standaloneModeActive = true;
@@ -795,6 +805,22 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // browser mode / IPC unavailable
       }
+
+      const bootGen = accountGenerationRef.current;
+      const bootSignal = accountAbortRef.current.signal;
+
+      if (bootDesktopMode === 'cloud-thin') {
+        const persisted = await loadWidgetConnectionAsync({ useCredentialStore: true });
+        if (!active) return;
+        if (!persisted.serverUrl || !persisted.token || persisted.conflict) { setPairingRequired(true); setBooting(false); return; }
+      }
+      // 1b. First-use / recovery gate must run before any login or standalone auto-provision request.
+      try {
+        const status = await apiFetch<BootstrapStatusResponse>('/api/auth/bootstrap-status', { signal: bootSignal });
+        if (!active || bootGen !== accountGenerationRef.current) return;
+        if (resolveBootstrapEntry(status) !== 'login') { setActor(null); setBootstrapGate(status); setBooting(false); return; }
+        setBootstrapGate(null);
+      } catch { /* Offline/legacy server: fall through to the existing login flow. */ }
 
       // 2. Standalone desktop only: probe public auth mode + install local wb_session cookie.
       // Normal browsers call /api/auth/me directly and only probe /api/auth/mode when unauthenticated.
@@ -844,8 +870,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        const bootGen = accountGenerationRef.current;
-        const bootSignal = accountAbortRef.current.signal;
         const me = await apiFetch<{
           actor: CurrentActor;
           csrfToken?: string;
@@ -1405,6 +1429,25 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [clearPrivateState, makeCoordinator, refreshAll]
   );
 
+  const dismissBootstrapGate = useCallback(() => setBootstrapGate(null), []);
+  const completeBootstrap = useCallback(async (res: { csrfToken?: string }) => {
+    switchAccountIdentity();
+    const gen = accountGenerationRef.current;
+    const signal = accountAbortRef.current.signal;
+    if (res.csrfToken) setCsrfToken(res.csrfToken);
+    const me = await apiFetch<{ actor: CurrentActor; csrfToken?: string; edition?: 'personal' | 'enterprise'; features?: WorkbenchFeatures; capabilities?: ActorCapabilities }>('/api/auth/me', { signal });
+    if (gen !== accountGenerationRef.current) return;
+    setCsrfToken(me.csrfToken ?? res.csrfToken);
+    setEdition(me.edition ?? 'personal');
+    if (me.features) setFeatures(me.features);
+    setCapabilities(me.capabilities ?? DEFAULT_CAPABILITIES);
+    actorUserIdRef.current = me.actor?.userId ?? null;
+    setActor(me.actor);
+    setBootstrapGate(null);
+    if (typeof window !== 'undefined' && window.location.pathname === '/login') window.history.replaceState(null, '', '/');
+    await refreshAll();
+  }, [refreshAll, switchAccountIdentity]);
+
   const logout = useCallback(async () => {
     // Capture current CSRF header before bumping generation & clearing state.
     let logoutFailed = false;
@@ -1490,6 +1533,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setStandaloneLockIssue,
       applyStandaloneLockState,
       refreshAuthMode,
+      bootstrapGate,
+      dismissBootstrapGate,
+      completeBootstrap,
+      pairingRequired,
       features,
       actor,
       capabilities,
@@ -1579,6 +1626,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       standaloneLockIssue,
       applyStandaloneLockState,
       refreshAuthMode,
+      bootstrapGate,
+      dismissBootstrapGate,
+      completeBootstrap,
+      pairingRequired,
       features,
       actor,
       capabilities,

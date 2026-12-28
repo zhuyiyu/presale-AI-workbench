@@ -6,6 +6,7 @@ import {
   sortTasksByCriticalDate,
 } from '@workbench/shared';
 import { BrandLogoIcon, PinIcon } from '../components/Icons';
+import { CloudPairingGuide } from '../components/CloudPairingGuide';
 import { VoiceInputRow } from '../components/VoiceInput';
 import { fetchVoiceStatus, normalizeHttpOrigin, resolveApiTargetUrl, setCsrfToken, setStandaloneHandshake, setStandaloneMode, todayYmdLocal } from '../lib/api';
 import {
@@ -57,6 +58,7 @@ import {
   WIDGET_SAVE_FAILED_NOTICE,
   transitionVoiceUnconfiguredNotice,
 } from '../lib/widget-voice-notice';
+import { clearPairingBindingOnAuthRevoked } from '../lib/onboarding-flow';
 import type { DesktopNotificationPrefs, TaskItem, VoiceSttPublicView } from '../lib/types';
 
 const WIDGET_COLLAPSED_KEY = 'wb_v3_widget_collapsed';
@@ -94,8 +96,6 @@ export function WidgetView() {
   const desktopShell = isTauriDesktop();
   const [conn, setConn] = useState<WidgetConnectionConfig>({ serverUrl: '', token: '' });
   const [showConnectForm, setShowConnectForm] = useState(false);
-  const [connUrlDraft, setConnUrlDraft] = useState('');
-  const [connTokenDraft, setConnTokenDraft] = useState('');
   const [desktopMode, setDesktopMode] = useState<DesktopMode>('web');
   const [desktopReady, setDesktopReady] = useState(false);
   const [desktopModeConfirmed, setDesktopModeConfirmed] = useState(!desktopShell);
@@ -217,13 +217,22 @@ export function WidgetView() {
     setPendingCount(0);
   }, []);
 
+  const revokePairingBinding = useCallback(() => {
+    if (desktopMode === 'standalone-sidecar') return;
+    setConn({ serverUrl: '', token: '' });
+    void clearPairingBindingOnAuthRevoked(401, (cfg) =>
+      saveWidgetConnectionLocked(cfg, { useCredentialStore: desktopMode === 'cloud-thin' })
+    );
+  }, [desktopMode]);
+
   const invalidateWidgetAuth = useCallback(
     (
       notice?: string,
       opts?: {
         clearSharedIfMatches?: { origin: string; tenantId: string; userId: string; pairingVersion: string };
         clearSharedForOriginAndVersion?: { origin: string; pairingVersion: string };
-      }
+      },
+      authStatus?: number
     ) => {
       identityGenRef.current += 1;
       widgetAbortRef.current.abort();
@@ -245,15 +254,16 @@ export function WidgetView() {
           if (!res.writeResult.ok && res.writeResult.error) setStatusNotice(res.writeResult.error);
         });
       }
+      if (authStatus === 401) revokePairingBinding();
       setAuthRequired(true);
       if (notice) setStatusNotice(notice);
     },
-    [resetIdentityView]
+    [resetIdentityView, revokePairingBinding]
   );
 
   const invalidateWidgetAuthFor = useCallback(
-    (id: WidgetIdentityKey | null | undefined, notice?: string) => {
-      invalidateWidgetAuth(notice, { clearSharedIfMatches: buildClearMatcher(id) });
+    (id: WidgetIdentityKey | null | undefined, notice?: string, authStatus?: number) => {
+      invalidateWidgetAuth(notice, { clearSharedIfMatches: buildClearMatcher(id) }, authStatus);
     },
     [buildClearMatcher, invalidateWidgetAuth]
   );
@@ -310,15 +320,11 @@ export function WidgetView() {
       if (info.mode === 'standalone-sidecar') {
         // Never load or carry persisted cloud pairing URL/token in standalone sidecar mode.
         setConn({ serverUrl: '', token: '' });
-        setConnUrlDraft('');
-        setConnTokenDraft('');
         setDesktopReady(true);
       } else if (info.mode === 'cloud-thin') {
         void loadWidgetConnectionAsync({ useCredentialStore: true }).then((persisted) => {
           if (!active) return;
           setConn({ serverUrl: persisted.serverUrl, token: persisted.token });
-          setConnUrlDraft(persisted.serverUrl);
-          setConnTokenDraft(persisted.token);
           if (persisted.error) {
             setStatusNotice(persisted.error);
           }
@@ -334,8 +340,6 @@ export function WidgetView() {
       } else {
         const persisted = loadWidgetConnection();
         setConn(persisted);
-        setConnUrlDraft(persisted.serverUrl);
-        setConnTokenDraft(persisted.token);
         setDesktopReady(true);
       }
     });
@@ -464,7 +468,8 @@ export function WidgetView() {
               ? { clearSharedIfMatches: matcher }
               : currentOrigin && pairingVerAtStart
                 ? { clearSharedForOriginAndVersion: { origin: currentOrigin, pairingVersion: pairingVerAtStart } }
-                : undefined
+                : undefined,
+            r.status
           );
           return;
         }
@@ -646,7 +651,7 @@ export function WidgetView() {
       });
       if (gen !== identityGenRef.current) return;
       if (res.status === 401 || res.status === 403) {
-        invalidateWidgetAuthFor(activeId, WIDGET_AUTH_EXPIRED_NOTICE);
+        invalidateWidgetAuthFor(activeId, WIDGET_AUTH_EXPIRED_NOTICE, res.status);
         return;
       }
       if (!res.ok) {
@@ -716,7 +721,7 @@ export function WidgetView() {
       });
       if (gen !== identityGenRef.current) return;
       if (meRes.status === 401 || meRes.status === 403) {
-        invalidateWidgetAuthFor(activeId, '登录已过期，请重新登录');
+        invalidateWidgetAuthFor(activeId, '登录已过期，请重新登录', meRes.status);
         return;
       }
       if (!meRes.ok) {
@@ -903,7 +908,7 @@ export function WidgetView() {
           }),
           onEvent: handleSseEvent,
           onAuthError: () =>
-            invalidateWidgetAuthFor(identityRef.current, WIDGET_AUTH_EXPIRED_NOTICE),
+            invalidateWidgetAuthFor(identityRef.current, WIDGET_AUTH_EXPIRED_NOTICE, 401),
         });
       }, 600);
     }
@@ -1027,7 +1032,8 @@ export function WidgetView() {
         inFlightOpsRef.current.delete(op.idempotencyKey);
         invalidateWidgetAuthFor(
           activeId,
-          res.status === 401 ? WIDGET_AUTH_EXPIRED_NOTICE : WIDGET_FORBIDDEN_NOTICE
+          res.status === 401 ? WIDGET_AUTH_EXPIRED_NOTICE : WIDGET_FORBIDDEN_NOTICE,
+          res.status
         );
         return false;
       }
@@ -1468,65 +1474,35 @@ export function WidgetView() {
             <p className="muted small">请返回主窗口解锁或重启桌面端后再试。</p>
           </div>
         ) : (authRequired || showConnectForm) && desktopMode !== 'standalone-sidecar' ? (
-          <div className="widget-connect-box">
-            <strong>连接你的个人工作台</strong>
-            <p className="muted small">
-              填服务器地址与设置页生成的访问密钥。
-            </p>
-            <input
-              className="input input-sm"
-              aria-label="工作台服务器地址"
-              value={connUrlDraft}
-              onChange={(e) => setConnUrlDraft(e.target.value)}
-              placeholder="https://your-workbench.example.com"
-            />
-            <input
-              className="input input-sm"
-              aria-label="个人访问密钥"
-              type="password"
-              value={connTokenDraft}
-              onChange={(e) => setConnTokenDraft(e.target.value)}
-              placeholder="个人访问密钥 wba_..."
-            />
-            <div className="toolbar">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={desktopShell && !desktopModeConfirmed}
-                onClick={() => {
-                  if (desktopShell && (!desktopModeConfirmed || desktopMode === 'web')) {
-                    setStatusNotice(desktopModeError || '桌面模式未确认，请稍后重试');
-                    return;
-                  }
-                  const nextCfg = {
-                    serverUrl: connUrlDraft.trim().replace(/\/+$/, ''),
-                    token: connTokenDraft.trim(),
-                  };
-                  void saveWidgetConnectionLocked(nextCfg, {
-                    useCredentialStore: desktopMode === 'cloud-thin',
-                  }).then((saveRes) => {
-                    if (!saveRes.ok) {
-                      setStatusNotice(saveRes.error || '保存失败，请检查本地存储权限');
-                      return;
-                    }
-                    identityGenRef.current += 1;
-                    resetIdentityView();
-                    confirmedSnapshotRef.current = null;
-                    inFlightOpsRef.current.clear();
-                    setStatusNotice('');
-                    setConn(nextCfg);
-                    setShowConnectForm(false);
-                    setAuthRequired(false);
-                  });
-                }}
-              >
-                保存并连接
-              </button>
-              <a className="btn btn-sm" href="/login">
-                网页账号登录
-              </a>
-            </div>
-          </div>
+          <CloudPairingGuide
+            variant="widget"
+            initialServerUrl={conn.serverUrl}
+            initialToken={conn.token}
+            useCredentialStore={desktopMode === 'cloud-thin'}
+            onPaired={(nextCfg, user) => {
+              identityGenRef.current += 1;
+              resetIdentityView();
+              confirmedSnapshotRef.current = null;
+              inFlightOpsRef.current.clear();
+              setStatusNotice(`已连接到 ${user.displayName || user.username}（${user.username}）`);
+              setConn(nextCfg);
+              setShowConnectForm(false);
+              setAuthRequired(false);
+            }}
+            onCancel={() => {
+              if (conn.serverUrl || conn.token) setShowConnectForm(false);
+            }}
+            onUnpair={() => {
+              identityGenRef.current += 1;
+              resetIdentityView();
+              confirmedSnapshotRef.current = null;
+              inFlightOpsRef.current.clear();
+              setStatusNotice('已解除本机配对，云端账号和数据不受影响');
+              setConn({ serverUrl: '', token: '' });
+              setAuthRequired(true);
+              setShowConnectForm(true);
+            }}
+          />
         ) : (
           /* Scrollable Body */
           <div className="widget-body">
