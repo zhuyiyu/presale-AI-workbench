@@ -296,6 +296,7 @@ def _old_public_contributions(existing, old_db, feeds):
             for row in state["rows"]:
                 if _valid_row(row):
                     cache_owners[row["id"]] = name
+    search_names = [spec[0] for spec in feeds if spec[0] == "主动搜索"]
     for item in existing.get("items", []):
         rid = item["id"]
         src = item.get("source")
@@ -303,6 +304,13 @@ def _old_public_contributions(existing, old_db, feeds):
             contrib[src][rid] = item
         elif rid in id_to_pub_src:
             contrib[id_to_pub_src[rid]][rid] = item
+        elif item.get("channel") == "搜索" and len(search_names) == 1:
+            # Legacy snapshots lack _published_sources and search rows carry the
+            # site domain as source (collect.py:167), so rebuild ownership from
+            # the channel marker against the configured search source.
+            contrib[search_names[0]][rid] = item
+        elif item.get("channel") == "搜索":
+            unattributed[rid] = item
         elif isinstance(src, str) and src.strip():
             continue
         elif rid in cache_owners:

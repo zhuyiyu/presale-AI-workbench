@@ -18,6 +18,10 @@ def row(name, n, at, title=None, body=None, url=None):
     r = c.item(name, c.A if name == "A" else c.D, title or f"{name}-{n}", url or f"https://example.org/{name.lower()}/{n}", c.stamp(at - 100), f"ex-{n}", body or f"body-{n}")
     assert r is not None; return r
 
+def search_row(n, at):
+    r = c.item("example.org", c.A, f"搜索-{n}", f"https://example.org/s/{n}", c.stamp(at - 100), f"ex-{n}", f"body-{n}", ch="搜索")
+    assert r is not None; return r
+
 def files_state(root, feed):
     return tuple((p.exists(), p.read_bytes() if p.exists() else None) for p in (root / "sources.json", feed / "current.json", root / "pending"))
 
@@ -233,6 +237,52 @@ class LocalRecoveryTest(unittest.TestCase):
                 with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
                 pull.assert_not_called()
             self.assertEqual((files_state(root, feed), stat.S_IMODE(os.stat(feed).st_mode)), (before, 0o700))
+
+    def test_legacy_search_cache_kept_when_search_skipped_and_refuses_on_shrink(self):
+        t10, t11 = ts(10), ts(11)
+        feeds = [FEEDS[0], ("主动搜索", c.A, 480, "")]
+        def legacy_state(rows_map):
+            return {name: {"rows": rows, "error": "", "time": t10, "ok": t10, "fail": 0} for name, rows in rows_map.items()}
+        legacy_rows = {"A": [row("A", n, t10) for n in (1, 2, 3)], "主动搜索": [search_row(n, t10) for n in (1, 2, 3)]}
+        legacy_snap = {"updatedAt": c.stamp(t10), "errors": [], "items": [
+            {k: v for k, v in r.items() if k in local.PUBLIC_FIELDS} for r in legacy_rows["A"] + legacy_rows["主动搜索"]
+        ]}
+        def write_legacy(dir_root, dir_feed, rows_map):
+            dir_root.mkdir(); dir_feed.mkdir()
+            (dir_root / "sources.json").write_text(json.dumps(legacy_state(rows_map), ensure_ascii=False))
+            (dir_feed / "current.json").write_text(json.dumps(legacy_snap, ensure_ascii=False))
+        def fake_pull(spec):
+            return spec[0], (legacy_rows["A"] if spec[0] == "A" else []), ""
+        with tempfile.TemporaryDirectory() as t:
+            root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
+            write_legacy(root, feed, legacy_rows)
+            with env(root, feed, feeds, fake_pull, t11, search="") as pull:
+                snap = local.run_local(tick=True)
+            self.assertEqual(pull.call_count, 2)
+            self.assertEqual((snap["errors"], [x["id"] for x in snap["items"]]), ([], [x["id"] for x in legacy_snap["items"]]))
+            db = json.loads((root / "sources.json").read_text())
+            self.assertEqual([x["id"] for x in db["主动搜索"]["rows"]], [x["id"] for x in legacy_rows["主动搜索"]])
+            self.assertEqual(db["_published_sources"]["主动搜索"], [x["id"] for x in legacy_rows["主动搜索"]])
+
+        with tempfile.TemporaryDirectory() as t:
+            root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
+            write_legacy(root, feed, {"A": legacy_rows["A"], "主动搜索": [search_row(1, t10), search_row(1, t10), search_row(3, t10)]})
+            before = files_state(root, feed)
+            with env(root, feed, feeds, fake_pull, t11, search=""):
+                with self.assertRaises(local.LocalCollectError) as ctx:
+                    local.run_local(tick=True)
+            self.assertIn("coverage", str(ctx.exception))
+            self.assertEqual(files_state(root, feed), before)
+
+        with tempfile.TemporaryDirectory() as t:
+            root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
+            write_legacy(root, feed, {"A": legacy_rows["A"]})
+            before = files_state(root, feed)
+            with env(root, feed, feeds, fake_pull, t11, search=""):
+                with self.assertRaises(local.LocalCollectError) as ctx:
+                    local.run_local(tick=True)
+            self.assertIn("coverage", str(ctx.exception))
+            self.assertEqual(files_state(root, feed), before)
 
 
 if __name__ == "__main__":
