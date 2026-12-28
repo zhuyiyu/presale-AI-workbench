@@ -43,6 +43,9 @@ COPY --chown=1000:1000 cli/wb.mjs /app/cli/wb.mjs
 COPY --chown=1000:1000 skills/agent-workbench /app/skills/agent-workbench
 COPY --chown=1000:1000 plugins/mcp-bridge/wb-mcp.mjs /app/plugins/mcp-bridge/wb-mcp.mjs
 COPY --chown=1000:1000 app/connectors.mjs app/http-adapters.mjs /app/legacy/
+# Optional independent relay agent worker (Node 22 built-ins only; outbound HTTP, no ports).
+COPY --chown=1000:1000 channels/agent-worker /app/channels/agent-worker
+RUN chmod 755 /app/channels/agent-worker/worker.mjs
 
 USER 1000:1000
 EXPOSE 8080
