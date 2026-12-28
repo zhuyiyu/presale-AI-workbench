@@ -10,6 +10,13 @@ export function pendingQuoteValid(pending: PendingQuote | null, currentGeneratio
   if (!pending || pending.generation !== currentGeneration) return false;
   return pending.source === null || isSourceCurrent(pending.source);
 }
+export function shouldClearResidualSelection(active: { tagName?: string; isContentEditable?: boolean } | null, hasRange: boolean): boolean {
+  if (!hasRange) return false;
+  if (!active) return true;
+  const tag = (active.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+  return active.isContentEditable !== true;
+}
 function selectionBoundingRect(sel: Selection): SelectionRect | null {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (let i = 0; i < sel.rangeCount; i += 1) {
@@ -29,6 +36,7 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
   const pendingRef = useRef<PendingQuote | null>(null);
   pendingRef.current = pending;
   const quoteGenerationRef = useRef(quoteContextGeneration); quoteGenerationRef.current = quoteContextGeneration;
+  const prevQuoteGenerationRef = useRef(quoteContextGeneration);
   const isSourceCurrentRef = useRef(isQuoteSourceCurrent); isSourceCurrentRef.current = isQuoteSourceCurrent;
   const invalidateQuoteContextRef = useRef(invalidateQuoteContext); invalidateQuoteContextRef.current = invalidateQuoteContext;
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -104,8 +112,19 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
     ];
     return () => offs.forEach((off) => off());
   }, [actor, resolveLive, applyVerdict, dismiss, revokePending]);
-  // 统一上下文代次/来源版本变化使待应用浮条立即失效并清除选区关联；pending 时按视口防裁切定位
+  // 统一上下文代次/来源版本变化使待应用浮条立即失效并清除选区关联；即使 pending 已被 Escape 关闭，代次切换仍独立撤销残留 DOM 选区。
   useEffect(() => {
+    const generationChanged = prevQuoteGenerationRef.current !== quoteContextGeneration;
+    prevQuoteGenerationRef.current = quoteContextGeneration;
+    if (generationChanged) {
+      setPending(null);
+      const sel = window.getSelection();
+      const hasRange = Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.toString().trim());
+      if (shouldClearResidualSelection(document.activeElement as HTMLElement | null, hasRange)) {
+        sel?.removeAllRanges();
+      }
+      return;
+    }
     if (!pending || pendingQuoteValid(pending, quoteContextGeneration, isQuoteSourceCurrent)) return;
     if (pending.source && !isQuoteSourceCurrent(pending.source)) invalidateQuoteContext();
     setPending(null); window.getSelection()?.removeAllRanges();

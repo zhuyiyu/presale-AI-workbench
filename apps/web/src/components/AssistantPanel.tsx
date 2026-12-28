@@ -522,6 +522,7 @@ export function AssistantPanel() {
     clearQuoteChip,
     quoteContextGeneration,
     isQuoteSourceCurrent,
+    recordQuoteSourceMeta,
     assistantDraftPrefill,
     setAssistantDraftPrefill,
     assistantAutoSend,
@@ -574,6 +575,8 @@ export function AssistantPanel() {
   const [editFields, setEditFields] = useState<Record<string, string>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
   const historyLoadSeqRef = useRef(0);
+  const historyRequestRef = useRef(0);
+  const activeRequestRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -648,7 +651,7 @@ export function AssistantPanel() {
     earlyTerminalRef.current.clear();
     historyLoadSeqRef.current += 1;
     recoveryRef.current?.reset();
-    return () => { generation.current++; request.current++; };
+    return () => { generation.current++; request.current++; historyRequestRef.current++; activeRequestRef.current++; };
   }, [accountKey, selectedProjectId, effectiveScopeId]);
 
   // 引用发送上下文：账号/会话/视图/项目/业务焦点/代次绑定；统一代次变化即清提示并丢弃晚到回调。
@@ -658,7 +661,7 @@ export function AssistantPanel() {
   const quoteChipRef = useRef<QuoteChipState | null>(null);
   quoteChipRef.current = quoteChip;
   useEffect(() => {
-    setJobNotice(null); request.current += 1; setSending(false); setActiveJob(null);
+    setJobNotice(null); setSending(false); setActiveJob(null);
     optimisticDraftRef.current = null; submittingScopeRef.current = null;
   }, [quoteContextGeneration]);
   // 应用引用后聚焦助手输入框（保留已有草稿，绝不覆盖、绝不自动提交）
@@ -735,7 +738,7 @@ export function AssistantPanel() {
       setMessages([]);
       return;
     }
-    const initial = request.current;
+    const initial = historyRequestRef.current;
     const historySeq = ++historyLoadSeqRef.current;
     let active = true;
     void (async () => {
@@ -743,11 +746,11 @@ export function AssistantPanel() {
         const res = await apiFetch<{ messages: ChatMessageItem[] }>(
           `/api/ai/chat?scopeId=${encodeURIComponent(effectiveScopeId)}`
         );
-        if (shouldApplyHistoryLoad(active, initial, request.current, historySeq, historyLoadSeqRef.current)) {
+        if (shouldApplyHistoryLoad(active, initial, historyRequestRef.current, historySeq, historyLoadSeqRef.current)) {
           setMessages(res.messages);
         }
       } catch {
-        if (shouldApplyHistoryLoad(active, initial, request.current, historySeq, historyLoadSeqRef.current)) {
+        if (shouldApplyHistoryLoad(active, initial, historyRequestRef.current, historySeq, historyLoadSeqRef.current)) {
           setMessages([]);
         }
       }
@@ -755,7 +758,7 @@ export function AssistantPanel() {
     return () => {
       active = false;
     };
-  }, [effectiveScopeId, actor?.userId, selectedProjectId, chatEnabled]);
+  }, [effectiveScopeId, actor?.userId, accountGeneration, selectedProjectId, chatEnabled]);
 
   const adoptJobFromView = useCallback((job: AiJobPublicView, scopeId: string) => {
     if (job.status !== 'queued' && job.status !== 'running') return;
@@ -1026,13 +1029,13 @@ export function AssistantPanel() {
     if (!actor?.userId || !chatEnabled) return;
     let disposed = false;
     const scope = effectiveScopeId;
-    const requestAtStart = request.current;
+    const requestAtStart = activeRequestRef.current;
     void (async () => {
       try {
         const res = await apiFetch<{ ok: true; job: AiJobPublicView | null }>(
           `/api/ai/jobs/active?scopeId=${encodeURIComponent(scope)}`
         );
-        if (disposed || requestAtStart !== request.current) return;
+        if (disposed || requestAtStart !== activeRequestRef.current) return;
         if (res.job && (res.job.status === 'queued' || res.job.status === 'running')) {
           adoptJobFromView(res.job, scope);
         }
@@ -1043,7 +1046,7 @@ export function AssistantPanel() {
     return () => {
       disposed = true;
     };
-  }, [actor?.userId, chatEnabled, effectiveScopeId, selectedProjectId, adoptJobFromView]);
+  }, [actor?.userId, chatEnabled, effectiveScopeId, selectedProjectId, accountGeneration, adoptJobFromView]);
 
   // Subscribe to live AI job SSE events + reconnect + visibilitychange targeted lookup.
   useEffect(() => {
@@ -1367,6 +1370,7 @@ export function AssistantPanel() {
       const preview = message || '[发送了图片/附件]';
       // Capture full draft BEFORE clearing inputs so early terminal failures can restore it.
       optimisticDraftRef.current = { content: preview, images, texts, refProjectIds: refs, quoteRef };
+      if (sendQuote?.source) recordQuoteSourceMeta(sendQuote.source, submitContext.generation);
       if (override?.failedTempId) setFailedDrafts((prev) => prev.filter((x) => x.tempId === failedId));
       if (withAttachments && !fromRetry) {
         setInput('');
@@ -1435,6 +1439,8 @@ export function AssistantPanel() {
       // 来源无法确认（服务端 422）：中性提示、保留/回填可编辑问题，严禁静默去掉引用自动重发
       const unverified = resolveQuoteSourceUnverified(err, message);
       if (unverified) {
+        const unverifiedSource = sendQuote?.source ?? quoteChipRef.current?.source;
+        if (unverifiedSource) recordQuoteSourceMeta(unverifiedSource, submitContext.generation);
         setSending(false); setJobNotice(unverified.notice); setInput(unverified.prefill); clearQuoteChip(); composerTextareaRef.current?.focus();
         return;
       }

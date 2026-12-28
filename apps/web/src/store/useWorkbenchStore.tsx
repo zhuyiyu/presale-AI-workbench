@@ -231,6 +231,7 @@ interface WorkbenchContextValue {
   isQuoteSourceCurrent: (source: QuoteSourceDescriptor | null) => boolean;
   applyQuoteChip: (input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => void;
   clearQuoteChip: () => void;
+  recordQuoteSourceMeta: (source: QuoteSourceDescriptor, generation: number) => void;
   assistantDraftPrefill: string;
   setAssistantDraftPrefill: (text: string) => void;
   assistantFocusRound: AssistantFocusRound | null;
@@ -316,6 +317,11 @@ export function quoteSourceVersionMatches(source: QuoteSourceDescriptor | null, 
     : (source.entityType === 'task' ? slices.tasks ?? [] : source.entityType === 'note' ? slices.notes ?? [] : slices.projects ?? []).find((x) => x.id === source.entityId);
   return !hit || hit.version === source.version;
 }
+export interface QuoteSourceMeta { source: QuoteSourceDescriptor; contextKey: string; generation: number }
+export function quoteSourceMetaVersionChanged(meta: QuoteSourceMeta | null, contextKey: string, slices: QuoteVersionSlices): boolean {
+  if (!meta || meta.contextKey !== contextKey) return false;
+  return !quoteSourceVersionMatches(meta.source, slices);
+}
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
@@ -394,6 +400,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [reviewEditMode, setReviewEditMode] = useState(false);
   const [quoteChip, setQuoteChip] = useState<QuoteChipState | null>(null);
   const [quoteContextGeneration, setQuoteContextGeneration] = useState(0);
+  const [lastQuoteSourceMeta, setLastQuoteSourceMeta] = useState<QuoteSourceMeta | null>(null);
   const [assistantDraftPrefill, setAssistantDraftPrefill] = useState('');
   const [assistantFocusRound, setAssistantFocusRound] = useState<AssistantFocusRound | null>(null);
   const [globalModal, setGlobalModal] = useState<GlobalModalId>(null);
@@ -453,10 +460,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const loadedSlicesRef = useRef<Set<string>>(new Set());
   const quoteContextGenerationRef = useRef(0);
   const quoteApplySeqRef = useRef(0);
+  const quoteContextKeyRef = useRef('');
   const quoteVersionSlicesRef = useRef<QuoteVersionSlices>({ tasks, events, notes, projects });
   quoteVersionSlicesRef.current = { tasks, events, notes, projects };
   const invalidateQuoteContext = useCallback(() => {
-    quoteContextGenerationRef.current += 1; setQuoteContextGeneration(quoteContextGenerationRef.current); setQuoteChip(null);
+    quoteContextGenerationRef.current += 1; setQuoteContextGeneration(quoteContextGenerationRef.current); setQuoteChip(null); setLastQuoteSourceMeta(null);
+  }, []);
+  const recordQuoteSourceMeta = useCallback((source: QuoteSourceDescriptor, generation: number) => {
+    setLastQuoteSourceMeta({ source, contextKey: quoteContextKeyRef.current, generation });
   }, []);
   const isQuoteSourceCurrent = useCallback((source: QuoteSourceDescriptor | null) => quoteSourceVersionMatches(source, quoteVersionSlicesRef.current), []);
   // 统一权威上下文键：账号/会话范围/视图/项目/业务焦点；切换即递增代次并清空引用芯片。
@@ -465,16 +476,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     userId: actor?.userId ?? null, accountGeneration, effectiveScopeId, view: activeView, projectId: selectedProjectId,
     focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null,
   });
+  quoteContextKeyRef.current = quoteContextKey;
   const prevQuoteContextKeyRef = useRef(quoteContextKey);
   useEffect(() => {
     if (prevQuoteContextKeyRef.current === quoteContextKey) return;
     prevQuoteContextKeyRef.current = quoteContextKey;
     invalidateQuoteContext();
   }, [quoteContextKey, invalidateQuoteContext]);
-  // 来源版本变化同样递增统一代次（清浮条/芯片/提示并丢弃晚到回调）。
+  // 来源版本变化同样递增统一代次（清浮条/芯片/提示并丢弃晚到回调）；芯片已清理时仍按最近记录来源核验版本。
   useEffect(() => {
     if (quoteChip && quoteEntityVersionChanged(quoteChip, { tasks, events, notes, projects })) invalidateQuoteContext();
-  }, [tasks, events, notes, projects, quoteChip, invalidateQuoteContext]);
+    else if (quoteSourceMetaVersionChanged(lastQuoteSourceMeta, quoteContextKey, { tasks, events, notes, projects })) {
+      setLastQuoteSourceMeta(null);
+      invalidateQuoteContext();
+    }
+  }, [tasks, events, notes, projects, quoteChip, lastQuoteSourceMeta, quoteContextKey, invalidateQuoteContext]);
   const applyQuoteChip = useCallback((input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => {
     quoteApplySeqRef.current += 1;
     setQuoteChip({
@@ -731,6 +747,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setEodReadyNotice(null);
     setVoiceStatus(DEFAULT_VOICE_STATUS);
     setQuoteChip(null);
+    setLastQuoteSourceMeta(null);
     quoteContextGenerationRef.current += 1;
     setQuoteContextGeneration(quoteContextGenerationRef.current);
     setAssistantDraftPrefill('');
@@ -1610,6 +1627,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       isQuoteSourceCurrent,
       applyQuoteChip,
       clearQuoteChip,
+      recordQuoteSourceMeta,
       assistantDraftPrefill,
       setAssistantDraftPrefill,
       assistantFocusRound,
@@ -1702,6 +1720,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       isQuoteSourceCurrent,
       applyQuoteChip,
       clearQuoteChip,
+      recordQuoteSourceMeta,
       assistantDraftPrefill,
       assistantFocusRound,
       globalModal,

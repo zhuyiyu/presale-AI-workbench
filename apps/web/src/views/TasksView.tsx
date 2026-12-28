@@ -1,11 +1,39 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FollowupDraftModal } from '../components/FollowupDraftModal';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { addDaysYmdLocal, todayYmdLocal } from '../lib/api';
+import { quoteBodyAttrs } from '../lib/selection-quote';
 import type { ProjectItem, TaskItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
 const PRIORITY_RANK: Record<string, number> = { 高: 0, 中: 1, 低: 2 };
+
+function useSelectionDragGuard(): () => boolean {
+  const dragRef = useRef(false);
+  const downRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      downRef.current = { x: e.clientX, y: e.clientY };
+      dragRef.current = false;
+    };
+    const onUp = (e: MouseEvent) => {
+      const start = downRef.current;
+      downRef.current = null;
+      if (!start) return;
+      const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4;
+      const sel = window.getSelection();
+      dragRef.current = moved && Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.toString().trim());
+      if (dragRef.current) window.setTimeout(() => { dragRef.current = false; }, 250);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('mouseup', onUp, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('mouseup', onUp, true);
+    };
+  }, []);
+  return () => dragRef.current;
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -337,6 +365,13 @@ export function TasksView() {
     () => new Map(projects.map((p) => [p.id, p.name])),
     [projects]
   );
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const isSelectionDragClick = useSelectionDragGuard();
+
+  const hasNonEmptySelection = () => {
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+  };
 
   const pickedIds = useMemo(
     () => new Set(tasks.filter((t) => t.pinned_top3_date === today).map((t) => t.id)),
@@ -447,7 +482,8 @@ export function TasksView() {
     const { showProject = true, showFocusPin = true } = opts;
     const isDone = t.status === 'done';
     const pid = t.project_id || '';
-    const projName = pid ? projectNameMap.get(pid) ?? '' : '';
+    const proj = pid ? projectMap.get(pid) ?? null : null;
+    const projName = proj?.name ?? (pid ? projectNameMap.get(pid) ?? '' : '');
     const dateMeta = isDone
       ? {
           text: t.completed_at ? shortDate(t.completed_at.slice(0, 10), today) : '已完成',
@@ -472,6 +508,7 @@ export function TasksView() {
         key={t.id}
         data-entity-id={t.id}
         data-task-id={t.id}
+        data-quote-boundary="true"
         className={`task-row task-row-v2 hover-host${isDone ? ' is-done' : ''}${rowUrgencyClass}${
           highlightedId === t.id ? ' pulse-highlight' : ''
         }`}
@@ -498,7 +535,14 @@ export function TasksView() {
 
         <div className="task-main">
           <div className="task-title-line">
-            <span className="task-title clickable-title" onClick={() => setEditingTask(t)}>
+            <span
+              className="task-title clickable-title"
+              {...quoteBodyAttrs({ entityType: 'task', entityId: t.id, projectId: t.project_id ?? null, field: 'title', version: t.version })}
+              onClick={() => {
+                if (isSelectionDragClick()) return;
+                setEditingTask(t);
+              }}
+            >
               {t.title || '未命名任务'}
             </span>
             {t.priority === '高' && !isDone ? (
@@ -527,10 +571,19 @@ export function TasksView() {
                 <button
                   type="button"
                   className="task-proj-ref"
-                  onClick={() => openProject(pid)}
+                  onClick={() => {
+                    if (hasNonEmptySelection()) return;
+                    openProject(pid);
+                  }}
                 >
                   <i className={`proj-dot ${pdotClass(pid)}`} aria-hidden="true" />
-                  <span>{projName}</span>
+                  {proj ? (
+                    <span {...quoteBodyAttrs({ entityType: 'project', entityId: proj.id, projectId: proj.id, field: 'name', version: proj.version })}>
+                      {projName}
+                    </span>
+                  ) : (
+                    <span>{projName}</span>
+                  )}
                 </button>
               ) : (
                 <span className="task-proj-ref is-none">

@@ -202,6 +202,7 @@ async function main() {
   const M = {
     isoTask: 'ISO-TASK-LIST-777001', isoNote: 'ISO-NOTE-777002', isoProject: '隔离项目ISO-PRJ-777000',
     isoProgress: 'SUMMARY-iso-ABCDE123456789', isoMulti: 'ISOMULTI777777', normTask: 'NORM-TASK-777009',
+    normEvent: 'NORM-EVENT-777010', normLoc: 'NORM-LOC-777011', normNote: 'NORM-EVENT-NOTE-777012',
   };
   const accountA = { username: 'wb040_alpha', password: 'SyntheticPass!040' };
   const accountB = { username: 'wb040_beta', password: 'SyntheticPass!040' };
@@ -249,8 +250,9 @@ async function main() {
     seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm', ?, '普通项目NORM-PRJ-777008', '合成普通客户', 'SUMMARY-norm-XYZ987654321', '普通项目下一步', 'active', 'shared', 'normal', ?, ?)`, userIdA, ts, ts);
     seed(`INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('p_norm', ?, 'viewer', ?)`, userIdB, ts);
     seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_iso_list', ?, 'p_iso', ?, 'todo', '高', ?, ?, ?, ?)`, userIdA, M.isoTask, TODAY, TODAY, ts, ts);
-    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, created_at, updated_at) VALUES ('t_norm_list', ?, 'p_norm', ?, 'todo', '中', ?, ?, ?)`, userIdA, M.normTask, TODAY, ts, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_norm_list', ?, 'p_norm', ?, 'todo', '中', ?, ?, ?, ?)`, userIdA, M.normTask, TODAY, TODAY, ts, ts);
     seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, all_day, created_at, updated_at) VALUES ('e_iso_allday', ?, 'p_iso', ?, ?, ?, 1, ?, ?)`, userIdA, M.isoMulti, TODAY, DAY2, ts, ts);
+    seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, location, note, created_at, updated_at) VALUES ('e_norm_today', ?, 'p_norm', ?, ?, ?, '09:00', '10:00', 0, ?, ?, ?, ?)`, userIdA, M.normEvent, TODAY, TODAY, M.normLoc, M.normNote, ts, ts);
     seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_iso', ?, 'p_iso', '其他', ?, 0, ?, ?)`, userIdA, M.isoNote, ts, ts);
     db.close();
     // 2) 重启绑定合成账号甲为 relay owner，启动回环助手。
@@ -303,6 +305,13 @@ async function main() {
       const rect = await findVisibleTextRect(page, marker);
       return rect ? { rect, overshootRight, targetKind } : null;
     };
+    const quoteTarget = (marker, selector, targetKind) => async () => {
+      const loc = page.locator(selector).filter({ hasText: marker }).first();
+      await loc.waitFor({ state: 'visible', timeout: 8000 });
+      await loc.scrollIntoViewIfNeeded();
+      const box = await loc.boundingBox();
+      return box ? { rect: { ...box, width: Math.max(16, box.width * 0.8) }, overshootRight: false, targetKind } : null;
+    };
     const scenarios = [
       {
         id: 'month-cross-day', label: '日历月视图跨天全天条', marker: M.isoMulti, isolated: true,
@@ -319,23 +328,38 @@ async function main() {
           const box = await title.boundingBox();
           if (!box || !barBox) return null;
           // 复现第二轮轨迹：从标题内按下，向右拖到条右界外（14 步）。
-          return { rect: { x: box.x, y: box.y, width: box.width, height: box.height, startX: box.x + 2, endX: barBox.x + barBox.width + 12 }, targetKind: 'cal-multiday-title' };
+          return { rect: { x: box.x, y: box.y, width: box.width, height: box.height, startX: box.x + 10, endX: barBox.x + barBox.width + 12 }, targetKind: 'cal-multiday-title' };
         },
       },
-      { id: 'tasks-list', label: '全部任务标题', marker: M.isoTask, isolated: true, prepare: async () => goView('全部任务'), target: textTarget(M.isoTask, 'task-title', true) },
+      { id: 'tasks-list', label: '全部任务标题', marker: M.isoTask, isolated: true, dragNoEdit: true, prepare: async () => goView('全部任务'), target: textTarget(M.isoTask, 'task-title', true) },
       {
-        id: 'today-focus', label: '今日聚焦任务文字', marker: M.isoTask, isolated: true,
+        id: 'today-focus', label: '今日聚焦任务项目文字', marker: M.isoProject, isolated: true, dragNoEdit: true,
         prepare: async () => goView('今日聚焦'),
-        target: async () => {
-          const proj = await findVisibleTextRect(page, M.isoProject);
-          if (proj) return { rect: proj, targetKind: 'today-task-project' };
-          const rect = await findVisibleTextRect(page, M.isoTask);
-          return rect ? { rect, targetKind: 'today-task-title' } : null;
-        },
+        target: quoteTarget(M.isoProject, '.focus-item [data-quote-entity-type="project"]', 'today-task-project'),
+      },
+      {
+        id: 'today-focus-task', label: '今日聚焦任务标题', marker: M.isoTask, isolated: true, dragNoEdit: true,
+        prepare: async () => goView('今日聚焦'),
+        target: quoteTarget(M.isoTask, '.focus-item [data-quote-entity-type="task"]', 'today-task-title'),
+      },
+      {
+        id: 'today-focus-normal', label: '今日聚焦普通任务对照', marker: M.normTask, isolated: false, dragNoEdit: true,
+        prepare: async () => goView('今日聚焦'),
+        target: quoteTarget(M.normTask, '.focus-item [data-quote-entity-type="task"]', 'today-normal-task-title'),
+      },
+      {
+        id: 'today-timeline', label: '今日时间线隔离日程标题', marker: M.isoMulti, isolated: true,
+        prepare: async () => goView('今日聚焦'),
+        target: quoteTarget(M.isoMulti, '.timeline-item [data-quote-entity-type="event"]', 'today-timeline-title'),
+      },
+      {
+        id: 'today-timeline-normal', label: '今日时间线普通日程地点对照', marker: M.normLoc, isolated: false,
+        prepare: async () => goView('今日聚焦'),
+        target: quoteTarget(M.normLoc, '.timeline-item [data-quote-entity-type="event"]', 'today-timeline-location'),
       },
       { id: 'notes', label: '随手记内容', marker: M.isoNote, isolated: true, prepare: async () => goView('随手记'), target: textTarget(M.isoNote, 'note-text') },
       { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, prepare: async () => goView('项目'), target: textTarget(M.isoProgress, 'project-progress') },
-      { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
+      { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, dragNoEdit: true, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
     ];
     async function runCell(scenario, entry) {
       const question = `wb040-${scenario.id}-${entry} 测试提问`;
@@ -357,8 +381,13 @@ async function main() {
       }
       const selected = (await dragRect(page, target.rect, target.overshootRight)).trim();
       cell.selected = selected;
+      cell.editModalOpened = (await page.locator('.modal-backdrop[role="dialog"]').count()) > 0;
+      if (selected && cell.editModalOpened && scenario.dragNoEdit) {
+        cell.status = 'fail-drag-opened-editor';
+        results.cells.push(cell);
+        return cell;
+      }
       if (!selected) {
-        cell.editModalOpened = (await page.locator('.modal-backdrop[role="dialog"]').count()) > 0;
         cell.status = 'unverified-empty-selection';
         results.cells.push(cell);
         return cell;

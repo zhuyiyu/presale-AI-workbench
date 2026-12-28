@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+/**
+ * wb-040 事项16 片4a 真实无头 Chromium 交互验收（本地 API 回环 + 打包前端）。
+ * 覆盖：切会话延迟响应历史/活动任务恢复、503 切页往返重试仅回填、422 同页草稿保留不重发、
+ * Escape 关浮条后切会话清理 DOM 选区、任务标题拖选不误开编辑窗与单击编辑保存。
+ * 用法：npm run build:api && npm run build:web && node scripts/wb040-selection-s4a-interactive-check.mjs [--out-dir=...]
+ */
+import { spawn } from 'node:child_process';
+import { randomBytes, scryptSync } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const outArg = process.argv.slice(2).find((a) => a.startsWith('--out-dir='));
+const OUT_DIR = resolve(outArg ? outArg.slice('--out-dir='.length) : '/tmp/opencode/wb040-selection-s4a-interactive');
+const RUNTIME_DIR = join(OUT_DIR, 'runtime');
+const NEUTRAL_NOTICE = '无法确认选文来源，请重新选择。';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hashPwd = (pwd) => {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(pwd, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `scrypt$16384$8$1$${salt}$${derived}`;
+};
+const getFreePort = () => new Promise((res, rej) => {
+  const srv = createNetServer(); srv.once('error', rej);
+  srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close((e) => (e ? rej(e) : res(port))); });
+});
+function cleanEnv(extra = {}) {
+  const home = join(RUNTIME_DIR, 'home'); const tmp = join(RUNTIME_DIR, 'tmp');
+  mkdirSync(home, { recursive: true }); mkdirSync(tmp, { recursive: true });
+  return { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', HOME: home, TMPDIR: tmp, ...extra };
+}
+async function waitFor(baseUrl, pred, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { const res = await fetch(`${baseUrl}/health`); if (res.ok && (await pred(await res.json()))) return true; } catch { /* retry */ }
+    await sleep(200);
+  }
+  throw new Error(`timeout waiting health ${baseUrl}`);
+}
+async function dragRect(page, rect, overshootRight = false) {
+  if (!rect || rect.width < 8 || rect.height < 4) throw new Error(`invalid rect: ${JSON.stringify(rect)}`);
+  const y = rect.y + rect.height / 2;
+  const startX = rect.x + 2;
+  const endX = overshootRight ? rect.x + rect.width + 12 : rect.x + Math.max(20, rect.width - 2);
+  await page.mouse.move(startX, y); await page.mouse.down();
+  await page.mouse.move(endX, y, { steps: 12 }); await page.mouse.up();
+  await sleep(300);
+  return page.evaluate(() => window.getSelection()?.toString() ?? '');
+}
+async function findVisibleTextRect(page, needle) {
+  return page.evaluate((text) => {
+    const visible = (el) => {
+      const s = window.getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const best = Array.from(document.querySelectorAll('span, div, p, strong, em, li, td, button, h1, h2, h3'))
+      .filter((el) => visible(el) && (el.textContent || '').includes(text) && !['INPUT', 'TEXTAREA'].includes(el.tagName))
+      .filter((el) => !Array.from(el.children).some((c) => (c.textContent || '').includes(text) && visible(c)))
+      .map((el) => { const r = el.getBoundingClientRect(); return { el, area: r.width * r.height }; })
+      .sort((a, b) => a.area - b.area)[0];
+    if (!best) return null;
+    best.el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = best.el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }, needle);
+}
+async function main() {
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  const port = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const dbPath = join(RUNTIME_DIR, `wb040-s4a-${Date.now()}.sqlite`);
+  const TODAY = localYmd();
+  const M = {
+    isoProject: 'S4A隔离项目-9001', normProject: 'S4A普通项目-9002',
+    isoTask: 'S4A-ISO-TASK-9101', normTask: 'S4A-NORM-TASK-9102',
+    histGlobal: 'HIST-GLOBAL-S4A-9201', histProject: 'HIST-PROJECT-S4A-9202',
+  };
+  const account = { username: 'wb040_s4a', password: 'SyntheticPass!040' };
+  const serverLogs = [];
+  let serverProc = null; let browser = null;
+  const spawnServer = (extraEnv = {}) => {
+    const proc = spawn(process.execPath, [join(ROOT, 'apps/api/dist/server.mjs')], {
+      cwd: ROOT,
+      env: cleanEnv({
+        WB_HOST: '127.0.0.1', WB_PORT: String(port), WB_DB_PATH: dbPath, WB_STATIC_DIR: join(ROOT, 'apps/web/dist'),
+        WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_EDITION: 'personal',
+        WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost', ...extraEnv,
+      }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    proc.stdout.on('data', (d) => serverLogs.push(`[stdout] ${d.toString().trim()}`));
+    proc.stderr.on('data', (d) => serverLogs.push(`[stderr] ${d.toString().trim()}`));
+    return proc;
+  };
+  const results = { startedAt: new Date().toISOString(), today: TODAY, checks: [], pageErrors: [] };
+  try {
+    serverProc = spawnServer();
+    await waitFor(baseUrl, () => true);
+    const db = new DatabaseSync(dbPath);
+    const ts = new Date().toISOString();
+    const userId = 'usr_wb040_s4a';
+    const moduleFlags = JSON.stringify({ calendar: true, news: true, learning: true, apps: true });
+    const aiPolicy = JSON.stringify({ chat: true, directWrite: true, hostMemory: false, hostDocs: false, dailyLimit: 200, allowedModels: [] });
+    db.prepare(
+      `INSERT INTO users (id, tenant_id, username, display_name, password_hash, role, status, module_flags_json, ai_policy_json, created_at, updated_at) VALUES (?, 'default', ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+    ).run(userId, account.username, '合成测试片4a', hashPwd(account.password), 'super_admin', moduleFlags, aiPolicy, ts, ts);
+    const seed = (q, ...p) => db.prepare(q).run(...p);
+    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_iso_s4a', ?, ?, '合成隔离客户', 'S4A隔离进展文字', '隔离下一步', 'active', 'private', 'isolated', ?, ?)`, userId, M.isoProject, ts, ts);
+    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm_s4a', ?, ?, '合成普通客户', 'S4A普通进展文字', '普通下一步', 'active', 'private', 'normal', ?, ?)`, userId, M.normProject, ts, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_iso_s4a', ?, 'p_iso_s4a', ?, 'todo', '高', ?, ?, ?, ?)`, userId, M.isoTask, TODAY, TODAY, ts, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_norm_s4a', ?, 'p_norm_s4a', ?, 'todo', '中', ?, ?, ?, ?)`, userId, M.normTask, TODAY, TODAY, ts, ts);
+    for (const [scope, text] of [['global', M.histGlobal], ['project:p_norm_s4a', M.histProject]]) {
+      seed(`INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)`, userId, scope, `${text}-USER`, ts);
+      seed(`INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at) VALUES (?, ?, 'assistant', ?, '[]', ?)`, userId, scope, `${text}-ASSISTANT`, ts);
+    }
+    db.close();
+    browser = await chromium.launch({
+      headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/local/bin/chromium',
+      args: ['--no-sandbox', '--disable-dev-shm-usage'], env: cleanEnv(),
+    });
+    results.chromium = browser.version();
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+    page.on('pageerror', (err) => results.pageErrors.push(String(err)));
+    await page.route('**/*', (route) => {
+      const url = route.request().url();
+      return url.startsWith(baseUrl) || url.startsWith('data:') || url.startsWith('blob:') ? route.continue() : route.abort();
+    });
+    let delayedScopes = new Set();
+    let delayGate = null;
+    const armDelay = (scope) => {
+      delayedScopes = new Set([scope]);
+      let release = () => {};
+      delayGate = new Promise((r) => { release = r; });
+      return release;
+    };
+    const clearDelay = () => { delayedScopes = new Set(); delayGate = null; };
+    const waitDelayed = async (scope) => {
+      if (!delayedScopes.has(scope)) return;
+      if (delayGate) await delayGate;
+      await sleep(150);
+    };
+    let activeMockEnabled = false;
+    let mockActiveHits = [];
+    const activeJobFor = (scope) => {
+      const known = scope === 'global' ? { id: 'job_global_old', detail: '旧会话活动任务' } : scope === 'project:p_norm_s4a' ? { id: 'job_project_new', detail: '新会话活动任务' } : null;
+      if (!known) return null;
+      return {
+        id: known.id, jobId: known.id, scopeId: scope, kind: 'chat', status: 'running', stage: 'running', detail: known.detail,
+        round: 1, elapsedMs: 0, startedAt: ts, updatedAt: ts, finishedAt: null, lastHeartbeatAt: 0,
+        errorCode: '', errorMessage: '', cancelRequested: false, userMessageId: null, assistantMessageId: null, result: null,
+      };
+    };
+    await page.route(/\/api\/ai\/chat(\?|$)/, async (route) => {
+      const scope = new URL(route.request().url()).searchParams.get('scopeId') ?? 'global';
+      await waitDelayed(scope);
+      await route.continue();
+    });
+    await page.route(/\/api\/ai\/jobs\/active(\?|$)/, async (route) => {
+      const scope = new URL(route.request().url()).searchParams.get('scopeId') ?? 'global';
+      if (delayedScopes.has(scope)) mockActiveHits.push(scope);
+      await waitDelayed(scope);
+      if (activeMockEnabled) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, job: activeJobFor(scope) }) });
+      } else {
+        await route.continue();
+      }
+    });
+    let failNext503 = false;
+    const postAttempts = [];
+    await page.route(/\/api\/ai\/jobs$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postAttempts.push(new Date().toISOString());
+      if (failNext503) {
+        failNext503 = false;
+        return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, code: 'offline', error: '模拟 503 通道异常' }) });
+      }
+      return route.continue();
+    });
+    const goView = async (label) => {
+      await page.locator('.nav-item').filter({ hasText: label }).first().click();
+      await sleep(450);
+    };
+    const reloadHome = async () => {
+      await page.goto(baseUrl, { waitUntil: 'networkidle' });
+      await page.waitForSelector('.sidebar, .nav-item', { timeout: 10000 });
+      await sleep(350);
+    };
+    const selectProject = async () => {
+      await goView('项目');
+      await page.locator('.project-link').filter({ hasText: M.normProject }).first().click();
+      await page.waitForSelector('.assistant-scope-btn:not([disabled])', { timeout: 5000 });
+      await sleep(250);
+    };
+    const switchScopeByDomClick = async () => {
+      await page.evaluate(() => { const el = document.querySelector('.assistant-scope-btn'); if (el instanceof HTMLElement) el.click(); });
+    };
+    const openQuoteFromTask = async () => {
+      await goView('全部任务');
+      const rect = await findVisibleTextRect(page, M.normTask);
+      if (!rect) throw new Error('normal task title rect missing');
+      const selected = (await dragRect(page, rect)).trim();
+      if (!selected) throw new Error('drag selection empty');
+      const btn = page.locator('.quote-toolbar-btn').first();
+      await btn.waitFor({ state: 'visible', timeout: 3000 });
+      await btn.click();
+      await page.locator('.awareness-quote').first().waitFor({ state: 'visible', timeout: 4000 });
+      return selected;
+    };
+    // Login
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await page.waitForSelector(`#login-password`, { timeout: 10000 });
+    if (!(await page.locator('#login-username').isVisible().catch(() => false))) {
+      await page.locator('.login-switch-btn').first().click();
+      await page.waitForSelector('#login-username', { timeout: 5000 });
+    }
+    await page.fill('#login-username', account.username);
+    await page.fill(`#login-password`, account.password);
+    await page.click('button.login-btn');
+    await page.waitForSelector('.sidebar, .nav-item', { timeout: 10000 });
+    await sleep(350);
+    const checks = [];
+    const check = async (name, fn) => {
+      clearDelay(); activeMockEnabled = false; failNext503 = false;
+      try { await fn(); checks.push({ name, ok: true }); console.log(`[wb040-s4a] PASS ${name}`); }
+      catch (err) { checks.push({ name, ok: false, error: err instanceof Error ? err.message : String(err) }); console.log(`[wb040-s4a] FAIL ${name}: ${err instanceof Error ? err.message : err}`); }
+    };
+    // 1a. 全局 -> 项目：旧全局历史/活动任务延迟 150ms，新项目立即返回
+    await check('scope-switch-history-active-old-global-delayed', async () => {
+      activeMockEnabled = true;
+      await reloadHome();
+      const releaseOld = armDelay('global');
+      try {
+        await selectProject();
+        await page.locator('.assistant-scope-btn').click();
+        await page.waitForFunction(() => document.querySelector('.assistant-scope-btn')?.textContent?.includes('项目会话'), null, { timeout: 4000 });
+        await page.locator('.chat-bubble').filter({ hasText: `${M.histProject}-ASSISTANT` }).first().waitFor({ state: 'visible', timeout: 4000 });
+        await page.locator('.chat-job-progress').filter({ hasText: '新会话活动任务' }).first().waitFor({ state: 'visible', timeout: 4000 });
+        releaseOld(); clearDelay(); await sleep(450);
+        const paneText = await page.locator('.assistant-pane').innerText();
+        if (!paneText.includes(`${M.histProject}-ASSISTANT`)) throw new Error('project history missing after old response released');
+        if (paneText.includes(M.histGlobal)) throw new Error('old global history leaked into project session');
+        if (!paneText.includes('新会话活动任务')) throw new Error('project active job missing after old response released');
+        if (paneText.includes('旧会话活动任务')) throw new Error('old global active job leaked into project session');
+      } finally { releaseOld(); clearDelay(); }
+    });
+    // 1b. 项目 -> 全局：旧项目延迟 150ms，新全局立即返回
+    await check('scope-switch-history-active-old-project-delayed', async () => {
+      activeMockEnabled = true;
+      await reloadHome();
+      await selectProject();
+      const releaseOld = armDelay('project:p_norm_s4a');
+      try {
+        await page.locator('.assistant-scope-btn').click(); // global -> project (delayed)
+        await page.waitForTimeout(250);
+        await page.locator('.assistant-scope-btn').click(); // project -> global (immediate)
+        await page.locator('.chat-bubble').filter({ hasText: `${M.histGlobal}-ASSISTANT` }).first().waitFor({ state: 'visible', timeout: 4000 });
+        await page.locator('.chat-job-progress').filter({ hasText: '旧会话活动任务' }).first().waitFor({ state: 'visible', timeout: 2000 });
+        releaseOld(); clearDelay(); await sleep(450);
+        const paneText = await page.locator('.assistant-pane').innerText();
+        if (!paneText.includes(`${M.histGlobal}-ASSISTANT`)) throw new Error('global history missing after old project response released');
+        if (paneText.includes(M.histProject)) throw new Error('old project history leaked into global session');
+        if (paneText.includes('新会话活动任务')) throw new Error('old project active job leaked into global session');
+      } finally { releaseOld(); clearDelay(); }
+    });
+    // 2. 503 切页往返重试仅回填不提交
+    await check('503-cross-view-retry-prefills-without-post', async () => {
+      await reloadHome();
+      await openQuoteFromTask();
+      const question = 'S4A-503-切页回填纯问题';
+      const composer = page.locator('textarea[aria-label="向助手提问"]').first();
+      await composer.fill(question);
+      const before = postAttempts.length;
+      failNext503 = true;
+      await page.locator('.assistant-send').first().click();
+      await page.locator('[data-failed-bubble="true"]').filter({ hasText: question }).first().waitFor({ state: 'visible', timeout: 4000 });
+      if (postAttempts.length - before !== 1) throw new Error(`expected 1 failed POST, saw ${postAttempts.length - before}`);
+      await goView('今日聚焦');
+      await goView('全部任务');
+      const attemptsBeforeRetry = postAttempts.length;
+      await page.locator('[data-retry-failed="true"]').first().click();
+      await sleep(450);
+      if (postAttempts.length !== attemptsBeforeRetry) throw new Error('retry after cross-view navigation sent a POST');
+      const value = await composer.inputValue();
+      if (value !== question) throw new Error(`composer prefills wrong text: ${JSON.stringify(value)}`);
+      if ((await page.locator('.awareness-quote').count()) !== 0) throw new Error('stale quote chip still present after retry prefill');
+      if ((await page.locator('[data-failed-bubble="true"]').count()) !== 0) throw new Error('failed draft bubble not removed after prefill');
+    });
+    // 3. 422 保留可编辑草稿不自动重发
+    await check('422-keeps-draft-without-auto-resend', async () => {
+      await reloadHome();
+      await openQuoteFromTask();
+      const db2 = new DatabaseSync(dbPath);
+      db2.prepare('UPDATE tasks SET version = version + 1 WHERE id = ?').run('t_norm_s4a');
+      db2.close();
+      const question = 'S4A-422-中性提示保留问题';
+      const composer = page.locator('textarea[aria-label="向助手提问"]').first();
+      await composer.fill(question);
+      const before = postAttempts.length;
+      await page.locator('.assistant-send').first().click();
+      await page.locator('[data-ai-job-notice="true"]').filter({ hasText: NEUTRAL_NOTICE }).first().waitFor({ state: 'visible', timeout: 4000 });
+      await sleep(500);
+      if (postAttempts.length - before !== 1) throw new Error(`422 issued extra POST: ${postAttempts.length - before}`);
+      if ((await composer.inputValue()) !== question) throw new Error('422 did not keep editable question draft');
+      if ((await page.locator('.awareness-quote').count()) !== 0) throw new Error('422 did not clear stale quote chip');
+      if ((await page.locator('[data-failed-bubble="true"]').count()) !== 0) throw new Error('422 should not create retry failed bubble');
+    });
+    // 4. Escape 关浮条后切会话清理残留 DOM 选区
+    await check('escape-then-session-switch-clears-dom-selection', async () => {
+      await reloadHome();
+      await selectProject();
+      const rect = await findVisibleTextRect(page, '进展与下一步');
+      if (!rect) throw new Error('project detail heading missing');
+      const selected = (await dragRect(page, rect)).trim();
+      if (!selected) throw new Error('selection before Escape empty');
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'hidden', timeout: 2000 });
+      const beforeSwitch = (await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim();
+      if (!beforeSwitch) throw new Error('selection unexpectedly cleared before session switch');
+      await switchScopeByDomClick();
+      await page.waitForFunction(() => document.querySelector('.assistant-scope-btn')?.textContent?.includes('项目会话'), null, { timeout: 4000 });
+      await sleep(250);
+      const afterSwitch = (await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim();
+      if (afterSwitch) throw new Error(`residual DOM selection remained after session switch: ${JSON.stringify(afterSwitch)}`);
+    });
+    // 5. 任务标题拖选 vs 单击对照
+    await check('task-title-drag-vs-click-edit', async () => {
+      await reloadHome();
+      await goView('全部任务');
+      const rect = await findVisibleTextRect(page, M.normTask);
+      if (!rect) throw new Error('task title missing');
+      const selected = (await dragRect(page, rect)).trim();
+      if (!selected) throw new Error('task title drag selection empty');
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+      await sleep(200);
+      if ((await page.locator('.modal-backdrop[role="dialog"]').count()) !== 0) throw new Error('drag-selection opened task edit modal');
+      await page.keyboard.press('Escape');
+      await page.locator('.task-row .task-title').filter({ hasText: M.normTask }).first().click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'visible', timeout: 3000 });
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"] button[type="submit"]').click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'hidden', timeout: 4000 });
+    });
+    // 6. 今日聚焦任务标题同样拖选不误开编辑窗、单击可编辑
+    await check('today-focus-title-drag-vs-click-edit', async () => {
+      await reloadHome();
+      await goView('今日聚焦');
+      const rect = await findVisibleTextRect(page, M.normTask);
+      if (!rect) throw new Error('focus task title missing');
+      const selected = (await dragRect(page, rect)).trim();
+      if (!selected) throw new Error('focus task drag selection empty');
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+      if ((await page.locator('.modal-backdrop[role="dialog"]').count()) !== 0) throw new Error('focus drag-selection opened edit modal');
+      await page.keyboard.press('Escape');
+      await page.locator('.focus-item .focus-title').filter({ hasText: M.normTask }).first().click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'visible', timeout: 3000 });
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"] button').filter({ hasText: '取消' }).click();
+      await page.locator('.modal-backdrop[aria-label="编辑任务详情"]').waitFor({ state: 'hidden', timeout: 3000 });
+    });
+    results.checks = checks;
+    results.summary = { total: checks.length, passed: checks.filter((c) => c.ok).length, failed: checks.filter((c) => !c.ok).length, pageErrors: results.pageErrors.length };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (serverProc && serverProc.exitCode === null) {
+      serverProc.kill('SIGTERM'); await sleep(300);
+      if (serverProc.exitCode === null) serverProc.kill('SIGKILL');
+    }
+    results.finishedAt = new Date().toISOString();
+    results.serverLogTail = serverLogs.slice(-20);
+    mkdirSync(OUT_DIR, { recursive: true });
+    writeFileSync(join(OUT_DIR, 'results.json'), JSON.stringify(results, null, 2));
+    console.log(`[wb040-s4a] results -> ${join(OUT_DIR, 'results.json')}`);
+    console.log(`[wb040-s4a] summary: ${JSON.stringify(results.summary ?? null)}`);
+  }
+  const ok = Boolean(results.summary && results.summary.failed === 0 && results.summary.pageErrors === 0 && results.summary.total > 0);
+  process.exitCode = ok ? 0 : 1;
+}
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main().catch((err) => { console.error('[wb040-s4a] fatal:', err); process.exitCode = 2; });

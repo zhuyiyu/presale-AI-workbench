@@ -317,3 +317,70 @@ test('wb040-s3 r2: 会话 effectiveScopeId/来源版本/账号切换统一递增
   const script = readFileSync(resolve(import.meta.dirname, '../../../scripts/wb040-selection-acceptance-browser.mjs'), 'utf8');
   assert.ok(script.includes('--commit='), '归档无 .git 时支持显式传入 commit hash');
 });
+test('wb040-s4a: 会话历史/活动任务序号与引用代次彻底解耦，引用代次变化不递增加载序号', () => {
+  const panel = readSrc('components/AssistantPanel.tsx');
+  assert.ok(panel.includes('historyRequestRef') && panel.includes('activeRequestRef'), '会话历史与活动任务须使用独立请求序号 ref');
+  const quoteEffectEnd = panel.indexOf('}, [quoteContextGeneration]);');
+  assert.ok(quoteEffectEnd > 0, '须保留引用代次失效 effect');
+  const quoteEffectStart = panel.lastIndexOf('useEffect(() => {', quoteEffectEnd);
+  const quoteEffect = panel.slice(quoteEffectStart, quoteEffectEnd + '}, [quoteContextGeneration]);'.length);
+  for (const forbidden of ['request.current', 'historyRequestRef', 'activeRequestRef']) {
+    assert.ok(!quoteEffect.includes(forbidden), `引用代次 effect 不得触碰 ${forbidden}`);
+  }
+  const historyStart = panel.indexOf('// Load chat history for current scope');
+  const historyBlock = panel.slice(historyStart, panel.indexOf('const adoptJobFromView', historyStart));
+  assert.ok(historyBlock.includes('historyRequestRef') && !historyBlock.includes('quoteContextGeneration'));
+  const activeStart = panel.indexOf('// Restore any in-flight async job after refresh / scope switch.');
+  const activeBlock = panel.slice(activeStart, panel.indexOf('// Subscribe to live AI job SSE events', activeStart));
+  assert.ok(activeBlock.includes('activeRequestRef') && !activeBlock.includes('quoteContextGeneration'));
+});
+test('wb040-s4a: 上下文切换独立撤销残留 DOM 选区（Escape 关浮条后 pending=null 亦清理）', async () => {
+  const mod = await import('../src/components/SelectionQuoteToolbar');
+  const fn = (mod as Record<string, unknown>).shouldClearResidualSelection as
+    | ((active: { tagName?: string; isContentEditable?: boolean } | null, hasRange: boolean) => boolean)
+    | undefined;
+  assert.equal(typeof fn, 'function', '须导出残留选区清理判据');
+  assert.equal(fn!(null, false), false);
+  assert.equal(fn!({ tagName: 'BODY' }, true), true);
+  assert.equal(fn!({ tagName: 'INPUT' }, true), false);
+  assert.equal(fn!({ tagName: 'TEXTAREA' }, true), false);
+  assert.equal(fn!({ tagName: 'DIV', isContentEditable: true }, true), false);
+  const toolbar = readSrc('components/SelectionQuoteToolbar.tsx');
+  assert.ok(toolbar.includes('shouldClearResidualSelection') && toolbar.includes('removeAllRanges'));
+  assert.ok(toolbar.includes('prevQuoteGenerationRef') || toolbar.includes('generationChanged'), '上下文代次切换须独立触发清理');
+});
+test('wb040-s4a: 422 提示与已接受在途任务记录来源版本，同页同焦点版本刷新即失效旧代次', async () => {
+  const storeMod = await import('../src/store/useWorkbenchStore');
+  const fn = (storeMod as Record<string, unknown>).quoteSourceMetaVersionChanged as
+    | ((meta: { source: QuoteSourceDescriptor; contextKey: string; generation: number } | null, contextKey: string, slices: { tasks: Array<{ id: string; version: number }>; events: never[]; notes: never[]; projects: never[] }) => boolean)
+    | undefined;
+  assert.equal(typeof fn, 'function', '须导出同页同焦点来源版本失效判据');
+  const meta = { source: reg({ version: 3 }), contextKey: 'u1|1|global|tasks||', generation: 4 };
+  const base = { tasks: [{ id: 't1', version: 3 }], events: [], notes: [], projects: [] };
+  assert.equal(fn!(meta, meta.contextKey, base), false);
+  assert.equal(fn!(meta, meta.contextKey, { ...base, tasks: [{ id: 't1', version: 4 }] }), true);
+  assert.equal(fn!(meta, 'u1|1|global|today||', { ...base, tasks: [{ id: 't1', version: 4 }] }), false);
+  assert.equal(fn!(null, meta.contextKey, base), false);
+  const panel = readSrc('components/AssistantPanel.tsx');
+  assert.ok(panel.split('recordQuoteSourceMeta(').length - 1 >= 2, '422 与已接受在途任务均须记录来源元数据');
+  const store = readSrc('store/useWorkbenchStore.tsx');
+  assert.ok(store.includes('lastQuoteSourceMeta') && store.includes('quoteSourceMetaVersionChanged'));
+  assert.ok(store.includes('invalidateQuoteContext'));
+});
+test('wb040-s4a: 全部任务与今日聚焦显式登记正文并加边界，拖选保护与单击编辑分离，无隔离标志', () => {
+  const tasks = readSrc('views/TasksView.tsx');
+  const today = readSrc('views/TodayView.tsx');
+  for (const [name, src] of [['TasksView', tasks], ['TodayView', today]] as const) {
+    assert.ok(src.includes('data-quote-boundary'), `${name} 行/卡片须加 data-quote-boundary`);
+    assert.ok(!src.includes('data-quote-isolated'), `${name} 不得写 data-quote-isolated`);
+    assert.ok(src.includes('quoteBodyAttrs') || src.includes('QuotableText'), `${name} 须显式登记正文`);
+    assert.ok(src.includes('getSelection'), `${name} 拖选点击保护须读取选区`);
+  }
+  assert.ok(/entityType:\s*['"]task['"]|entityType="task"/.test(tasks));
+  assert.ok(/field[=:]\s*['"]title['"]/.test(tasks) && tasks.includes('projectId: t.project_id ?? null'));
+  for (const field of ['title', 'name', 'location', 'note']) {
+    assert.ok(new RegExp(`field[=:]\\s*['"]${field}['"]`).test(today), `TodayView 缺少 field=${field}`);
+  }
+  assert.ok(/entityType:\s*['"]project['"]|entityType="project"/.test(today));
+  assert.ok(/entityType:\s*['"]event['"]|entityType="event"/.test(today));
+});

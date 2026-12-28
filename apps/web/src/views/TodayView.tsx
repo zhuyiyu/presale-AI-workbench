@@ -1,13 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeWorkSchedulePrefs, stagesOfProjectType } from '@workbench/shared';
 import { FollowupDraftModal } from '../components/FollowupDraftModal';
+import { QuotableText } from '../components/QuotableText';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { VoiceTextarea } from '../components/VoiceInput';
 import { addDaysYmdLocal, apiFetch, todayYmdLocal } from '../lib/api';
 import {
   computeFreeSlots,
   findCurrentTimelineEventId,
-  formatTimelineMeta,
   isTimelineEventPast,
   sortTodayTimeline,
 } from '../lib/today-timeline';
@@ -549,6 +549,33 @@ function AddEventModal({
 
 const PRIORITY_RANK: Record<string, number> = { 高: 0, 中: 1, 低: 2 };
 
+function useSelectionDragGuard(): () => boolean {
+  const dragRef = useRef(false);
+  const downRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      downRef.current = { x: e.clientX, y: e.clientY };
+      dragRef.current = false;
+    };
+    const onUp = (e: MouseEvent) => {
+      const start = downRef.current;
+      downRef.current = null;
+      if (!start) return;
+      const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4;
+      const sel = window.getSelection();
+      dragRef.current = moved && Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.toString().trim());
+      if (dragRef.current) window.setTimeout(() => { dragRef.current = false; }, 250);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('mouseup', onUp, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('mouseup', onUp, true);
+    };
+  }, []);
+  return () => dragRef.current;
+}
+
 function pdotClass(projectId: string | null | undefined): string {
   if (!projectId) return 'pdot-none';
   let hash = 0;
@@ -1030,6 +1057,13 @@ export function TodayView() {
     setActiveView('projects');
   };
 
+  const isSelectionDragClick = useSelectionDragGuard();
+
+  const hasNonEmptySelection = () => {
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+  };
+
   const handleSentinelClick = (item: SentinelChipItem) => {
     if (item.entity === 'task') {
       const t = taskMap.get(item.id);
@@ -1292,6 +1326,7 @@ export function TodayView() {
       <div
         key={task.id}
         data-entity-id={task.id}
+        data-quote-boundary="true"
         className={`focus-item hover-host${locked ? ' locked' : ''}${done ? ' done' : ''}${
           highlightedId === task.id ? ' pulse-highlight' : ''
         }`}
@@ -1307,18 +1342,44 @@ export function TodayView() {
           aria-label={`切换完成状态：${task.title || '未命名任务'}`}
         />
         <div className="focus-main">
-          <button
-            type="button"
+          <span
             className="focus-title focus-edit"
-            onClick={() => setEditingTask(task)}
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              if (isSelectionDragClick()) return;
+              setEditingTask(task);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setEditingTask(task);
+              }
+            }}
           >
-            {task.title || '未命名任务'}
-          </button>
+            <QuotableText
+              entityType="task"
+              entityId={task.id}
+              projectId={task.project_id ?? null}
+              field="title"
+              version={task.version}
+            >
+              {task.title || '未命名任务'}
+            </QuotableText>
+          </span>
           <div className="focus-meta">
             {pid && proj ? (
               <span className="task-proj-ref">
                 <i className={`proj-dot ${pdotClass(pid)}`} aria-hidden="true" />
-                <span>{proj.name}</span>
+                <QuotableText
+                  entityType="project"
+                  entityId={proj.id}
+                  projectId={proj.id}
+                  field="name"
+                  version={proj.version}
+                >
+                  {proj.name}
+                </QuotableText>
               </span>
             ) : (
               <span className="muted small">未关联项目</span>
@@ -1420,6 +1481,7 @@ export function TodayView() {
         key={t.id}
         data-entity-id={t.id}
         data-task-id={t.id}
+        data-quote-boundary="true"
         className={`task-row task-row-v2 hover-host${done ? ' is-done' : ''}${rowUrgencyClass}${
           highlightedId === t.id ? ' pulse-highlight' : ''
         }`}
@@ -1446,8 +1508,22 @@ export function TodayView() {
         )}
         <div className="task-main">
           <div className="task-title-line">
-            <span className="task-title" onClick={() => setEditingTask(t)}>
-              {t.title || '未命名任务'}
+            <span
+              className="task-title"
+              onClick={() => {
+                if (isSelectionDragClick()) return;
+                setEditingTask(t);
+              }}
+            >
+              <QuotableText
+                entityType="task"
+                entityId={t.id}
+                projectId={t.project_id ?? null}
+                field="title"
+                version={t.version}
+              >
+                {t.title || '未命名任务'}
+              </QuotableText>
             </span>
             {t.priority === '高' && !done ? <span className="task-flag task-flag-high">高</span> : null}
             {t.status === 'waiting' && !done ? (
@@ -1467,10 +1543,21 @@ export function TodayView() {
                 <button
                   type="button"
                   className="task-proj-ref"
-                  onClick={() => openProject(proj.id)}
+                  onClick={() => {
+                    if (hasNonEmptySelection()) return;
+                    openProject(proj.id);
+                  }}
                 >
                   <i className={`proj-dot ${pdotClass(proj.id)}`} aria-hidden="true" />
-                  <span>{proj.name}</span>
+                  <QuotableText
+                    entityType="project"
+                    entityId={proj.id}
+                    projectId={proj.id}
+                    field="name"
+                    version={proj.version}
+                  >
+                    {proj.name}
+                  </QuotableText>
                 </button>
               ) : (
                 <span className="task-proj-ref is-none">
@@ -1912,12 +1999,19 @@ export function TodayView() {
                 <div className="section-empty">今天没有日程</div>
               ) : (
                 todayTimeline.map((item) => {
-                  const projName = item.projectId ? projectMap.get(item.projectId)?.name : '';
+                  const proj = item.projectId ? projectMap.get(item.projectId) ?? null : null;
+                  const projName = proj?.name ?? '';
                   const isCurrent = currentEventId === item.id;
                   const isPast = isTimelineEventPast(item, today, nowMin, isCurrent);
+                  const entityType = item.kind === 'task_block' ? 'task' : 'event';
+                  const entityId = item.masterId || item.id;
+                  const rangeText = item.allDay
+                    ? '全天'
+                    : `${item.startTime}${item.endTime ? `–${item.endTime}` : ''}`;
                   return (
                     <div
                       key={item.id}
+                      data-quote-boundary="true"
                       className={`timeline-item${isCurrent ? ' is-current' : isPast ? ' is-past' : ''}`}
                     >
                       <div className="timeline-time">
@@ -1927,8 +2021,65 @@ export function TodayView() {
                         <span className="timeline-dot" />
                       </div>
                       <div className="timeline-body">
-                        <div className="timeline-title">{item.title || '未命名日程'}</div>
-                        <div className="timeline-meta">{formatTimelineMeta(item, projName)}</div>
+                        <div className="timeline-title">
+                          <QuotableText
+                            entityType={entityType}
+                            entityId={entityId}
+                            projectId={item.projectId ?? null}
+                            field="title"
+                            version={item.version}
+                          >
+                            {item.title || '未命名日程'}
+                          </QuotableText>
+                        </div>
+                        <div className="timeline-meta">
+                          <span>{rangeText}</span>
+                          {proj ? (
+                            <>
+                              <span> · </span>
+                              <QuotableText
+                                entityType="project"
+                                entityId={proj.id}
+                                projectId={proj.id}
+                                field="name"
+                                version={proj.version}
+                              >
+                                {projName}
+                              </QuotableText>
+                            </>
+                          ) : null}
+                          {item.kind === 'task_block' ? (
+                            <span> · 任务时间块</span>
+                          ) : item.readOnly ? (
+                            <span> · Outlook 只读</span>
+                          ) : item.location ? (
+                            <>
+                              <span> · </span>
+                              <QuotableText
+                                entityType="event"
+                                entityId={entityId}
+                                projectId={item.projectId ?? null}
+                                field="location"
+                                version={item.version}
+                              >
+                                {item.location}
+                              </QuotableText>
+                            </>
+                          ) : item.note ? (
+                            <>
+                              <span> · </span>
+                              <QuotableText
+                                entityType="event"
+                                entityId={entityId}
+                                projectId={item.projectId ?? null}
+                                field="note"
+                                version={item.version}
+                              >
+                                {item.note}
+                              </QuotableText>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   );
