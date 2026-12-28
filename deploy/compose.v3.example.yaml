@@ -56,7 +56,7 @@ services:
       # A missing file keeps SiYuan/calendar sync disabled; the service boots without it.
       WB_SYNC_FILE: "/run/wb-sync/sync.json"
       SIYUAN_BASE_URL: "${SIYUAN_BASE_URL:-}"
-      SIYUAN_TOKEN: "${SIYUAN_TOKEN:-}"
+      SIYUAN_TOKEN: "${SIYUAN_TOKEN:-${SIYUAN_API_TOKEN:-}}"
       SIYUAN_API_TOKEN: "${SIYUAN_API_TOKEN:-}"
       SIYUAN_NOTEBOOK_ID: "${SIYUAN_NOTEBOOK_ID:-}"
       SIYUAN_ROOT_PATH: "${SIYUAN_ROOT_PATH:-}"
