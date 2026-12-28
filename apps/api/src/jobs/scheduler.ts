@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { can, type Actor } from '@workbench/shared';
+import { can, resolveModuleEnabled, type Actor, type ModuleFlagKey } from '@workbench/shared';
 import type { ActionEngine } from '../actions/engine.js';
 import type { RelayBridge, RelayChatMessage, RelayTaskAuthorizeFn } from '../ai/relay-bridge.js';
 import { nowIso } from '../db/client.js';
@@ -164,7 +164,8 @@ function resolveBackgroundModel(relayBridge: RelayBridge, actor: Actor): string 
 
 function createBackgroundAuthorizer(
   db: DatabaseSync,
-  bgActor: Actor
+  bgActor: Actor,
+  moduleKey?: ModuleFlagKey
 ): RelayTaskAuthorizeFn {
   return ({ model, skipModelCheck }) => {
     const row = db
@@ -184,6 +185,12 @@ function createBackgroundAuthorizer(
       aiPolicy: mapped.aiPolicy,
       aiLimits: mapped.aiLimits,
     };
+    if (moduleKey && !resolveModuleEnabled(liveActor, moduleKey)) {
+      return {
+        ok: false,
+        error: new DomainError(403, 'forbidden', `后台任务模块未被机主授权：${moduleKey}`),
+      };
+    }
     if (!can(liveActor, 'ai.chat')) {
       return { ok: false, error: new DomainError(403, 'forbidden', '后台任务主体 AI 权限已收回') };
     }
@@ -412,6 +419,17 @@ export async function runNewsQueueTick(
     };
   }
 
+  if (!resolveModuleEnabled(actor, 'news')) {
+    return {
+      executed: false,
+      skippedReason: 'module_disabled',
+      ingested,
+      summarized: 0,
+      failed: 0,
+      dailyUsed: 0,
+    };
+  }
+
   let dailyUsed = readNewsDailyQuota(db, actor.userId, ymd);
   if (dailyUsed >= AUTO_OVERVIEW_DAILY_LIMIT) {
     return {
@@ -459,7 +477,7 @@ export async function runNewsQueueTick(
   let summarized = 0;
   let failed = 0;
   const ts = now.toISOString();
-  const newsAuthorize = createBackgroundAuthorizer(db, actor);
+  const newsAuthorize = createBackgroundAuthorizer(db, actor, 'news');
   for (const row of pending) {
     if (options.isStopping?.()) break;
     try {
@@ -724,6 +742,10 @@ export async function runDailyLearningTick(
     return { executed: false, skippedReason: 'no_actor', generated: 0 };
   }
 
+  if (!resolveModuleEnabled(actor, 'learning')) {
+    return { executed: false, skippedReason: 'module_disabled', generated: 0 };
+  }
+
   let cards = readLearningDayCards(db, actor.userId, ymd);
   if (cards.length >= DAILY_LEARNING_CARD_TARGET) {
     return { executed: false, skippedReason: 'already_generated', generated: 0 };
@@ -737,7 +759,7 @@ export async function runDailyLearningTick(
   let lastError: string | undefined;
   const createdAt = now.toISOString();
 
-  const learningAuthorize = createBackgroundAuthorizer(db, actor);
+  const learningAuthorize = createBackgroundAuthorizer(db, actor, 'learning');
   while (cards.length < DAILY_LEARNING_CARD_TARGET) {
     if (options.isStopping?.()) break;
     const index = cards.length;

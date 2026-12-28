@@ -264,6 +264,11 @@ export function mapUserRowForEdition(row: DbUserRow, edition: WorkbenchEdition):
 
 function readStoredUserAiPolicyMapped(row: DbUserRow, edition: WorkbenchEdition): User {
   const stored = readStoredUserAiPolicy(row, edition);
+  const parsedModuleFlags = safeJsonParse<Partial<ModuleFlags> | null>(row.module_flags_json, null);
+  const rawModuleFlags: Partial<ModuleFlags> =
+    parsedModuleFlags && typeof parsedModuleFlags === 'object' && !Array.isArray(parsedModuleFlags)
+      ? parsedModuleFlags
+      : {};
   return {
     id: row.id,
     username: row.username,
@@ -271,8 +276,13 @@ function readStoredUserAiPolicyMapped(row: DbUserRow, edition: WorkbenchEdition)
     role: row.role,
     status: row.status,
     moduleFlags: {
+      // calendar/apps keep the role-default merge policy unchanged.
       ...defaultModuleFlagsForRole(row.role),
-      ...safeJsonParse<Partial<ModuleFlags>>(row.module_flags_json, {}),
+      ...rawModuleFlags,
+      // news/learning require explicit persisted authorization: missing keys, wrong
+      // types and disabled values all map to false, matching resolveModuleEnabled.
+      news: rawModuleFlags.news === true,
+      learning: rawModuleFlags.learning === true,
     },
     aiPolicy: stored.effective,
     aiLimits: stored.limits,
