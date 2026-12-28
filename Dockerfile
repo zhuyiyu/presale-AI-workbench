@@ -1,10 +1,12 @@
 #
 # Personal Workbench V3.0 — production single-container image (WP3.2)
 # - Runtime artifacts are pre-bundled by `npm run build` (apps/api/dist/server.mjs + apps/web/dist),
-#   so the image build needs ZERO apt/npm network access.
+#   so the image build needs ZERO apt/npm network access and runs without Python (built-in news
+#   collection is bundled inside server.mjs).
 # - Offline-friendly: build with `--build-arg BASE_IMAGE=workdashboard-api:local` when Docker Hub
 #   is unreachable and a compatible Node 22 image is already cached locally.
 # - Designed for the 480 MB memory cap (NODE_OPTIONS=--max-old-space-size=320) and read-only rootfs.
+#   No host source tree needs to be mounted: /app/legacy is baked in below.
 ARG BASE_IMAGE=node:22-slim
 FROM ${BASE_IMAGE}
 
@@ -42,6 +44,7 @@ COPY --chown=1000:1000 apps/web/dist /app/web
 COPY --chown=1000:1000 cli/wb.mjs /app/cli/wb.mjs
 COPY --chown=1000:1000 skills/agent-workbench /app/skills/agent-workbench
 COPY --chown=1000:1000 plugins/mcp-bridge/wb-mcp.mjs /app/plugins/mcp-bridge/wb-mcp.mjs
+# Image-baked legacy adapter modules; Compose must not bind-mount host source over /app/legacy.
 COPY --chown=1000:1000 app/connectors.mjs app/http-adapters.mjs /app/legacy/
 # Optional independent relay agent worker (Node 22 built-ins only; outbound HTTP, no ports).
 COPY --chown=1000:1000 channels/agent-worker /app/channels/agent-worker

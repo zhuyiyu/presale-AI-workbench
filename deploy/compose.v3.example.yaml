@@ -8,10 +8,17 @@
 #        WB_BASE_IMAGE=workdashboard-api:local docker compose -f deploy/compose.v3.example.yaml up -d --build
 #
 # Compatibility & hardening notes:
-# - Reuses the V2.5 volume layout: /data (SQLite DB), /snapshots (SQLite VACUUM INTO backups),
-#   and ../news-feed/feed:/news:ro (read-only public JSON news snapshot produced locally by
-#   plugins/news-reader/collect_local.py --refresh with explicit public-feed opt-in and
-#   WB_NEWS_STATE_DIR=./news-feed; keep ../news-feed private).
+# - Default persistent state needs only the /data volume (SQLite DB + writable news cache/images
+#   under /data/news-cache) and /snapshots (SQLite VACUUM INTO backups).
+# - External /news (../news-feed/feed:/news:ro) and /run/wb-sync (WB_SYNC_HOST_DIR) are optional
+#   read-only inputs; built-in news collection is bundled in server.mjs and needs no Python in
+#   the image. A missing host directory simply leaves that optional input empty.
+# - Image-baked runtime modules (server.mjs, web/dist, skills, cli, plugins and /app/legacy) are
+#   never overridden by host source mounts, so copying only this file to an empty directory and
+#   running an existing image works with persistent volumes.
+# - Kept for compatibility: ../news-feed/feed:/news:ro (read-only public JSON news snapshot
+#   produced locally by plugins/news-reader/collect_local.py --refresh with explicit public-feed
+#   opt-in and WB_NEWS_STATE_DIR=./news-feed; keep ../news-feed private).
 # - Runs as non-root 1000:1000 with a read-only root filesystem, all capabilities dropped,
 #   no-new-privileges, 480 MB memory cap and 0.85 CPU quota.
 # - Zero secrets are stored in this file. Set WB_RELAY_AGENT_TOKEN via an untracked .env or
@@ -51,6 +58,7 @@ services:
       WB_DB_PATH: "/data/workbench-v3.sqlite"
       WB_STATIC_DIR: "/app/web"
       WB_BACKUP_DIR: "/snapshots"
+      WB_NEWS_CACHE_DIR: "/data/news-cache"
       NEWS_DIR: "/news"
       WB_LEGACY_APP_DIR: "/app/legacy"
       # Optional sync config file inside the container (paired with the read-only mount below).
@@ -71,16 +79,16 @@ services:
       WB_NEWS_DELIVERY: "${WB_NEWS_DELIVERY:-enabled}"
       NODE_OPTIONS: "--max-old-space-size=320"
     volumes:
+      # Writable persistent state only: SQLite DB + news-cache/images under /data, backups under /snapshots.
       - wb_v3_data:/data
       - wb_v3_snapshots:/snapshots
-      # Read-only public news feed directory (host user pre-creates/owns news-feed/feed and
+      # Optional read-only public news feed directory (host user pre-creates/owns news-feed/feed and
       # runs collect_local.py --refresh with public-feed opt-in before starting Compose;
       # V3.2 reads *.json from NEWS_DIR=/news). Keep news-feed root, sources.json, sync
       # dir and keys private; only the dedicated feed directory is public.
       - ../news-feed/feed:/news:ro
-      # Retained legacy adapter modules from repo-root app/ (connectors.mjs, http-adapters.mjs)
-      # mounted read-only so V3.2 SiYuan / external calendar sync works out of the box:
-      - ../app:/app/legacy:ro
+      # /app/legacy is baked into the image by Dockerfile (connectors.mjs, http-adapters.mjs);
+      # never mount host ../app over it, otherwise an empty source tree shadows image modules.
       # Optional read-only sync config directory (SiYuan / calendar JSON credentials).
       # Place sync.json in ../news-feed/wb-sync/ on the host (or override WB_SYNC_HOST_DIR);
       # the container path matches WB_SYNC_FILE=/run/wb-sync/sync.json above. Missing file

@@ -6,67 +6,40 @@ on:
   pull_request:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
-  test-matrix:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+  verify:
+    name: Typecheck, Test, Build & Packaging Checks
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run core app unit tests
-        working-directory: app
-        run: node --test ./*.test.mjs
-      - name: Run CLI & A1/B1 integration tests
-        working-directory: cli
-        run: node --test ./wb.test.mjs
-      - name: Run optional plugin & relay unit tests
+      - name: Install workspace dependencies
+        run: npm ci
+      - name: Install Python collector test dependencies
+        run: python3 -m pip install lxml pillow requests pyyaml
+      - name: Typecheck workspaces
+        run: npm run typecheck
+      - name: Test workspaces
+        run: npm run test
+      - name: Test scripts and release packaging contracts
         run: |
-          node --test plugins/siyuan-sync/*.test.mjs
-          node --test plugins/news-reader/*.test.mjs
-          node --test channels/hermes/relay.test.mjs
-      - name: Verify CLI and Skill copy are in sync
-        shell: bash
+          npm run test:scripts
+          node --test --test-concurrency=1 scripts/wb040-release-packaging.test.mjs
+      - name: Verify release inputs and unified runtime manifest
         run: |
-          node -e "
-            const fs = require('node:fs'), crypto = require('node:crypto');
-            const h = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-            const a = h('cli/wb.mjs'), b = h('skills/presale-ai-workbench/scripts/wb.mjs');
-            if (a !== b) { console.error('Hash mismatch:', a, b); process.exit(1); }
-            const skill = fs.readFileSync('skills/presale-ai-workbench/SKILL.md', 'utf8');
-            if (!/^---\r?\nname:\s*presale-ai-workbench\r?\n/.test(skill)) {
-              console.error('Invalid SKILL.md frontmatter'); process.exit(1);
-            }
-            console.log('CLI & Skill check passed:', a);
-          "
-
-      - name: Exercise Windows portable launcher
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:WB_NO_BROWSER='1'
-          $env:PORT='18081'
-          $dir=Join-Path $env:RUNNER_TEMP '售前 test'
-          New-Item -Type Directory -Path "$dir\runtime" -Force | Out-Null
-          Copy-Item (Get-Command node).Source "$dir\runtime\node.exe"
-          Copy-Item app,cli,plugins $dir -Recurse
-          Copy-Item deploy/*.bat $dir
-          $proc=Start-Process "$dir\start.bat" -PassThru
-          try {
-            Start-Sleep -Seconds 4
-            if (!(Invoke-RestMethod http://127.0.0.1:18081/health).ok) {throw 'health'}
-            & "$dir\cli\wb.cmd" help
-            if ($LASTEXITCODE) {throw 'cli'}
-          } finally { & "$dir\stop.bat" }
-          if (!$proc.WaitForExit(10000)) {throw 'stop'}
+          node scripts/check-release-inputs.mjs
+          node scripts/runtime-manifest.mjs --check
+      - name: Build API and Web
+        run: npm run build
+      - name: Build skill ZIP
+        run: npm run build:skill-zip
+      - name: Validate Docker Compose example
+        run: docker compose -f deploy/compose.v3.example.yaml config --quiet
 
   sanitization-check:
     runs-on: ubuntu-latest
@@ -85,15 +58,22 @@ jobs:
   docker-build:
     name: Docker Build & Healthcheck
     runs-on: ubuntu-latest
+    needs: verify
     steps:
       - uses: actions/checkout@v4
-      - name: Compose build, health, authentication and restart
-        working-directory: deploy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build runtime artifacts for Docker image
         run: |
-          trap 'docker compose down -v' EXIT
-          docker compose up --build --wait --wait-timeout 120
-          curl -fsS http://127.0.0.1:8080/health | grep -q '"ok":true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state)" = 401
-          docker compose exec -T workbench test -s /data/.wb-login
-          docker compose restart workbench
-          docker compose up --no-build --wait --wait-timeout 120
+          npm ci
+          npm run build
+      - name: Compose build, health, authentication and restart
+        run: |
+          trap 'docker compose -f deploy/compose.v3.example.yaml down -v' EXIT
+          docker compose -f deploy/compose.v3.example.yaml up --build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:18088/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18088/api/state)" = 401
+          docker compose -f deploy/compose.v3.example.yaml exec -T workbench-v3 test -s /data/init-admin.txt
+          docker compose -f deploy/compose.v3.example.yaml restart workbench-v3
+          docker compose -f deploy/compose.v3.example.yaml up --no-build --wait --wait-timeout 120

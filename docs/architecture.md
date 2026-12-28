@@ -39,7 +39,7 @@ presale-AI-workbench/
 │   ├── agent-bridge-example/# 纯 Node 22 通用桥接示例
 │   └── hermes/              # 单一通道参考实现 + drivers.py 多 Agent 驱动抽象
 ├── plugins/                 # 默认关闭的可选插件（siyuan-sync、news-reader）
-├── deploy/                  # Dockerfile、docker-compose、启停脚本、发版打包、Gitee 镜像同步
+├── deploy/                  # Compose 示例、Gitee 镜像同步（Dockerfile 位于仓库根目录）
 └── docs/                    # 教程、迁移、安全说明与本文
 ```
 
@@ -65,8 +65,12 @@ presale-AI-workbench/
 
 ## 打包与发布链路
 
-- `deploy/build-release-packs.mjs` 会从 `app/`（显式白名单文件列表）+ `app/public/` + `plugins/news-reader/` + `skills/` + `cli/` + `channels/PROTOCOL.md` + `docs/` 打包发行归档。
-- **重要提示**：如果你在 `app/` 新增了核心 `.mjs` 模块并被 `server.mjs` 引用，必须同步把它加入 `deploy/build-release-packs.mjs` 的 `appFiles` 白名单，否则发行包会缺失文件。
+0.4.0 统一由 `scripts/runtime-manifest.mjs --check` 校验三种交付形态的运行文件清单：
+
+- **单机版（安装版 / 便携版）**：`apps/desktop/src-tauri/tauri.standalone.conf.json` 与 `.github/workflows/build-desktop-exe.yml`（`deploy/github-workflows/build-desktop-exe.yml` 同步副本）声明 `apps/api/dist/server.mjs`、`schema.sql`、`apps/web/dist`、嵌入 `node.exe`、技能包与 `cli/wb.mjs`，由可调用/手动触发的桌面工作流产出 NSIS 安装包和便携 ZIP。
+- **云端轻客户端（cloud-thin）**：`Cargo.toml` 的 `cloud-thin` feature 与 `scripts/desktop-output.mjs` 产物选择一致，不捆绑本地 API/SQLite sidecar。
+- **云服务（Docker / Compose）**：根目录 `Dockerfile` 自带 `apps/api/dist`、`apps/web/dist`、技能包、`/app/legacy` 与可选 `channels/agent-worker`，内置新闻采集随 `server.mjs` 打包、无 Python 强制依赖；`deploy/compose.v3.example.yaml` 默认仅需 `/data`、`/snapshots` 持久卷，`/news:ro` 与 `/run/wb-sync:ro` 仅作只读可选输入，不挂载宿主源码覆盖镜像。
+- **发布入口**：`v*` 标签触发 `.github/workflows/release.yml`，校验标签与 `package.json`（0.4.0）及 `scripts/check-release-inputs.mjs --strict-release`、`scripts/runtime-manifest.mjs --check` 一致，调用桌面构建工作流与根目录 `Dockerfile` 多架构镜像构建并发布校验过的产物；`.github/workflows/ci.yml` 运行真实 typecheck/test/build、清单与 Compose 校验。
 
 ## 已知演进 debt
 

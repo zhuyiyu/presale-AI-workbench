@@ -1,13 +1,11 @@
 name: Build Windows Desktop Clients (Cloud Thin & Standalone Sidecar)
 
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v3.*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows-desktop:
@@ -57,7 +55,9 @@ jobs:
       - name: Check packaging script regressions
         working-directory: .
         shell: bash
-        run: npm run test:scripts
+        run: |
+          npm run test:scripts
+          node scripts/runtime-manifest.mjs --check
 
       - name: Verify release input versions
         working-directory: .
