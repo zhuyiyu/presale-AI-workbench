@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { createApiApp } from '../src/app.js';
+import { setAsyncDispatchGateForTest } from '../src/routes/ai.js';
 import { RelayBridge, type RelayDispatchPayload } from '../src/ai/relay-bridge.js';
 import { createUser, createUserApiToken } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
@@ -96,9 +97,18 @@ async function waitForDispatch(t: LocalTest, count = 1, timeoutMs = 3_000): Prom
   assert.equal(t.worker.seen.length, count, '回环收件数量不符');
   return t.worker.seen;
 }
-async function noDispatch(t: LocalTest): Promise<void> {
-  await sleep(120);
-  assert.equal(t.worker.seen.length, 0, '保护分支不得派发');
+async function waitForJobsSettled(t: LocalTest, timeoutMs = 3_000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const row = t.db.prepare(`SELECT COUNT(*) AS cnt FROM ai_jobs WHERE status IN ('queued', 'running')`).get() as { cnt: number };
+    if (row.cnt === 0) break;
+    await sleep(10);
+  }
+  await new Promise<void>((r) => setImmediate(r));
+}
+async function noDispatch(t: LocalTest, expected = 0): Promise<void> {
+  await waitForJobsSettled(t);
+  assert.equal(t.worker.seen.length, expected, '保护分支不得派发');
 }
 async function post(t: LocalTest, token: string, path: '/api/ai/chat' | '/api/ai/jobs', body: Record<string, unknown>) {
   const res = await t.app.request(`http://127.0.0.1${path}`, {
@@ -279,6 +289,10 @@ test('wb040 D7: 失效来源（版本过期/错配/无权/字段不符/非法作
     const persisted = persistScan(t, 'global');
     assert.ok(!persisted.chat.includes('wb040-D7'), '失效来源不得落盘提问');
     assert.ok(!persisted.chat.includes('ISO不在库中的伪造文本'), '伪造文本不得落盘');
+    const targetChatCnt = (t.db.prepare('SELECT COUNT(*) AS cnt FROM chat_messages WHERE scope_id = ?').get('project:p_iso') as { cnt: number }).cnt;
+    const targetJobCnt = (t.db.prepare('SELECT COUNT(*) AS cnt FROM ai_jobs WHERE scope_id = ?').get('project:p_iso') as { cnt: number }).cnt;
+    assert.equal(targetChatCnt, 0, '被拒目标作用域不得新增消息');
+    assert.equal(targetJobCnt, 0, '被拒目标作用域不得新增作业');
   } finally {
     await teardown(t);
   }
@@ -306,21 +320,63 @@ test('wb040 D8: 客户端标志（页面 projectId/focusedEntity）无权替代�
   }
 });
 
-test('wb040 D9: 异步派发前策略变更复核为中性保护', async () => {
+test('wb040 D9: 异步排队期间策略翻隔离、版本过期与主体失权复核均不派发且零敏感留存', async () => {
   const t = setup();
+  const runQueuedCase = async (
+    label: string,
+    version: number,
+    mutateBeforeDispatch: () => void
+  ): Promise<{ status: string; detail: string; error_code: string; error_message: string }> => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    setAsyncDispatchGateForTest(() => gate);
+    try {
+      const res = await post(t, t.ownerToken, '/api/ai/jobs', {
+        scopeId: 'global',
+        message: `wb040-D9-${label} 请解释`,
+        uiContext: { view: 'tasks', projectId: null, selectedQuote: NORM_TITLE, selectedQuoteSource: src('task', 't_norm', 'p_norm', 'title', version) },
+      });
+      assert.equal(res.status, 202, `${label} 初始合法普通对象应允许入队`);
+      assert.equal(res.body.status, 'queued', `${label} 应处于 queued 状态`);
+      assert.equal(t.worker.seen.length, 0, `${label} 派发前收件必须为 0`);
+      mutateBeforeDispatch();
+      release();
+      await waitForJobsSettled(t);
+      return t.db
+        .prepare('SELECT status, detail, error_code, error_message FROM ai_jobs WHERE id = ?')
+        .get(String(res.body.jobId)) as { status: string; detail: string; error_code: string; error_message: string };
+    } finally {
+      setAsyncDispatchGateForTest(null);
+    }
+  };
   try {
     await t.bridge.take(0);
-    const res = await post(t, t.ownerToken, '/api/ai/jobs', {
-      scopeId: 'global',
-      message: 'wb040-D9 请解释',
-      uiContext: { view: 'calendar', projectId: null, selectedQuote: ISO_TITLE, selectedQuoteSource: src('event', 'e_iso_allday', 'p_iso', 'title', 1) },
+    const isoJob = await runQueuedCase('iso', 1, () => {
+      t.db.prepare(`UPDATE projects SET ai_scope_policy = 'isolated' WHERE id = 'p_norm'`).run();
     });
-    assert.equal(res.status, 202);
-    assert.equal(res.body.status, 'completed');
-    assert.equal(res.body.detail, ISOLATED_NOTICE);
+    assert.equal(isoJob.status, 'completed');
+    assert.equal(isoJob.detail, ISOLATED_NOTICE);
+
+    t.db.prepare(`UPDATE projects SET ai_scope_policy = 'normal' WHERE id = 'p_norm'`).run();
+    const verJob = await runQueuedCase('ver', 1, () => {
+      t.db.prepare(`UPDATE tasks SET version = version + 1 WHERE id = 't_norm'`).run();
+    });
+    assert.equal(verJob.status, 'failed');
+    assert.equal(verJob.error_code, 'quote_source_unverified');
+    assert.equal(verJob.error_message, NEUTRAL_NOTICE);
+
+    const disabledJob = await runQueuedCase('disabled', 2, () => {
+      t.db.prepare(`UPDATE users SET status = 'disabled' WHERE username = 'wb040-owner'`).run();
+    });
+    assert.equal(disabledJob.status, 'failed');
+    assert.equal(disabledJob.error_code, 'forbidden');
+
     await noDispatch(t);
     const persisted = persistScan(t, 'global');
-    assert.ok(!persisted.chat.includes(ISO_TITLE) && !persisted.jobs.includes(ISO_TITLE), '派发前复核不得落盘隔离选文');
+    assert.ok(!persisted.chat.includes(NORM_TITLE) && !persisted.jobs.includes(NORM_TITLE), '派发前复核不得落盘选文');
+    assert.ok(!persisted.chat.includes('wb040-D9-') && !persisted.jobs.includes('wb040-D9-'), '派发前复核不得落盘提问');
   } finally {
     await teardown(t);
   }

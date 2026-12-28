@@ -90,7 +90,8 @@ const ChatPostBodySchema = z.object({
         })
         .nullable()
         .optional(),
-      selectedQuote: z.string().max(2000).optional(),
+      // 放宽 schema 上限以保留请求体防护，具体 2000 字业务上限由 resolveQuoteGuard 统一返回中性 422。
+      selectedQuote: z.string().max(20_000).optional(),
       // 来源描述符按未知值接收，由 resolveQuoteGuard 统一校验；缺失/畸形一律走中性保护（422），不当作 schema 错误。
       selectedQuoteSource: z.unknown().optional(),
     })
@@ -393,6 +394,13 @@ export function isDestructiveOrSensitiveChatAction(actionName: string): boolean 
     actionName.startsWith('user.policy.') ||
     actionName.startsWith('inbox.')
   );
+}
+
+let asyncDispatchGateForTest: ((jobId: string) => Promise<void> | void) | null = null;
+export function setAsyncDispatchGateForTest(
+  gate: ((jobId: string) => Promise<void> | void) | null
+): void {
+  asyncDispatchGateForTest = gate;
 }
 
 export function createAiRoutes(options: {
@@ -1017,14 +1025,11 @@ export function createAiRoutes(options: {
     };
 
     try {
-      // wb-040 异步派发前复核：账号/策略/归属/版本变化时重新判定；隔离或未知一律不再派发、不写含正文内容。
-      const dispatchActor = refreshActorFromDb(db, actor, params.sessionId) ?? actor;
-      const recheck = resolveQuoteGuard(db, dispatchActor, d.uiContext);
-      if (recheck.action === 'isolated') {
-        finishAsyncIsolatedQuote({ jobId, actorId: actor.userId, scopeId: d.scopeId, notice: recheck.notice });
-        return;
+      if (asyncDispatchGateForTest) {
+        await asyncDispatchGateForTest(jobId);
       }
-      if (recheck.action === 'neutral') {
+      if (runtime.controller.signal.aborted) throw createJobAbortError();
+      const failAsyncJobNeutral = (code: string, message: string): void => {
         const ts = nowIso();
         const failed = db
           .prepare(
@@ -1032,18 +1037,46 @@ export function createAiRoutes(options: {
              SET status = 'failed', stage = 'failed', detail = ?, error_code = ?, error_message = ?, updated_at = ?, finished_at = ?
              WHERE id = ? AND status IN ('queued', 'running')`
           )
-          .run(recheck.message, recheck.code, recheck.message, ts, ts, jobId);
+          .run(message, code, message, ts, ts, jobId);
         if (failed.changes > 0) {
           sseHub?.broadcastToUsers([actor.userId], {
-            type: 'ai.job_failed', jobId, scopeId: d.scopeId, errorCode: recheck.code, errorMessage: recheck.message, timestamp: ts,
+            type: 'ai.job_failed', jobId, scopeId: d.scopeId, errorCode: code, errorMessage: message, timestamp: ts,
           });
         }
+      };
+      // wb-040 异步派发前复核：严禁回退旧主体；刷新成功后依次重验聊天权限、目标作用域与划词来源。
+      let dispatchActor: Actor | null = null;
+      try {
+        dispatchActor = refreshActorFromDb(db, actor, params.sessionId);
+      } catch {
+        dispatchActor = null;
+      }
+      if (!dispatchActor || !can(dispatchActor, 'ai.chat')) {
+        failAsyncJobNeutral('forbidden', '账号状态或 AI 权限已变更');
+        return;
+      }
+      if (
+        d.scopeId.startsWith('project:') &&
+        !listVisibleProjects(db, dispatchActor, { forGlobalAi: true }).some(
+          (p) => p.id === d.scopeId.slice('project:'.length)
+        )
+      ) {
+        failAsyncJobNeutral('forbidden', '当前项目不可用于助手会话');
+        return;
+      }
+      const recheck = resolveQuoteGuard(db, dispatchActor, d.uiContext);
+      if (recheck.action === 'isolated') {
+        finishAsyncIsolatedQuote({ jobId, actorId: dispatchActor.userId, scopeId: d.scopeId, notice: recheck.notice });
+        return;
+      }
+      if (recheck.action === 'neutral') {
+        failAsyncJobNeutral(recheck.code, recheck.message);
         return;
       }
       const verifiedQuote = recheck.action === 'allow' ? recheck.verified : null;
       reportProgress('dispatch', '已派发至个人 Agent…', 1);
       const result = await runChatFlow({
-        actor,
+        actor: dispatchActor,
         d,
         effectiveModel: params.effectiveModel,
         effectiveReasoning: params.effectiveReasoning,
@@ -1265,15 +1298,19 @@ export function createAiRoutes(options: {
       return c.json({ ok: false, code: 'validation_error', error: '请输入内容或添加附件' }, 400);
     }
 
-    // wb-040 划词来源守卫：先验目标作用域，再验来源；保护分支在附件、配额、通道与派发前结束。
-    const quoteGuard = resolveQuoteGuard(db, liveActorAfterBody, d.uiContext);
-    if (quoteGuard.action !== 'none') {
-      if (d.scopeId.startsWith('project:')) {
-        const scopePid = d.scopeId.slice('project:'.length);
-        if (!listVisibleProjects(db, liveActorAfterBody, { forGlobalAi: true }).some((p) => p.id === scopePid)) {
-          return c.json({ ok: false, error: '当前项目不可用于助手会话' }, 403);
-        }
+    // wb-040 划词来源守卫：带选文请求严格先验目标作用域，再验来源；保护分支在附件、配额、通道与派发前结束。
+    const hasSelectedQuote =
+      typeof d.uiContext?.selectedQuote === 'string' && d.uiContext.selectedQuote.trim().length > 0;
+    if (hasSelectedQuote && d.scopeId.startsWith('project:')) {
+      const scopePid = d.scopeId.slice('project:'.length);
+      if (!listVisibleProjects(db, liveActorAfterBody, { forGlobalAi: true }).some((p) => p.id === scopePid)) {
+        return c.json({ ok: false, error: '当前项目不可用于助手会话' }, 403);
       }
+    }
+    const quoteGuard = hasSelectedQuote
+      ? resolveQuoteGuard(db, liveActorAfterBody, d.uiContext)
+      : ({ action: 'none' } as const);
+    if (quoteGuard.action !== 'none') {
       if (quoteGuard.action === 'neutral') {
         return c.json({ ok: false, code: quoteGuard.code, error: quoteGuard.message }, 422);
       }

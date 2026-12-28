@@ -285,3 +285,62 @@ test('wb040 S6: 路由层异步合法普通来源照常派发并注入核实来�
     db.close();
   }
 });
+
+test('wb040 S7: 2001 字超长选文双路由返回中性 422 零写入；1900 字合法普通选文完整保留不截断', async () => {
+  const db = openDatabase(':memory:', { initSchema: true });
+  const owner = makeUser(db, 'wb040s-len-owner');
+  const longQuote = `${'甲'.repeat(1888)}TAIL-1900-OK`;
+  assert.equal(longQuote.length, 1900);
+  const overQuote = `${'乙'.repeat(2001)}`;
+  const noteBody = `${longQuote} ${overQuote}`;
+  db.prepare(`INSERT INTO notes (id, owner_id, project_id, content, created_at, updated_at) VALUES ('n_long', ?, NULL, ?, ?, ?)`).run(
+    owner.user.id, noteBody, NOW, NOW
+  );
+  const bridge = new RelayBridge();
+  const { app } = createApiApp({ db, relayBridge: bridge });
+  const post = async (path: '/api/ai/chat' | '/api/ai/jobs', body: Record<string, unknown>) => {
+    const res = await app.request(`http://127.0.0.1${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  try {
+    await bridge.take(0);
+    for (const path of ['/api/ai/chat', '/api/ai/jobs'] as const) {
+      const overRes = await post(path, {
+        scopeId: 'global',
+        message: `wb040-S7-over-${path}`,
+        uiContext: { view: 'notes', selectedQuote: overQuote, selectedQuoteSource: src('note', 'n_long', null, 'content') },
+      });
+      assert.equal(overRes.status, 422, `${path} 2001 字选文应走中性 422`);
+      assert.equal(overRes.body.code, QUOTE_SOURCE_UNVERIFIED_CODE);
+      assert.equal(overRes.body.error, QUOTE_SOURCE_UNVERIFIED_NOTICE);
+    }
+    assert.equal((db.prepare('SELECT COUNT(*) AS cnt FROM chat_messages').get() as { cnt: number }).cnt, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS cnt FROM ai_jobs').get() as { cnt: number }).cnt, 0);
+    // 1900 字合法核实普通选文：200 放行且系统提示完整保留尾字无省略号。
+    const okPromise = post('/api/ai/chat', {
+      scopeId: 'global',
+      message: 'wb040-S7-1900 请解释',
+      uiContext: { view: 'notes', selectedQuote: longQuote, selectedQuoteSource: src('note', 'n_long', null, 'content') },
+    });
+    let task: RelayDispatchPayload | null = null;
+    for (let i = 0; i < 100 && !task; i++) {
+      task = await bridge.take(0);
+      if (!task) await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(task, '1900 字合法普通选文应派发');
+    const sent = JSON.stringify(task.messages);
+    assert.ok(sent.includes(longQuote), '系统提示应完整保留 1900 字选文');
+    assert.ok(sent.includes('TAIL-1900-OK') && !sent.includes('甲甲甲…'), '不得按 1500 字截断加省略号');
+    assert.ok(sent.includes('note:n_long@1#content'));
+    bridge.reply({ id: task.id, session: task.session, text: '收到长选文。' });
+    const okRes = await okPromise;
+    assert.equal(okRes.status, 200);
+  } finally {
+    await bridge.close();
+    db.close();
+  }
+});

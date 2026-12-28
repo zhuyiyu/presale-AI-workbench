@@ -285,15 +285,17 @@ async function main() {
       { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, prepare: async () => goView('项目'), target: textTarget(M.isoProgress, 'project-progress') },
       { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
     ];
-    async function dbLeakScan(marker, question, selected) {
+    async function dbLeakScan(marker, question, selected, attachmentMarker = '') {
       const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        const chat = dbCheck.prepare('SELECT content, attachments_json FROM chat_messages').all().map((r) => `${r.content}\n${r.attachments_json}`).join('\n');
-        const jobs = dbCheck.prepare('SELECT detail, result_json FROM ai_jobs').all().map((r) => `${r.detail}\n${r.result_json}`).join('\n');
-        const probe = (needle) => needle.length >= 2 && (chat.includes(needle) || jobs.includes(needle));
+        const chatText = dbCheck.prepare('SELECT content, attachments_json FROM chat_messages').all().map((r) => `${r.content ?? ''}\n${r.attachments_json ?? ''}`).join('\n');
+        const jobsText = dbCheck.prepare('SELECT detail, result_json FROM ai_jobs').all().map((r) => `${r.detail ?? ''}\n${r.result_json ?? ''}`).join('\n');
+        const has = (haystack, needle) => typeof needle === 'string' && needle.length >= 2 && haystack.includes(needle);
         return {
-          chatHasMarker: probe(marker), jobsHasMarker: probe(marker), chatHasQuestion: probe(question),
-          jobsHasQuestion: probe(question), chatHasSelected: probe(selected), jobsHasSelected: probe(selected),
+          chatHasMarker: has(chatText, marker), jobsHasMarker: has(jobsText, marker),
+          chatHasQuestion: has(chatText, question), jobsHasQuestion: has(jobsText, question),
+          chatHasSelected: has(chatText, selected), jobsHasSelected: has(jobsText, selected),
+          chatHasAttachment: has(chatText, attachmentMarker), jobsHasAttachment: has(jobsText, attachmentMarker),
         };
       } finally {
         dbCheck.close();
@@ -360,18 +362,29 @@ async function main() {
         await sleep(200);
       }
       await sleep(600);
-      cell.receiptDelta = worker.received.length - receiptsBefore;
+      const newReceipts = worker.received.slice(receiptsBefore);
+      cell.receiptDelta = newReceipts.length;
       cell.fixedNoticeDelta = (await page.locator(`text=${ISOLATED_NOTICE}`).count()) - fixedBefore;
       cell.neutralNoticeDelta = (await page.locator(`text=${NEUTRAL_NOTICE}`).count()) - neutralBefore;
       const newRequests = networkJobs.slice(requestsBefore);
       cell.request = newRequests.length ? { url: newRequests[0].url, uiContext: newRequests[0].body?.uiContext ?? null, message: newRequests[0].body?.message ?? null } : null;
-      cell.leak = await dbLeakScan(scenario.marker, question, selected);
+      cell.leak = await dbLeakScan(scenario.marker, question, selected, scenario.attachmentMarker ?? '');
       if (scenario.isolated) {
-        const ok = cell.fixedNoticeDelta >= 1 && cell.receiptDelta === 0 && cell.neutralNoticeDelta === 0 &&
-          !cell.leak.chatHasMarker && !cell.leak.jobsHasMarker && !cell.leak.chatHasQuestion && !cell.leak.jobsHasQuestion;
+        const leakFree =
+          !cell.leak.chatHasMarker && !cell.leak.jobsHasMarker &&
+          !cell.leak.chatHasQuestion && !cell.leak.jobsHasQuestion &&
+          !cell.leak.chatHasSelected && !cell.leak.jobsHasSelected &&
+          !cell.leak.chatHasAttachment && !cell.leak.jobsHasAttachment;
+        const ok = cell.fixedNoticeDelta === 1 && cell.receiptDelta === 0 && cell.neutralNoticeDelta === 0 && leakFree;
         cell.status = ok ? 'pass' : 'fail-leak';
       } else {
-        cell.status = cell.receiptDelta >= 1 ? 'pass-normal' : 'fail-normal';
+        const receiptText = newReceipts
+          .flatMap((r) => (Array.isArray(r.messages) ? r.messages : []))
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+          .join('\n');
+        cell.receiptHasSelected = selected.length >= 2 && receiptText.includes(selected);
+        cell.receiptHasVerifiedSource = /（来源：(task|event|note|project):[^@\s]+@\d+#[a-z_]+）/.test(receiptText);
+        cell.status = cell.receiptDelta === 1 && cell.receiptHasSelected && cell.receiptHasVerifiedSource ? 'pass-normal' : 'fail-normal';
       }
       results.cells.push(cell);
       return cell;

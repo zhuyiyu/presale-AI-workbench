@@ -280,7 +280,7 @@ export function hydrateUiContext(
   };
   // 仅注入经服务端来源守卫核实过的划词（来源缺失/失效的纯文本划词一律不进入系统提示）。
   if (options.verifiedQuote && options.verifiedQuote.quote === quote) {
-    result.selectedQuote = truncateText(quote, 1500);
+    result.selectedQuote = quote;
     result.quoteSourceLabel = options.verifiedQuote.label;
   }
 
