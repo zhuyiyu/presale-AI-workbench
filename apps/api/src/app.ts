@@ -47,6 +47,7 @@ import {
 } from './extensions/contracts.js';
 import { createEnterpriseRbacExtension } from './extensions/enterprise-rbac/index.js';
 import type { SchedulerStatusSnapshot } from './jobs/scheduler.js';
+import type { NewsFetchFn } from './jobs/news-sources.js';
 import { createAgentRoutes } from './routes/agent.js';
 import { createAiRoutes } from './routes/ai.js';
 import { createCalendarRoutes, queryCalendarRange } from './routes/calendar.js';
@@ -182,6 +183,8 @@ export interface CreateApiAppOptions {
   quotaGuard?: AiQuotaGuard;
   extensions?: WorkbenchExtension[];
   getSchedulerStatus?: () => SchedulerStatusSnapshot | null;
+  newsFetchFn?: NewsFetchFn;
+  newsCacheDir?: string;
   localAgentDeployment?: LocalAgentDeploymentPolicy;
   outboundPolicy?: OutboundUrlPolicy;
   bootstrap?: BootstrapOptions;
@@ -878,6 +881,11 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
       localAgentBridge,
       standaloneDesktop: Boolean(options.standaloneDesktop),
       getSchedulerStatus: options.getSchedulerStatus,
+      newsFetchFn: options.newsFetchFn,
+      newsCacheDir: options.newsCacheDir,
+    } as Parameters<typeof createWorkspaceRoutes>[0] & {
+      newsFetchFn?: NewsFetchFn;
+      newsCacheDir?: string;
     })
   );
 

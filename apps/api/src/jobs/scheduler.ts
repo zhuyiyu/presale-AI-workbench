@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -33,6 +32,15 @@ import {
   type SiyuanHeartbeatReport,
 } from '../legacy-adapters/state-projection.js';
 import type { SseCalendarReminderEvent, SseHub } from '../sse/hub.js';
+import {
+  buildDifficultyFeedbackPrompt,
+  computeLearningDayStatus,
+  mergeGeneratedCards,
+  parseStrictLearningCardReply,
+  type LearningDayStatusKind,
+} from './learning-content.js';
+import { defaultNewsCacheDir, ingestNewsBatch } from './news-cache.js';
+import { collectBuiltinNews, type NewsFetchFn } from './news-sources.js';
 import { tickPatrolEngine } from './patrol.js';
 
 // ---------------------------------------------------------------------------
@@ -210,6 +218,7 @@ function createBackgroundAuthorizer(
 // News queue tick
 // ---------------------------------------------------------------------------
 
+export type BackgroundJobStatus = 'completed' | 'running' | 'deduped' | 'skipped';
 export interface NewsQueueTickOptions {
   db: DatabaseSync;
   relayBridge: RelayBridge;
@@ -218,15 +227,21 @@ export interface NewsQueueTickOptions {
   newsDir?: string;
   ownerActor?: Actor;
   isStopping?: () => boolean;
+  fetchFn?: NewsFetchFn;
+  cacheDir?: string;
 }
 
 export interface NewsQueueTickResult {
   executed: boolean;
   skippedReason?: string;
   ingested: number;
+  updated?: number;
   summarized: number;
   failed: number;
   dailyUsed: number;
+  status?: BackgroundJobStatus;
+  deduped?: boolean;
+  errors?: string[];
 }
 
 function extractNewsFeedItems(parsed: unknown): Array<Record<string, unknown>> {
@@ -241,60 +256,18 @@ function extractNewsFeedItems(parsed: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
-function normalizeNewsFeedItem(
-  raw: Record<string, unknown>,
-  fallbackIso: string
-): { id: string; data: Record<string, unknown> } | null {
-  const nested = isPlainObject(raw.data) ? raw.data : raw;
-  const title = String(nested.title ?? raw.title ?? '').trim();
-  if (!title) return null;
-  const source = String(nested.source ?? nested.site ?? raw.source ?? '').trim() || '资讯源';
-  const url = String(nested.url ?? raw.url ?? '').trim();
-  const rawId = String(raw.id ?? nested.id ?? '').trim();
-  let id = rawId;
-  if (!/^[A-Za-z0-9._:-]{1,120}$/.test(id)) {
-    const basis = url || `${title}|${source}`;
-    id = `news_${createHash('sha256').update(basis).digest('hex').slice(0, 20)}`;
-  }
-  const data: Record<string, unknown> = {
-    ...nested,
-    id,
-    title: title.slice(0, 500),
-    source: source.slice(0, 200),
-    category: String(nested.category ?? raw.category ?? '科技与行业').trim() || '科技与行业',
-    url,
-    publishedAt: String(
-      nested.publishedAt ?? nested.published_at ?? raw.publishedAt ?? fallbackIso
-    ).trim(),
-  };
-  if (nested.summary !== undefined) data.summary = String(nested.summary).slice(0, 4000);
-  if (nested.body !== undefined) data.body = String(nested.body).slice(0, 20000);
-  else if (nested.content !== undefined) data.body = String(nested.content).slice(0, 20000);
-  else if (nested.excerpt !== undefined) data.body = String(nested.excerpt).slice(0, 4000);
-  return { id, data };
-}
-
-function ingestNewsFromDir(
-  db: DatabaseSync,
-  rawNewsDir: string | undefined,
-  now: Date
-): number {
+function collectNewsDirItems(rawNewsDir: string | undefined): unknown[] {
   const dirRaw = typeof rawNewsDir === 'string' ? rawNewsDir.trim() : '';
-  if (!dirRaw) return 0;
+  if (!dirRaw) return [];
   const dir = resolve(dirRaw);
-  if (!existsSync(dir)) return 0;
+  if (!existsSync(dir)) return [];
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
-    return 0;
+    return [];
   }
-  const ts = now.toISOString();
-  let ingested = 0;
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO news_items (id, data_json, ai_cache_json, first_seen_at, last_seen_at)
-     VALUES (?, ?, '{}', ?, ?)`
-  );
+  const items: unknown[] = [];
   for (const name of names) {
     if (!/\.json$/i.test(name)) continue;
     const full = join(dir, name);
@@ -302,23 +275,56 @@ function ingestNewsFromDir(
       if (!statSync(full).isFile()) continue;
       const text = readFileSync(full, 'utf8');
       if (text.length > 5_000_000) continue;
-      const parsed = JSON.parse(text) as unknown;
-      const items = extractNewsFeedItems(parsed);
-      for (const raw of items) {
-        const normalized = normalizeNewsFeedItem(raw, ts);
-        if (!normalized) continue;
-        try {
-          const res = insert.run(normalized.id, JSON.stringify(normalized.data), ts, ts);
-          ingested += Number(res.changes ?? 0);
-        } catch {
-          // Skip single malformed item
-        }
-      }
+      items.push(...extractNewsFeedItems(JSON.parse(text) as unknown));
     } catch {
       // Ignore malformed or unreadable feed files
     }
   }
-  return ingested;
+  return items;
+}
+
+function isBuiltinNewsEnabled(
+  env: NodeJS.ProcessEnv,
+  hasFetchFn: boolean,
+  hasCacheDir: boolean
+): boolean {
+  const raw = String(env.WB_NEWS_BUILTIN_SOURCES ?? '').trim().toLowerCase();
+  if (['0', 'false', 'off', 'disabled', 'no'].includes(raw)) return false;
+  if (raw) return true;
+  if (hasFetchFn || hasCacheDir || env.WB_NEWS_CACHE_DIR || env.WB_DB_PATH) return true;
+  return env === process.env;
+}
+
+async function ingestNewsSources(
+  db: DatabaseSync,
+  options: NewsQueueTickOptions,
+  env: NodeJS.ProcessEnv,
+  now: Date
+): Promise<{ inserted: number; updated: number; errors: string[] }> {
+  const newsDirRaw = String(options.newsDir ?? env.NEWS_DIR ?? '').trim();
+  if (newsDirRaw) {
+    const stats = ingestNewsBatch(db, collectNewsDirItems(newsDirRaw), { now });
+    return { inserted: stats.inserted, updated: stats.updated, errors: [] };
+  }
+  if (!isBuiltinNewsEnabled(env, Boolean(options.fetchFn), Boolean(options.cacheDir))) {
+    return { inserted: 0, updated: 0, errors: [] };
+  }
+  try {
+    const cacheDir = options.cacheDir ?? defaultNewsCacheDir(env);
+    const collected = await collectBuiltinNews({
+      cacheDir,
+      now,
+      ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    });
+    const stats = ingestNewsBatch(db, collected.items, { now });
+    return { inserted: stats.inserted, updated: stats.updated, errors: collected.errors };
+  } catch (err) {
+    return {
+      inserted: 0,
+      updated: 0,
+      errors: [truncateText(err instanceof Error ? err.message : '内置新闻采集失败', 120)],
+    };
+  }
 }
 
 function readNewsDailyQuota(db: DatabaseSync, userId: string, ymd: string): number {
@@ -374,7 +380,7 @@ function buildNewsOverviewMessages(row: { id: string; data_json: string }): Rela
   ];
 }
 
-export async function runNewsQueueTick(
+async function executeNewsQueueTick(
   options: NewsQueueTickOptions
 ): Promise<NewsQueueTickResult> {
   const { db, relayBridge } = options;
@@ -389,10 +395,15 @@ export async function runNewsQueueTick(
       summarized: 0,
       failed: 0,
       dailyUsed: 0,
+      status: 'skipped',
+      errors: [],
     };
   }
 
-  const ingested = ingestNewsFromDir(db, options.newsDir ?? env.NEWS_DIR, now);
+  const sourceStats = await ingestNewsSources(db, options, env, now);
+  const ingested = sourceStats.inserted;
+  const updated = sourceStats.updated;
+  const errors = sourceStats.errors;
   const { ymd } = getBeijingParts(now);
   const actor = resolveOwnerActor(db, options.ownerActor);
 
@@ -402,9 +413,12 @@ export async function runNewsQueueTick(
       executed: false,
       skippedReason: 'outside_window',
       ingested,
+      updated,
       summarized: 0,
       failed: 0,
       dailyUsed,
+      status: 'skipped',
+      errors,
     };
   }
 
@@ -413,9 +427,12 @@ export async function runNewsQueueTick(
       executed: false,
       skippedReason: 'no_actor',
       ingested,
+      updated,
       summarized: 0,
       failed: 0,
       dailyUsed: 0,
+      status: 'skipped',
+      errors,
     };
   }
 
@@ -424,9 +441,12 @@ export async function runNewsQueueTick(
       executed: false,
       skippedReason: 'module_disabled',
       ingested,
+      updated,
       summarized: 0,
       failed: 0,
       dailyUsed: 0,
+      status: 'skipped',
+      errors,
     };
   }
 
@@ -436,9 +456,12 @@ export async function runNewsQueueTick(
       executed: false,
       skippedReason: 'daily_limit_reached',
       ingested,
+      updated,
       summarized: 0,
       failed: 0,
       dailyUsed,
+      status: 'skipped',
+      errors,
     };
   }
 
@@ -447,9 +470,12 @@ export async function runNewsQueueTick(
       executed: false,
       skippedReason: can(actor, 'ai.chat') ? 'relay_offline' : 'forbidden',
       ingested,
+      updated,
       summarized: 0,
       failed: 0,
       dailyUsed,
+      status: 'skipped',
+      errors,
     };
   }
 
@@ -528,7 +554,47 @@ export async function runNewsQueueTick(
     }
   }
 
-  return { executed: true, ingested, summarized, failed, dailyUsed };
+  return {
+    executed: true,
+    ingested,
+    updated,
+    summarized,
+    failed,
+    dailyUsed,
+    status: 'completed',
+    errors,
+  };
+}
+
+const dbInstanceIds = new WeakMap<object, number>();
+let dbInstanceSeq = 0;
+function dbInstanceId(db: DatabaseSync): number {
+  let id = dbInstanceIds.get(db);
+  if (!id) {
+    id = ++dbInstanceSeq;
+    dbInstanceIds.set(db, id);
+  }
+  return id;
+}
+const inFlightNewsJobs = new Map<string, Promise<NewsQueueTickResult>>();
+const inFlightLearningJobs = new Map<string, Promise<DailyLearningTickResult>>();
+
+export function runNewsQueueTick(options: NewsQueueTickOptions): Promise<NewsQueueTickResult> {
+  const actor = resolveOwnerActor(options.db, options.ownerActor);
+  const key = `news:${dbInstanceId(options.db)}:${actor?.userId ?? 'anonymous'}`;
+  const existing = inFlightNewsJobs.get(key);
+  if (existing) {
+    return existing.then((result) => ({ ...result, status: 'deduped', deduped: true }));
+  }
+  const task = (async () => {
+    try {
+      return await executeNewsQueueTick(options);
+    } finally {
+      inFlightNewsJobs.delete(key);
+    }
+  })();
+  inFlightNewsJobs.set(key, task);
+  return task;
 }
 
 // ---------------------------------------------------------------------------
@@ -542,12 +608,19 @@ export interface DailyLearningTickOptions {
   env?: NodeJS.ProcessEnv;
   ownerActor?: Actor;
   isStopping?: () => boolean;
+  manual?: boolean;
 }
 
 export interface DailyLearningTickResult {
   executed: boolean;
   skippedReason?: string;
   generated: number;
+  failed?: number;
+  retried?: number;
+  status?: LearningDayStatusKind;
+  dayStatus?: LearningDayStatusKind;
+  jobStatus?: BackgroundJobStatus;
+  deduped?: boolean;
   error?: string;
 }
 
@@ -598,7 +671,7 @@ function writeLearningDayCards(
   cards: LearningCard[]
 ): void {
   const article = cards.length === 1 ? cards[0] : { items: cards };
-  const status = cards.length >= DAILY_LEARNING_CARD_TARGET ? 'ready' : `已生成 ${cards.length}/4 篇`;
+  const status = computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET).status;
   db.prepare(
     `INSERT INTO learning_days (user_id, day, article_json, progress_json, status)
      VALUES (?, ?, ?, '{}', ?)
@@ -608,17 +681,53 @@ function writeLearningDayCards(
   ).run(userId, day, JSON.stringify(article), status);
 }
 
+function readRecentLearningRatings(db: DatabaseSync, userId: string): string[] {
+  const rows = db
+    .prepare('SELECT article_json, progress_json FROM learning_days WHERE user_id = ? ORDER BY day DESC LIMIT 30')
+    .all(userId) as Array<{ article_json: string | null; progress_json: string }>;
+  const ratings: string[] = [];
+  for (const row of rows) {
+    const progress = safeJsonParse<Record<string, unknown>>(row.progress_json, {});
+    if (!isPlainObject(progress)) continue;
+    const byId = isPlainObject(progress.byId) ? progress.byId : {};
+    const cards = extractLearningCards(safeJsonParse<unknown>(row.article_json ?? '', null));
+    const cardIds = cards.length > 0
+      ? cards.map((card, idx) => (typeof card.id === 'string' && card.id.trim() ? card.id.trim() : `c${idx + 1}`))
+      : ['c1'];
+    const seen = new Set<string>();
+    cardIds.forEach((cardId, idx) => {
+      seen.add(cardId);
+      const branch = isPlainObject(byId[cardId]) ? (byId[cardId] as Record<string, unknown>) : {};
+      const rating =
+        typeof branch.rating === 'string' && branch.rating.trim()
+          ? branch.rating.trim()
+          : idx === 0 && typeof progress.rating === 'string' && progress.rating.trim()
+            ? progress.rating.trim()
+            : '';
+      if (rating) ratings.push(rating);
+    });
+    for (const [cardId, rawBranch] of Object.entries(byId)) {
+      if (seen.has(cardId) || !isPlainObject(rawBranch) || typeof rawBranch.rating !== 'string') continue;
+      if (rawBranch.rating.trim()) ratings.push(rawBranch.rating.trim());
+    }
+    if (ratings.length >= 12) break;
+  }
+  return ratings.slice(0, 12);
+}
+
 function buildLearningMessages(ctx: {
   ymd: string;
   explore: string;
   index: number;
   existing: LearningCard[];
+  difficultyFeedback: string;
 }): RelayChatMessage[] {
   return [
     {
       role: 'system',
       content:
-        '你是个人工作台的每日一知学习卡片生成助手。请用简体中文生成一张有深度、可执行、便于 5 分钟阅读的学习卡片。只输出一个 JSON 对象，不要输出 Markdown 代码块或解释。JSON 格式：{"title":"标题","summary":"一句话摘要","body":"Markdown 正文","source":"参考来源或方法"}。',
+        '你是个人工作台的每日一知学习卡片生成助手。请用简体中文生成一张有深度、可执行、便于 5 分钟阅读的学习卡片。只输出一个 JSON 对象，不要输出 Markdown 代码块或解释。JSON 格式：{"title":"标题","summary":"一句话摘要","body":"Markdown 正文","source":"参考来源或方法","quiz":[{"question":"题目1","options":["选项A","选项B","选项C","选项D"],"answerIndex":0,"explanation":"解析1"},{"question":"题目2","options":["选项A","选项B"],"answerIndex":1,"explanation":"解析2"},{"question":"题目3","options":["选项A","选项B"],"answerIndex":0,"explanation":"解析3"}]}。必须恰好 3 道题、选项去空白且互不重复、answerIndex 为合法整数索引、解析与 source 非空。' +
+        `\n难度反馈：${ctx.difficultyFeedback}`,
     },
     {
       role: 'user',
@@ -631,97 +740,13 @@ function buildLearningMessages(ctx: {
           .map((card) => String(card.title ?? ''))
           .filter(Boolean)
           .slice(0, 8),
+        difficultyFeedback: ctx.difficultyFeedback,
       }),
     },
   ];
 }
 
-function parseLearningCardReply(
-  reply: string,
-  ctx: { ymd: string; explore: string; index: number; createdAt: string }
-): LearningCard {
-  const raw = reply.trim();
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        parsed = JSON.parse(cleaned.slice(start, end + 1));
-      } catch {
-        parsed = null;
-      }
-    }
-  }
-
-  let obj: Record<string, unknown> | null = null;
-  if (Array.isArray(parsed)) {
-    obj = parsed.find(isPlainObject) ?? null;
-  } else if (isPlainObject(parsed)) {
-    obj = parsed;
-    for (const key of ['article', 'card', 'data', 'result']) {
-      if (isPlainObject(parsed[key])) {
-        obj = parsed[key];
-        break;
-      }
-    }
-    if (obj === parsed) {
-      for (const key of ['articles', 'items', 'cards']) {
-        const arr = parsed[key];
-        if (Array.isArray(arr)) {
-          const first = arr.find(isPlainObject);
-          if (first) {
-            obj = first;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  const pickString = (source: Record<string, unknown> | null, keys: string[]): string => {
-    if (!source) return '';
-    for (const key of keys) {
-      const val = source[key];
-      if (typeof val === 'string' && val.trim()) return val.trim();
-    }
-    return '';
-  };
-
-  const firstLine =
-    raw
-      .split(/\r?\n/)
-      .map((line) => line.replace(/^#+\s*/, '').trim())
-      .find(Boolean) ?? '';
-  const title =
-    pickString(obj, ['title', 'name', 'headline']) ||
-    truncateText(firstLine || `每日一知 · ${ctx.explore} · ${ctx.ymd}`, 80);
-  const body =
-    pickString(obj, ['body', 'content', 'text', 'markdown']) || truncateText(raw, 6000);
-  const summary =
-    pickString(obj, ['summary', 'excerpt', 'abstract']) ||
-    truncateText(body.replace(/\s+/g, ' ').trim(), 140);
-  const explore = pickString(obj, ['explore', 'mode']) || ctx.explore;
-  const source = pickString(obj, ['source', 'origin']) || 'AI 每日一知';
-  const id = pickString(obj, ['id']) || `card_${ctx.ymd}_${ctx.index}_${randomUUID().slice(0, 8)}`;
-  const bodyText = truncateText(body, 8000);
-  return {
-    ...(obj ?? {}),
-    id,
-    title: truncateText(title, 120),
-    summary: truncateText(summary, 400),
-    body: bodyText,
-    content: bodyText,
-    explore,
-    source: truncateText(source, 120),
-    createdAt: ctx.createdAt,
-  };
-}
-
-export async function runDailyLearningTick(
+async function executeDailyLearningTick(
   options: DailyLearningTickOptions
 ): Promise<DailyLearningTickResult> {
   const { db, relayBridge } = options;
@@ -729,84 +754,174 @@ export async function runDailyLearningTick(
   const now = options.now ?? new Date();
 
   if (isExternalJobsDisabled(env)) {
-    return { executed: false, skippedReason: 'external_disabled', generated: 0 };
+    return { executed: false, skippedReason: 'external_disabled', generated: 0, jobStatus: 'skipped' };
   }
 
   const { ymd, hour } = getBeijingParts(now);
-  if (hour < DAILY_LEARNING_HOUR) {
-    return { executed: false, skippedReason: 'before_10am', generated: 0 };
+  if (hour < DAILY_LEARNING_HOUR && !options.manual) {
+    return { executed: false, skippedReason: 'before_10am', generated: 0, jobStatus: 'skipped' };
   }
 
   const actor = resolveOwnerActor(db, options.ownerActor);
   if (!actor) {
-    return { executed: false, skippedReason: 'no_actor', generated: 0 };
+    return { executed: false, skippedReason: 'no_actor', generated: 0, jobStatus: 'skipped' };
   }
 
   if (!resolveModuleEnabled(actor, 'learning')) {
-    return { executed: false, skippedReason: 'module_disabled', generated: 0 };
+    return { executed: false, skippedReason: 'module_disabled', generated: 0, jobStatus: 'skipped' };
   }
 
   let cards = readLearningDayCards(db, actor.userId, ymd);
-  if (cards.length >= DAILY_LEARNING_CARD_TARGET) {
-    return { executed: false, skippedReason: 'already_generated', generated: 0 };
+  let existingStatus = computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET);
+  if (cards.length > 0 && existingStatus.status !== 'ready') {
+    // Recompute status from strict validity; legacy/invalid cards must never stay "ready".
+    writeLearningDayCards(db, actor.userId, ymd, cards);
+  }
+  if (existingStatus.ready) {
+    return {
+      executed: false,
+      skippedReason: 'already_generated',
+      generated: 0,
+      status: existingStatus.status,
+      dayStatus: existingStatus.status,
+      jobStatus: 'skipped',
+      failed: 0,
+      retried: 0,
+    };
   }
 
   if (!can(actor, 'ai.chat') || !relayIsOnline(relayBridge, actor)) {
-    return { executed: false, skippedReason: can(actor, 'ai.chat') ? 'relay_offline' : 'forbidden', generated: 0 };
+    return {
+      executed: false,
+      skippedReason: can(actor, 'ai.chat') ? 'relay_offline' : 'forbidden',
+      generated: 0,
+      status: existingStatus.status,
+      dayStatus: existingStatus.status,
+      jobStatus: 'skipped',
+      failed: 0,
+      retried: 0,
+    };
   }
 
   let generated = 0;
+  let failed = 0;
+  let retried = 0;
   let lastError: string | undefined;
   const createdAt = now.toISOString();
-
+  const difficultyFeedback = buildDifficultyFeedbackPrompt(readRecentLearningRatings(db, actor.userId));
   const learningAuthorize = createBackgroundAuthorizer(db, actor, 'learning');
-  while (cards.length < DAILY_LEARNING_CARD_TARGET) {
+  const maxInvalidAttempts = 2;
+
+  while (computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET).missingCount > 0) {
     if (options.isStopping?.()) break;
     const index = cards.length;
     const explore = LEARNING_EXPLORES[index % LEARNING_EXPLORES.length] ?? '混合';
-    try {
-      const preAuth = learningAuthorize({ skipModelCheck: true, stage: 'dispatch' });
-      if (!preAuth.ok) {
-        lastError = preAuth.error?.message ?? '后台任务主体权限已收回';
-        break;
-      }
-      const liveActor = preAuth.actor ?? actor;
-      const finalModel = resolveBackgroundModel(relayBridge, liveActor);
-      const modelAuth = learningAuthorize({ model: finalModel, stage: 'dispatch' });
-      if (!modelAuth.ok) {
-        lastError = modelAuth.error?.message ?? '后台任务主体无权使用所选模型';
-        break;
-      }
-      const reply = await relayBridge.ask({
-        actor: liveActor,
-        scopeId: `learning:${ymd}`,
-        ...(finalModel ? { model: finalModel } : {}),
-        requestedCapability: 'learning_generate',
-        authorize: learningAuthorize,
-        reasoning: 'none',
-        timeoutMs: 60_000,
-        messages: buildLearningMessages({ ymd, explore, index, existing: cards }),
-      });
+    let card: LearningCard | null = null;
+    for (let attempt = 0; attempt < maxInvalidAttempts; attempt += 1) {
       if (options.isStopping?.()) break;
-      const postAuth = learningAuthorize({ model: finalModel, stage: 'accept' });
-      if (!postAuth.ok) {
-        lastError = postAuth.error?.message ?? '后台任务主体权限已收回';
+      try {
+        const preAuth = learningAuthorize({ skipModelCheck: true, stage: 'dispatch' });
+        if (!preAuth.ok) {
+          lastError = preAuth.error?.message ?? '后台任务主体权限已收回';
+          break;
+        }
+        const liveActor = preAuth.actor ?? actor;
+        const finalModel = resolveBackgroundModel(relayBridge, liveActor);
+        const modelAuth = learningAuthorize({ model: finalModel, stage: 'dispatch' });
+        if (!modelAuth.ok) {
+          lastError = modelAuth.error?.message ?? '后台任务主体无权使用所选模型';
+          break;
+        }
+        const reply = await relayBridge.ask({
+          actor: liveActor,
+          scopeId: `learning:${ymd}`,
+          ...(finalModel ? { model: finalModel } : {}),
+          requestedCapability: 'learning_generate',
+          authorize: learningAuthorize,
+          reasoning: 'none',
+          timeoutMs: 60_000,
+          messages: buildLearningMessages({ ymd, explore, index, existing: cards, difficultyFeedback }),
+        });
+        if (options.isStopping?.()) break;
+        const postAuth = learningAuthorize({ model: finalModel, stage: 'accept' });
+        if (!postAuth.ok) {
+          lastError = postAuth.error?.message ?? '后台任务主体权限已收回';
+          break;
+        }
+        if (!reply.trim()) throw new Error('AI 未返回有效内容');
+        const parsed = parseStrictLearningCardReply(reply, { ymd, explore, index, createdAt });
+        if (!parsed.ok) {
+          failed += 1;
+          lastError = truncateText(
+            `学习卡片校验失败：${parsed.reason}${parsed.details[0] ? `（${parsed.details[0]}）` : ''}`,
+            160
+          );
+          if (attempt + 1 < maxInvalidAttempts) {
+            retried += 1;
+            continue;
+          }
+          break;
+        }
+        card = parsed.card as unknown as LearningCard;
+        break;
+      } catch (err) {
+        if (options.isStopping?.()) break;
+        failed += 1;
+        lastError = truncateText(err instanceof Error ? err.message : '每日一知生成失败', 120);
         break;
       }
-      if (!reply.trim()) throw new Error('AI 未返回有效内容');
-      const card = parseLearningCardReply(reply, { ymd, explore, index, createdAt });
-      cards = [...cards, card];
-      generated += 1;
-      // Persist after every card so partial progress is never lost.
-      writeLearningDayCards(db, actor.userId, ymd, cards);
-    } catch (err) {
-      if (options.isStopping?.()) break;
-      lastError = truncateText(err instanceof Error ? err.message : '每日一知生成失败', 120);
+    }
+    if (!card) break;
+    const beforeValid = computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET).validCount;
+    const merged = mergeGeneratedCards(cards, [card], DAILY_LEARNING_CARD_TARGET) as unknown as LearningCard[];
+    if (computeLearningDayStatus(merged, DAILY_LEARNING_CARD_TARGET).validCount <= beforeValid) {
+      failed += 1;
+      lastError = '学习卡片未通过持久化校验或与已有卡片重复';
       break;
     }
+    cards = merged;
+    generated += 1;
+    // Persist after every accepted card so partial progress is never lost.
+    writeLearningDayCards(db, actor.userId, ymd, cards);
   }
 
-  return { executed: true, generated, ...(lastError ? { error: lastError } : {}) };
+  const finalStatus = computeLearningDayStatus(cards, DAILY_LEARNING_CARD_TARGET);
+  return {
+    executed: true,
+    generated,
+    failed,
+    retried,
+    status: finalStatus.status,
+    dayStatus: finalStatus.status,
+    jobStatus: 'completed',
+    ...(lastError ? { error: lastError } : {}),
+  };
+}
+
+export function runDailyLearningTick(
+  options: DailyLearningTickOptions
+): Promise<DailyLearningTickResult> {
+  const now = options.now ?? new Date();
+  const actor = resolveOwnerActor(options.db, options.ownerActor);
+  const ymd = getBeijingParts(now).ymd;
+  const key = `learning:${dbInstanceId(options.db)}:${actor?.userId ?? 'anonymous'}:${ymd}`;
+  const existing = inFlightLearningJobs.get(key);
+  if (existing) {
+    return existing.then((result) => ({
+      ...result,
+      deduped: true,
+      jobStatus: 'deduped',
+    }));
+  }
+  const task = (async () => {
+    try {
+      return await executeDailyLearningTick(options);
+    } finally {
+      inFlightLearningJobs.delete(key);
+    }
+  })();
+  inFlightLearningJobs.set(key, task);
+  return task;
 }
 
 // ---------------------------------------------------------------------------
@@ -1353,6 +1468,17 @@ export interface BackgroundSchedulerOptions {
   relayBridge: RelayBridge;
   env?: NodeJS.ProcessEnv;
   legacyAppDir?: string;
+  newsFetchFn?: NewsFetchFn;
+  newsCacheDir?: string;
+}
+
+function isSiyuanScheduledSyncEnabled(env: NodeJS.ProcessEnv): boolean {
+  const raw = String(
+    env.WB_SIYUAN_SYNC_ENABLED ?? env.WB_ENABLE_SIYUAN_SYNC ?? env.SIYUAN_SYNC_ENABLED ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  return ['1', 'true', 'on', 'yes', 'enabled'].includes(raw);
 }
 
 export interface BackgroundScheduler {
@@ -1462,20 +1588,33 @@ export function createBackgroundScheduler(
   }
 
   async function tickNewsGroup(): Promise<Record<string, unknown>> {
-    return { news: await runNewsQueueTick({ db, relayBridge, env, isStopping: () => stopping }) };
+    return {
+      news: await runNewsQueueTick({
+        db,
+        relayBridge,
+        env,
+        isStopping: () => stopping,
+        ...(options.newsFetchFn ? { fetchFn: options.newsFetchFn } : {}),
+        ...(options.newsCacheDir ? { cacheDir: options.newsCacheDir } : {}),
+      }),
+    };
   }
 
   async function tickSyncGroup(): Promise<Record<string, unknown>> {
     const results: Record<string, unknown> = {};
-    try {
-      results.siyuan = await runSiyuanSyncTick({
-        db,
-        sseHub,
-        env,
-        legacyAppDir: options.legacyAppDir,
-      });
-    } catch (err) {
-      results.siyuanError = truncateText(err instanceof Error ? err.message : 'failed', 160);
+    if (isSiyuanScheduledSyncEnabled(env)) {
+      try {
+        results.siyuan = await runSiyuanSyncTick({
+          db,
+          sseHub,
+          env,
+          legacyAppDir: options.legacyAppDir,
+        });
+      } catch (err) {
+        results.siyuanError = truncateText(err instanceof Error ? err.message : 'failed', 160);
+      }
+    } else {
+      results.siyuan = { executed: false, skippedReason: 'default_disabled' };
     }
     try {
       results.calendar = await runExternalCalendarSyncTick({

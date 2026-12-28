@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import type { Hono } from 'hono';
 import { can } from '@workbench/shared';
-import type { RelayChatMessage } from '../ai/relay-bridge.js';
+import type { RelayBridge, RelayChatMessage } from '../ai/relay-bridge.js';
 import type { AuthEnv } from '../auth/middleware.js';
 import { nowIso } from '../db/client.js';
 import { DomainError, safeJsonParse } from '../db/repositories.js';
 import { resolveNewsImageFile } from '../jobs/news-cache.js';
-import { isExternalJobsDisabled, isNewsAiWindow } from '../jobs/scheduler.js';
+import type { NewsFetchFn } from '../jobs/news-sources.js';
+import { isExternalJobsDisabled, isNewsAiWindow, runNewsQueueTick } from '../jobs/scheduler.js';
 import {
   computeNewsStats,
   createRelayAuthorizer,
@@ -78,7 +79,7 @@ export function registerWorkspaceNewsRoutes(
     return c.json({ ok: true, items, stats, status });
   });
 
-  app.post('/news/refresh', (c) => {
+  app.post('/news/refresh', async (c) => {
     const actor = c.get('actor');
     if (!can(actor, 'news.read')) {
       return c.json({ ok: false, code: 'forbidden', error: 'News module disabled' }, 403);
@@ -86,15 +87,59 @@ export function registerWorkspaceNewsRoutes(
     if (isExternalJobsDisabled()) {
       return c.json({
         ok: true,
+        status: 'skipped',
         skipped: true,
+        skippedReason: 'external_disabled',
+        queued: false,
+        aiWindowActive: isNewsAiWindow(),
         message: '当前处于隔离模式（已禁用外部新闻拉取），保留现有本地资讯。',
       });
     }
+    const routeOptions = options as WorkspaceRoutesOptions & {
+      newsFetchFn?: NewsFetchFn;
+      newsCacheDir?: string;
+    };
+    const result = await runNewsQueueTick({
+      db,
+      relayBridge: relayBridge as RelayBridge,
+      env: { ...process.env },
+      ...(routeOptions.newsFetchFn ? { fetchFn: routeOptions.newsFetchFn } : {}),
+      ...(routeOptions.newsCacheDir ? { cacheDir: routeOptions.newsCacheDir } : {}),
+    });
+    const status =
+      result.deduped || result.status === 'deduped'
+        ? 'deduped'
+        : result.executed
+          ? 'completed'
+          : 'skipped';
+    const skipped = status === 'skipped';
+    const message =
+      status === 'deduped'
+        ? '已有资讯刷新任务在运行，已合并本次请求。'
+        : status === 'completed'
+          ? `资讯已刷新，新增 ${result.ingested} 条。`
+          : result.skippedReason === 'external_disabled'
+            ? '当前处于隔离模式（已禁用外部新闻拉取），保留现有本地资讯。'
+            : result.skippedReason === 'module_disabled'
+              ? '新闻模块未启用，本次仅完成资讯采集入库。'
+              : result.skippedReason === 'daily_limit_reached'
+                ? '今日 AI 概述配额已用完，已保留新入库资讯。'
+                : '资讯刷新已执行，AI 概述将在可用时段继续。';
     return c.json({
       ok: true,
       queued: true,
+      status,
+      skipped,
+      ...(result.skippedReason ? { skippedReason: result.skippedReason } : {}),
       aiWindowActive: isNewsAiWindow(),
-      message: '已收到刷新请求，稍后将同步最新资讯。',
+      ingested: result.ingested,
+      updated: result.updated ?? 0,
+      summarized: result.summarized,
+      failed: result.failed,
+      errors: result.errors ?? [],
+      dailyUsed: result.dailyUsed,
+      deduped: Boolean(result.deduped || status === 'deduped'),
+      message,
     });
   });
 

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import type { DatabaseSync } from 'node:sqlite';
 import { can } from '@workbench/shared';
-import type { RelayChatMessage } from '../ai/relay-bridge.js';
+import type { RelayBridge, RelayChatMessage } from '../ai/relay-bridge.js';
 import type { AuthEnv } from '../auth/middleware.js';
 import { nowIso } from '../db/client.js';
 import { DomainError, safeJsonParse } from '../db/repositories.js';
+import { runDailyLearningTick } from '../jobs/scheduler.js';
 import {
   createRelayAuthorizer,
   expandLearningRow,
@@ -891,15 +892,52 @@ export function registerWorkspaceLearningRoutes(
     }
   });
 
-  app.post('/learning/retry', (c) => {
+  const handleLearningRefresh = async (c: Context<AuthEnv>) => {
     const actor = c.get('actor');
     if (!can(actor, 'learning.read')) {
       return c.json({ ok: false, code: 'forbidden', error: 'Learning module disabled' }, 403);
     }
+    const result = await runDailyLearningTick({
+      db,
+      relayBridge: relayBridge as RelayBridge,
+      env: { ...process.env },
+      manual: true,
+    });
+    const jobStatus =
+      result.deduped || result.jobStatus === 'deduped'
+        ? 'deduped'
+        : result.jobStatus ?? (result.executed ? 'completed' : 'skipped');
+    const dayStatus = result.dayStatus ?? result.status;
+    const skipped = jobStatus === 'skipped';
+    const message =
+      jobStatus === 'deduped'
+        ? '已有每日一知生成任务在运行，已合并本次请求。'
+        : jobStatus === 'completed'
+          ? `已生成 ${result.generated} 篇学习卡片${result.error ? `（${result.error}）` : ''}。`
+          : result.skippedReason === 'module_disabled'
+            ? '每日一知模块未启用，已跳过生成。'
+            : result.skippedReason === 'relay_offline'
+              ? 'AI 助手当前离线，暂无法生成每日一知。'
+              : result.skippedReason === 'already_generated'
+                ? '今日每日一知已生成完成。'
+                : result.skippedReason === 'external_disabled'
+                  ? '当前处于隔离模式，已跳过每日一知生成。'
+                  : result.error ?? '每日一知生成已跳过。';
     return c.json({
       ok: true,
-      status: '等待今日更新',
-      message: '当前为本地/离线环境，请等待每日定时任务或连接 AI 通道后重试。',
+      status: jobStatus,
+      queued: jobStatus === 'deduped' || jobStatus === 'running',
+      skipped,
+      ...(result.skippedReason ? { skippedReason: result.skippedReason } : {}),
+      generated: result.generated,
+      failed: result.failed ?? 0,
+      retried: result.retried ?? 0,
+      dayStatus,
+      deduped: Boolean(result.deduped || jobStatus === 'deduped'),
+      ...(result.error ? { error: result.error } : {}),
+      message,
     });
-  });
+  };
+  app.post('/learning/retry', handleLearningRefresh);
+  app.post('/learning/generate', handleLearningRefresh);
 }
