@@ -299,7 +299,7 @@ export interface PairingCredentialBackend {
   clearPairingToken: () => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void; }
-export interface WidgetConnectionStorageOptions { useCredentialStore?: boolean; credentialStore?: PairingCredentialBackend; storage?: StorageLike; }
+export interface WidgetConnectionStorageOptions { useCredentialStore?: boolean; credentialStore?: PairingCredentialBackend; storage?: StorageLike; shouldCommit?: () => boolean; }
 
 const DEFAULT_CRED_BACKEND: PairingCredentialBackend = {
   savePairingToken: (u, t) => defaultSavePairingToken(u, t),
@@ -414,7 +414,7 @@ export function saveWidgetConnection(cfg: WidgetConnectionConfig): { ok: boolean
 export async function saveWidgetConnectionAsync(
   cfg: WidgetConnectionConfig,
   options?: WidgetConnectionStorageOptions
-): Promise<{ ok: boolean; version: string; error?: string; pairingUnavailable?: boolean }> {
+): Promise<{ ok: boolean; version: string; error?: string; pairingUnavailable?: boolean; skipped?: boolean }> {
   const storage = options?.storage ?? localStorage;
   if (!options?.useCredentialStore) return saveWidgetConnectionTo(cfg, storage);
   const backend = options.credentialStore ?? DEFAULT_CRED_BACKEND;
@@ -427,6 +427,7 @@ export async function saveWidgetConnectionAsync(
   const prevUrl = prevRaw ? readStoredConnectionFrom(storage).serverUrl : '';
   const prevCred = await backend.loadPairingToken();
   if (!prevCred.ok) return { ok: false, version: '', error: prevCred.error };
+  if (options.shouldCommit && !options.shouldCommit()) return { ok: false, version: '', skipped: true };
   const serverUrl = cfg.serverUrl.trim().replace(/\/+$/, '');
   const token = cfg.token.trim();
   const credRes = token ? await backend.savePairingToken(serverUrl, encodeBoundToken(serverUrl, token)) : await backend.clearPairingToken();
@@ -447,12 +448,13 @@ export async function saveWidgetConnectionAsync(
 export async function saveWidgetConnectionLocked(
   cfg: WidgetConnectionConfig,
   options?: WidgetConnectionStorageOptions
-): Promise<{ ok: boolean; version: string; error?: string; pairingUnavailable?: boolean }> {
-  return withVerifiedIdentityLock(() =>
-    options?.useCredentialStore
+): Promise<{ ok: boolean; version: string; error?: string; pairingUnavailable?: boolean; skipped?: boolean }> {
+  return withVerifiedIdentityLock(() => {
+    if (options?.shouldCommit && !options.shouldCommit()) return { ok: false, version: '', skipped: true };
+    return options?.useCredentialStore
       ? saveWidgetConnectionAsync(cfg, options)
-      : saveWidgetConnectionTo(cfg, options?.storage ?? localStorage)
-  );
+      : saveWidgetConnectionTo(cfg, options?.storage ?? localStorage);
+  });
 }
 
 function loadStoredJson<T>(getKey: () => string | null): { ok: boolean; value?: T } {

@@ -11,10 +11,11 @@ import {
   clearPairingBindingOnAuthRevoked, confirmAssistToPassword, createOnboardingFlowState, createOwnerForm, createPairingController,
   createSingleFlightGuard, DEFAULT_MODULE_SWITCHES, formatBootstrapError, persistPairingIfCurrent, resetOnboardingToStart,
   resolveBootstrapEntry, startAssistFromChoose, startManualFromChoose, switchAssistToManual, validateAssistDraft, validateOwnerForm,
-  validatePairingInput, type PairedWidgetUser, type WidgetPairingInput,
+  updateAssistDraft, validatePairingInput, type PairedWidgetUser, type WidgetPairingInput,
 } from '../src/lib/onboarding-flow';
 import { FirstUseOnboarding } from '../src/components/FirstUseOnboarding';
 import { CloudPairingGuide } from '../src/components/CloudPairingGuide';
+import { loadWidgetConnectionAsync, saveWidgetConnectionLocked, type PairingCredentialBackend, type StorageLike } from '../src/lib/offline/sync-queue';
 const SRC = resolve(import.meta.dirname, '../src');
 const readSrc = (rel: string) => readFileSync(resolve(SRC, rel), 'utf8');
 const standaloneStatus: BootstrapStatusResponse = { ok: true, needsBootstrap: true, state: 'needs_bootstrap', mode: 'standalone', deployerVerificationRequired: false, canAssistNonSecretSteps: true };
@@ -193,4 +194,99 @@ test('FIRST-05.008/010 401 revocation clears binding while other statuses keep i
   const persist = async (cfg: WidgetPairingInput) => { writes.push(cfg); return { ok: true }; };
   assert.deepEqual([await clearPairingBindingOnAuthRevoked(403, persist), await clearPairingBindingOnAuthRevoked(500, persist), await clearPairingBindingOnAuthRevoked(401, persist)], [false, false, true]);
   assert.deepEqual(writes, [{ serverUrl: '', token: '' }]);
+});
+
+function createMemStorage(): StorageLike & { dump(): Record<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    getItem: (k) => (data.has(k) ? data.get(k)! : null),
+    setItem: (k, v) => { data.set(k, v); },
+    removeItem: (k) => { data.delete(k); },
+    dump: () => Object.fromEntries(data),
+  };
+}
+
+test('FIRST-05.005 cancel while queued/locked never persists binding, preserves newer pairing, and stays unbound on reload', async () => {
+  const storage = createMemStorage();
+  const lockQueue: Array<() => void> = [];
+  let lockHeld = false;
+  const runLocked = async <R,>(_name: string, cb: () => Promise<R>): Promise<R> => {
+    if (lockHeld) await new Promise<void>((res) => lockQueue.push(res));
+    lockHeld = true;
+    try { return await cb(); } finally { lockHeld = false; lockQueue.shift()?.(); }
+  };
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { locks: { request: runLocked } }, configurable: true });
+  try {
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/health')) return json({ ok: true });
+      const auth = ((init?.headers ?? {}) as Record<string, string>).Authorization ?? '';
+      const who = auth.includes('pair_b') ? { userId: 'usr_b', username: 'user_b', displayName: '乙' } : { userId: 'usr_a', username: 'user_a', displayName: '甲' };
+      return json({ ok: true, actor: who });
+    }) as typeof fetch;
+    const controller = createPairingController({ fetchFn });
+    const persist = (cfg: WidgetPairingInput, shouldCommit?: () => boolean) =>
+      saveWidgetConnectionLocked(cfg, { storage, shouldCommit } as Parameters<typeof saveWidgetConnectionLocked>[1]);
+    const blocker = deferred<void>();
+    const hold = runLocked('wb_widget_verified_identity_lock', () => blocker.promise);
+    const outA = await controller.pair({ serverUrl: 'https://cloud-a.example.com', token: 'wba_pair_a' });
+    assert.equal(outA.status, 'paired');
+    const savingA = persistPairingIfCurrent(controller, outA, persist);
+    await tick();
+    controller.cancel();
+    blocker.resolve();
+    await hold;
+    assert.equal((await savingA).status, 'stale');
+    assert.deepEqual(Object.keys(storage.dump()), []);
+    const reloadedEmpty = await loadWidgetConnectionAsync({ storage });
+    assert.deepEqual([reloadedEmpty.serverUrl, reloadedEmpty.token], ['', '']);
+    // Cancel while holding lock during async credential load before commit, then start new pairing B
+    const credLoad = deferred<{ ok: true; token: string | null }>();
+    let savedCreds = 0;
+    const credBackend: PairingCredentialBackend = {
+      loadPairingToken: () => credLoad.promise,
+      savePairingToken: async () => { savedCreds += 1; return { ok: true }; },
+      clearPairingToken: async () => ({ ok: true }),
+    };
+    const outA2 = await controller.pair({ serverUrl: 'https://cloud-a.example.com', token: 'wba_pair_a2' });
+    const savingA2 = persistPairingIfCurrent(controller, outA2, (cfg, shouldCommit) =>
+      saveWidgetConnectionLocked(cfg, { storage, useCredentialStore: true, credentialStore: credBackend, shouldCommit } as Parameters<typeof saveWidgetConnectionLocked>[1])
+    );
+    await tick();
+    controller.cancel();
+    const outB = await controller.pair({ serverUrl: 'https://cloud-b.example.com', token: 'wba_pair_b' });
+    const savingB = persistPairingIfCurrent(controller, outB, persist);
+    credLoad.resolve({ ok: true, token: null });
+    assert.deepEqual([(await savingA2).status, (await savingB).status, savedCreds], ['stale', 'saved', 0]);
+    const reloadedB = await loadWidgetConnectionAsync({ storage });
+    assert.deepEqual([reloadedB.serverUrl, reloadedB.token], ['https://cloud-b.example.com', 'wba_pair_b']);
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav); else delete (globalThis as Record<string, unknown>).navigator;
+  }
+});
+
+test('FIRST-02.007 editing assist draft invalidates stale preview and preserves latest non-secret fields on manual switch', () => {
+  const verified = applyDeployerVerified(createOnboardingFlowState(cloudStatus), { bootstrapTicket: 'bkt_inst_cloud_demo.synth', instanceId: 'inst_cloud_demo' });
+  const assist = startAssistFromChoose(verified);
+  const drafted = updateAssistDraft(assist, { username: 'draftone', displayName: '草稿一', enablePasscodeLock: false });
+  const previewed = applyAssistPreview(drafted, { username: 'draftone', displayName: '草稿一', enablePasscodeLock: false }, drafted.assistDraftSeq);
+  assert.equal(previewed.preview?.username, 'draftone');
+  const edited = updateAssistDraft(previewed, { username: 'drafttwo', displayName: '草稿二', enablePasscodeLock: true });
+  assert.equal(edited.preview, undefined);
+  const switchedFromAssist = switchAssistToManual(edited);
+  assert.deepEqual([switchedFromAssist.step, switchedFromAssist.manual.username, switchedFromAssist.manual.displayName, switchedFromAssist.manual.enablePasscodeLock, switchedFromAssist.manual.password], ['manual', 'drafttwo', '草稿二', true, '']);
+  const afterLatePreview = applyAssistPreview(edited, { username: 'draftone', displayName: '草稿一', enablePasscodeLock: false }, drafted.assistDraftSeq);
+  assert.deepEqual([afterLatePreview.assist.username, afterLatePreview.preview], ['drafttwo', undefined]);
+  const pwdStep = confirmAssistToPassword(previewed);
+  const editedPwdStep = { ...pwdStep, manual: { ...pwdStep.manual, username: 'draftthree', displayName: '草稿三', enablePasscodeLock: true, password: 'SynthPass#9', confirmPassword: 'SynthPass#9' } };
+  const switchedFromPwd = switchAssistToManual(editedPwdStep);
+  assert.deepEqual([switchedFromPwd.step, switchedFromPwd.manual.username, switchedFromPwd.manual.displayName, switchedFromPwd.manual.enablePasscodeLock, switchedFromPwd.manual.password, switchedFromPwd.manual.confirmPassword], ['manual', 'draftthree', '草稿三', true, '', '']);
+});
+
+test('WIDGET SSE onAuthError forwards real status so 403 does not clear pairing binding', async () => {
+  const widgetSrc = readSrc('views/WidgetView.tsx');
+  assert.match(widgetSrc, /onAuthError:\s*\(status\)\s*=>\s*\n?\s*invalidateWidgetAuthFor\(identityRef\.current,\s*WIDGET_AUTH_EXPIRED_NOTICE,\s*status\)/);
+  const writes: WidgetPairingInput[] = [];
+  const clearOn403 = await clearPairingBindingOnAuthRevoked(403, async (cfg) => { writes.push(cfg); return { ok: true }; });
+  assert.deepEqual([clearOn403, writes.length], [false, 0]);
 });

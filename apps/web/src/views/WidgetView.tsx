@@ -219,9 +219,13 @@ export function WidgetView() {
 
   const revokePairingBinding = useCallback(() => {
     if (desktopMode === 'standalone-sidecar') return;
+    const revokedGen = identityGenRef.current;
     setConn({ serverUrl: '', token: '' });
     void clearPairingBindingOnAuthRevoked(401, (cfg) =>
-      saveWidgetConnectionLocked(cfg, { useCredentialStore: desktopMode === 'cloud-thin' })
+      saveWidgetConnectionLocked(cfg, {
+        useCredentialStore: desktopMode === 'cloud-thin',
+        shouldCommit: () => identityGenRef.current === revokedGen,
+      })
     );
   }, [desktopMode]);
 
@@ -907,8 +911,8 @@ export function WidgetView() {
               : {}),
           }),
           onEvent: handleSseEvent,
-          onAuthError: () =>
-            invalidateWidgetAuthFor(identityRef.current, WIDGET_AUTH_EXPIRED_NOTICE, 401),
+          onAuthError: (status) =>
+            invalidateWidgetAuthFor(identityRef.current, WIDGET_AUTH_EXPIRED_NOTICE, status),
         });
       }, 600);
     }

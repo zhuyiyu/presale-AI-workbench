@@ -6,7 +6,7 @@ import {
   cancelBootstrapTicket, confirmAssistToPassword, createOnboardingFlowState, createSingleFlightGuard,
   formatBootstrapError, isAlreadyInitializedError, previewAssistBootstrap, resetOnboardingToStart,
   resolveBootstrapEntry, startAssistFromChoose, startManualFromChoose, submitBootstrapOwner,
-  switchAssistToManual, validateAssistDraft, validateOwnerForm, verifyDeployerCode,
+  switchAssistToManual, updateAssistDraft, validateAssistDraft, validateOwnerForm, verifyDeployerCode,
   type OnboardingFlowState, type OwnerFormValues,
 } from '../lib/onboarding-flow';
 
@@ -26,7 +26,7 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const guardRef = useRef(createSingleFlightGuard());
   const pendingCsrfRef = useRef<string | undefined>(undefined);
   const setManual = (patch: Partial<OwnerFormValues>) => setFlow((prev) => ({ ...prev, manual: { ...prev.manual, ...patch } }));
-  const setAssist = (patch: Partial<OnboardingFlowState['assist']>) => setFlow((prev) => ({ ...prev, assist: { ...prev.assist, ...patch } }));
+  const setAssist = (patch: Partial<OnboardingFlowState['assist']>) => setFlow((prev) => updateAssistDraft(prev, patch));
 
   const runGuarded = async (fn: () => Promise<void>) => {
     const guard = guardRef.current;
@@ -51,8 +51,9 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const handlePreviewAssist = () => void runGuarded(async () => {
     const check = validateAssistDraft(flow.assist);
     if (!check.ok) { setError(check.error); return; }
+    const reqSeq = flow.assistDraftSeq;
     const result = await previewAssistBootstrap(buildAssistPreviewPayload({ mode: flow.mode, draft: flow.assist, bootstrapTicket: flow.bootstrapTicket, instanceId: flow.instanceId }));
-    setFlow((prev) => applyAssistPreview(prev, result.draft));
+    setFlow((prev) => applyAssistPreview(prev, result.draft, reqSeq));
   });
   const handleCreateOwner = (assisted: boolean) => void runGuarded(async () => {
     const check = validateOwnerForm(flow.manual, flow.mode);

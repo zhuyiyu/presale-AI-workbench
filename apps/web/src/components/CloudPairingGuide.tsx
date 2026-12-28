@@ -23,10 +23,12 @@ export function CloudPairingGuide({
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
   const [token, setToken] = useState(initialToken);
   const [busy, setBusy] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState<{ config: WidgetPairingInput; user: PairedWidgetUser } | null>(null);
   const controllerRef = useRef<ReturnType<typeof createPairingController> | null>(null);
+  const committingRef = useRef(false);
   if (!controllerRef.current) controllerRef.current = createPairingController();
   const controller = controllerRef.current;
   const pendingOrigin = useMemo(() => normalizeHttpOrigin(serverUrl), [serverUrl]);
@@ -38,12 +40,22 @@ export function CloudPairingGuide({
     setError(''); setNotice('');
     const pending = controller.pair({ serverUrl, token });
     const startedSeq = controller.currentSeq();
+    let enteredCommit = false;
+    const persistAttempt = (config: WidgetPairingInput, shouldCommit?: () => boolean) =>
+      saveWidgetConnectionLocked(config, {
+        useCredentialStore,
+        shouldCommit: shouldCommit ? () => {
+          if (!shouldCommit()) return false;
+          enteredCommit = true; committingRef.current = true; setCommitting(true);
+          return true;
+        } : undefined,
+      });
     setBusy(true);
     void (async () => {
       try {
         const outcome = await pending;
         if (outcome.status === 'paired') {
-          const saved = await persistPairingIfCurrent(controller, outcome, persist);
+          const saved = await persistPairingIfCurrent(controller, outcome, persistAttempt);
           if (saved.status === 'saved') {
             const config = { serverUrl: outcome.serverUrl, token: outcome.token };
             setConnected({ config, user: outcome.user }); setNotice('');
@@ -53,10 +65,14 @@ export function CloudPairingGuide({
           return;
         }
         if (outcome.status !== 'stale' && outcome.status !== 'cancelled') setError(outcome.error);
-      } finally { if (controller.isCurrent(startedSeq)) setBusy(false); }
+      } finally {
+        if (enteredCommit) { committingRef.current = false; setCommitting(false); }
+        if (controller.isCurrent(startedSeq)) setBusy(false);
+      }
     })();
   };
   const handleCancel = () => {
+    if (committingRef.current) return;
     controller.cancel(); setBusy(false); setError(''); setServerUrl(''); setToken('');
     setNotice('已取消配对，填好地址和密钥后可以重新连接');
     onCancel?.();
@@ -113,7 +129,7 @@ export function CloudPairingGuide({
       {notice ? <p className="login-hint" role="status">{notice}</p> : null}
       <button type="submit" className={primaryClass} disabled={busy}>{busy ? '正在连接…' : '保存并连接'}</button>
       <div className="toolbar">
-        <button type="button" className="btn btn-sm btn-ghost" data-action="cancel-pairing" onClick={handleCancel}>取消</button>
+        <button type="button" className="btn btn-sm btn-ghost" disabled={committing} data-action="cancel-pairing" onClick={handleCancel}>取消</button>
         {hadExistingPairing ? <button type="button" className="btn btn-sm btn-ghost" disabled={busy} data-action="unpair" onClick={handleUnpair}>解除配对</button> : null}
       </div>
     </form>

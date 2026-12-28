@@ -72,23 +72,33 @@ export function createSingleFlightGuard(): SingleFlightGuard {
   return { tryStart: () => (!active ? ((active = true), true) : false), finish: () => { active = false; }, isActive: () => active };
 }
 export type OnboardingStep = 'deployer' | 'choose' | 'manual' | 'assist' | 'assist_password' | 'done';
-export interface OnboardingFlowState { mode: BootstrapMode; deployerRequired: boolean; step: OnboardingStep; instanceId?: string; bootstrapTicket?: string; deployerCode: string; manual: OwnerFormValues; assist: AssistDraft; preview?: AssistPreviewDraft; }
+export interface OnboardingFlowState { mode: BootstrapMode; deployerRequired: boolean; step: OnboardingStep; instanceId?: string; bootstrapTicket?: string; deployerCode: string; manual: OwnerFormValues; assist: AssistDraft; preview?: AssistPreviewDraft; assistDraftSeq: number; }
 export function createOnboardingFlowState(status: Pick<BootstrapStatusResponse, 'mode' | 'deployerVerificationRequired' | 'instanceId'>): OnboardingFlowState {
   const deployerRequired = status.mode === 'cloud' && status.deployerVerificationRequired;
-  return { mode: status.mode, deployerRequired, step: deployerRequired ? 'deployer' : 'choose', instanceId: status.instanceId, deployerCode: '', manual: createOwnerForm(), assist: createEmptyAssistDraft() };
+  return { mode: status.mode, deployerRequired, step: deployerRequired ? 'deployer' : 'choose', instanceId: status.instanceId, deployerCode: '', manual: createOwnerForm(), assist: createEmptyAssistDraft(), assistDraftSeq: 0 };
 }
 export function applyDeployerVerified(state: OnboardingFlowState, result: Pick<DeployerVerifyResult, 'bootstrapTicket' | 'instanceId'>): OnboardingFlowState { return { ...state, step: 'choose', bootstrapTicket: result.bootstrapTicket, instanceId: result.instanceId, deployerCode: '' }; }
 export function startManualFromChoose(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'manual', manual: createOwnerForm(), preview: undefined }; }
-export function startAssistFromChoose(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'assist', assist: createEmptyAssistDraft(), preview: undefined }; }
-export function applyAssistPreview(state: OnboardingFlowState, draft: AssistPreviewDraft): OnboardingFlowState {
+export function startAssistFromChoose(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'assist', assist: createEmptyAssistDraft(), preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 }; }
+export function updateAssistDraft(state: OnboardingFlowState, patch: Partial<AssistDraft>): OnboardingFlowState { return { ...state, assist: { ...state.assist, ...patch }, preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 }; }
+export function applyAssistPreview(state: OnboardingFlowState, draft: AssistPreviewDraft, expectedSeq?: number): OnboardingFlowState {
+  if (state.step !== 'assist' || (expectedSeq !== undefined && expectedSeq !== state.assistDraftSeq)) return state;
+  const curUser = state.assist.username.trim();
+  const curDisplay = state.assist.displayName.trim() || curUser;
+  if (draft.username.trim() !== curUser || (draft.displayName.trim() || draft.username.trim()) !== curDisplay || Boolean(draft.enablePasscodeLock) !== Boolean(state.assist.enablePasscodeLock)) return state;
   const clean: AssistPreviewDraft = { username: draft.username, displayName: draft.displayName, enablePasscodeLock: Boolean(draft.enablePasscodeLock), ...(draft.moduleSwitches ? { moduleSwitches: draft.moduleSwitches } : {}) };
   return { ...state, assist: { username: clean.username, displayName: clean.displayName, enablePasscodeLock: clean.enablePasscodeLock }, preview: clean };
 }
-export function switchAssistToManual(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'manual', manual: createOwnerForm(state.preview ?? state.assist), preview: undefined }; }
-export function confirmAssistToPassword(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'assist_password', manual: createOwnerForm(state.preview ?? state.assist), preview: undefined }; }
-export function cancelAssistToChoose(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'choose', assist: createEmptyAssistDraft(), preview: undefined }; }
+export function switchAssistToManual(state: OnboardingFlowState): OnboardingFlowState {
+  const source: AssistDraft = state.step === 'assist_password'
+    ? { username: state.manual.username, displayName: state.manual.displayName, enablePasscodeLock: state.manual.enablePasscodeLock }
+    : state.assist;
+  return { ...state, step: 'manual', manual: createOwnerForm(source), preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 };
+}
+export function confirmAssistToPassword(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'assist_password', manual: createOwnerForm(state.preview ?? state.assist), preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 }; }
+export function cancelAssistToChoose(state: OnboardingFlowState): OnboardingFlowState { return { ...state, step: 'choose', assist: createEmptyAssistDraft(), preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 }; }
 export function resetOnboardingToStart(state: OnboardingFlowState): OnboardingFlowState {
-  return { mode: state.mode, deployerRequired: state.deployerRequired, step: state.deployerRequired ? 'deployer' : 'choose', instanceId: state.instanceId, bootstrapTicket: undefined, deployerCode: '', manual: createOwnerForm(), assist: createEmptyAssistDraft(), preview: undefined };
+  return { mode: state.mode, deployerRequired: state.deployerRequired, step: state.deployerRequired ? 'deployer' : 'choose', instanceId: state.instanceId, bootstrapTicket: undefined, deployerCode: '', manual: createOwnerForm(), assist: createEmptyAssistDraft(), preview: undefined, assistDraftSeq: state.assistDraftSeq + 1 };
 }
 export interface WidgetPairingInput { serverUrl: string; token: string; }
 export interface PairedWidgetUser { userId: string; username: string; displayName: string; tenantId: string; }
@@ -143,11 +153,16 @@ export function createPairingController(options: { fetchFn?: typeof fetch; makeA
   return { currentSeq: () => seq, isCurrent, cancel, pair };
 }
 export type PersistPairingOutcome = { status: 'saved' } | { status: 'stale' } | { status: 'failed'; error: string };
-export async function persistPairingIfCurrent(controller: Pick<PairingController, 'isCurrent'>, outcome: PairingOutcome, persist: (config: WidgetPairingInput) => Promise<{ ok: boolean; error?: string }>): Promise<PersistPairingOutcome> {
+export async function persistPairingIfCurrent(
+  controller: Pick<PairingController, 'isCurrent'>,
+  outcome: PairingOutcome,
+  persist: (config: WidgetPairingInput, shouldCommit?: () => boolean) => Promise<{ ok: boolean; error?: string; skipped?: boolean }>
+): Promise<PersistPairingOutcome> {
   if (outcome.status !== 'paired' || !controller.isCurrent(outcome.seq)) return { status: 'stale' };
-  const saved = await persist({ serverUrl: outcome.serverUrl, token: outcome.token });
+  const saved = await persist({ serverUrl: outcome.serverUrl, token: outcome.token }, () => controller.isCurrent(outcome.seq));
+  if (saved.skipped || !controller.isCurrent(outcome.seq)) return { status: 'stale' };
   if (!saved.ok) return { status: 'failed', error: saved.error || '保存连接失败，请重试' };
-  return controller.isCurrent(outcome.seq) ? { status: 'saved' } : { status: 'stale' };
+  return { status: 'saved' };
 }
 export async function clearPairingBindingOnAuthRevoked(status: number, persist: (config: WidgetPairingInput) => Promise<{ ok: boolean; error?: string }>): Promise<boolean> {
   if (status !== 401) return false;
