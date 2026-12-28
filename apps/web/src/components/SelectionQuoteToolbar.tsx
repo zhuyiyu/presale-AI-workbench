@@ -4,7 +4,12 @@ import {
   computeToolbarRect, resolveSelectionQuote, shouldDismissQuoteToolbar,
   type DismissReason, type QuoteSelectionLike, type SelectionQuoteVerdict, type SelectionRect,
 } from '../lib/selection-quote';
-interface PendingQuote { verdict: SelectionQuoteVerdict; rect: SelectionRect }
+type VerifiedQuoteSource = Extract<SelectionQuoteVerdict, { kind: 'verified' }>['source'];
+export interface PendingQuote { verdict: SelectionQuoteVerdict; rect: SelectionRect; generation: number; source: VerifiedQuoteSource | null }
+export function pendingQuoteValid(pending: PendingQuote | null, currentGeneration: number, isSourceCurrent: (source: VerifiedQuoteSource) => boolean): boolean {
+  if (!pending || pending.generation !== currentGeneration) return false;
+  return pending.source === null || isSourceCurrent(pending.source);
+}
 function selectionBoundingRect(sel: Selection): SelectionRect | null {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (let i = 0; i < sel.rangeCount; i += 1) {
@@ -19,10 +24,13 @@ const bind = (target: EventTarget, type: string, fn: EventListener, capture = fa
   return () => target.removeEventListener(type, fn, capture);
 };
 function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkbench> }): React.ReactElement | null {
-  const { actor, projects, activeView, selectedProjectId, focusedEntity, accountGeneration, applyQuoteChip, setAssistantOpen, showToast } = ctx;
+  const { actor, projects, tasks, events, notes, selectedProjectId, focusedEntity, accountGeneration, quoteContextGeneration, applyQuoteChip, setAssistantOpen, showToast, isQuoteSourceCurrent, invalidateQuoteContext } = ctx;
   const [pending, setPending] = useState<PendingQuote | null>(null);
   const pendingRef = useRef<PendingQuote | null>(null);
   pendingRef.current = pending;
+  const quoteGenerationRef = useRef(quoteContextGeneration); quoteGenerationRef.current = quoteContextGeneration;
+  const isSourceCurrentRef = useRef(isQuoteSourceCurrent); isSourceCurrentRef.current = isQuoteSourceCurrent;
+  const invalidateQuoteContextRef = useRef(invalidateQuoteContext); invalidateQuoteContextRef.current = invalidateQuoteContext;
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const pressOnToolbarRef = useRef(false);
   const policyMap = useMemo(() => new Map(projects.map((p) => [p.id, p.ai_scope_policy] as const)), [projects]);
@@ -31,9 +39,12 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
   const dismiss = useCallback((reason: DismissReason, insideToolbar?: boolean) => {
     if (pendingRef.current && shouldDismissQuoteToolbar({ reason, insideToolbar })) setPending(null);
   }, []);
+  const revokePending = useCallback(() => { setPending(null); window.getSelection()?.removeAllRanges(); }, []);
   // 双入口（鼠标浮条与 Ctrl/⌘+I）共用同一应用逻辑：打开/保持助手并聚焦输入框、保留草稿、绝不自动提交。
-  const applyVerdict = useCallback((verdict: SelectionQuoteVerdict): boolean => {
+  const applyVerdict = useCallback((verdict: SelectionQuoteVerdict, expectedGeneration?: number): boolean => {
     if (verdict.kind === 'empty' || verdict.kind === 'suppressed') return false;
+    if (expectedGeneration !== undefined && expectedGeneration !== quoteGenerationRef.current) { revokePending(); return false; }
+    if (verdict.kind === 'verified' && !isSourceCurrentRef.current(verdict.source)) { invalidateQuoteContextRef.current(); revokePending(); return false; }
     if (verdict.kind === 'verified') {
       applyQuoteChip({ kind: 'verified', text: verdict.text, source: verdict.source });
       showToast('已引用选中文本到右侧助手');
@@ -42,7 +53,7 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
     setPending(null);
     window.getSelection()?.removeAllRanges();
     return true;
-  }, [applyQuoteChip, setAssistantOpen, showToast]);
+  }, [applyQuoteChip, setAssistantOpen, showToast, revokePending]);
   const resolveLive = useCallback((eventTarget: EventTarget | null): SelectionQuoteVerdict =>
     resolveSelectionQuote(window.getSelection() as unknown as QuoteSelectionLike | null, policyMapRef.current, {
       eventTarget: eventTarget instanceof Node ? (eventTarget as never) : null, activeElement: (document.activeElement as never) ?? null,
@@ -57,13 +68,17 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
     const onMouseUp = (e: MouseEvent) => {
       if (pressOnToolbarRef.current) { pressOnToolbarRef.current = false; return; }
       if (e.button !== 0) return;
+      const genAtMouseUp = quoteGenerationRef.current;
       window.setTimeout(() => { // 等选区落定后再读取实际贡献正文
+        if (genAtMouseUp !== quoteGenerationRef.current) { revokePending(); return; }
         const sel = window.getSelection();
         if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return dismiss('collapse');
         const verdict = resolveLive(e.target);
         if (verdict.kind === 'empty' || verdict.kind === 'suppressed') return dismiss('collapse');
+        if (verdict.kind === 'verified' && !isSourceCurrentRef.current(verdict.source)) { invalidateQuoteContextRef.current(); revokePending(); return; }
         const rect = selectionBoundingRect(sel);
-        if (rect) setPending({ verdict, rect }); else dismiss('collapse');
+        if (rect) setPending({ verdict, rect, generation: quoteGenerationRef.current, source: verdict.kind === 'verified' ? verdict.source : null });
+        else dismiss('collapse');
       }, 0);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -88,9 +103,13 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
       bind(window, 'resize', onScroll),
     ];
     return () => offs.forEach((off) => off());
-  }, [actor, resolveLive, applyVerdict, dismiss]);
-  // 视图/项目/业务对象/账号变化使待应用浮条立即失效；pending 时按视口防裁切定位
-  useEffect(() => { dismiss('view-change'); }, [activeView, selectedProjectId, focusedEntity, actor?.userId, accountGeneration, dismiss]);
+  }, [actor, resolveLive, applyVerdict, dismiss, revokePending]);
+  // 统一上下文代次/来源版本变化使待应用浮条立即失效并清除选区关联；pending 时按视口防裁切定位
+  useEffect(() => {
+    if (!pending || pendingQuoteValid(pending, quoteContextGeneration, isQuoteSourceCurrent)) return;
+    if (pending.source && !isQuoteSourceCurrent(pending.source)) invalidateQuoteContext();
+    setPending(null); window.getSelection()?.removeAllRanges();
+  }, [pending, quoteContextGeneration, isQuoteSourceCurrent, invalidateQuoteContext, tasks, events, notes, projects, selectedProjectId, focusedEntity, actor?.userId, accountGeneration]);
   useEffect(() => {
     const el = toolbarRef.current;
     if (!pending || !el) return;
@@ -105,7 +124,7 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
     <div ref={toolbarRef} className="quote-toolbar" role="toolbar" aria-label="划词问 AI"
       onMouseDown={(e) => { e.preventDefault(); pressOnToolbarRef.current = true; }}>
       <button type="button" className="quote-toolbar-btn" onMouseDown={(e) => e.preventDefault()}
-        onClick={() => applyVerdict(pendingRef.current?.verdict ?? { kind: 'empty' })}>
+        onClick={() => applyVerdict(pendingRef.current?.verdict ?? { kind: 'empty' }, pendingRef.current?.generation)}>
         问 AI
       </button>
     </div>

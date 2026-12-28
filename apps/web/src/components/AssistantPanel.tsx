@@ -10,9 +10,11 @@ import {
   QUOTE_SOURCE_UNVERIFIED_CODE,
   QUOTE_SOURCE_UNVERIFIED_NOTICE,
   decideQuoteSend,
+  quoteChipMatchesContext,
   type QuoteChipState,
   type QuoteSendContext,
 } from '../lib/selection-quote';
+import type { QuoteSourceDescriptor } from '@workbench/shared';
 import {
   createBoundedIdSet,
   resolvePost202JobAction,
@@ -191,7 +193,10 @@ function getViewQuickPrompts(view: string): QuickPromptDef[] {
   return TODAY_QUICK_PROMPTS;
 }
 
-interface FailedDraft {
+export interface FailedDraftContext { userId: string | null; accountGeneration: number; scopeId: string; view: string; projectId: string | null; focusedEntityKey: string | null; quoteContextGeneration: number }
+export interface FailedDraftQuoteRef { applySeq: number; sourceKey: string }
+export type PanelQuoteContext = QuoteSendContext & { scopeId: string };
+export interface FailedDraft extends FailedDraftContext {
   tempId: string;
   content: string;
   images: string[];
@@ -199,6 +204,25 @@ interface FailedDraft {
   refProjectIds: string[];
   errorText: string;
   createdAt: string;
+  quoteRef: FailedDraftQuoteRef | null;
+}
+export type FailedDraftRetryAction = { kind: 'drop' } | { kind: 'prefill'; content: string } | { kind: 'retry'; withQuote: boolean };
+const quoteSourceKey = (s: QuoteSourceDescriptor): string => `${s.entityType}|${s.entityId}|${s.projectId ?? ''}|${s.field}|${s.version}`;
+export function isQuoteContextCurrent(e: PanelQuoteContext, c: PanelQuoteContext): boolean {
+  return e.userId === c.userId && e.accountGeneration === c.accountGeneration && e.scopeId === c.scopeId && e.view === c.view && e.projectId === c.projectId && e.focusedEntityKey === c.focusedEntityKey && e.generation === c.generation;
+}
+export function resolveQuoteSourceUnverified(err: unknown, message: string): { notice: string; prefill: string } | null {
+  return err instanceof ApiError && err.status === 422 && err.code === QUOTE_SOURCE_UNVERIFIED_CODE ? { notice: QUOTE_SOURCE_UNVERIFIED_NOTICE, prefill: message } : null;
+}
+export function resolveFailedDraftRetry(input: { draft: FailedDraft; current: PanelQuoteContext & { quoteChip: QuoteChipState | null; isSourceCurrent: (source: QuoteSourceDescriptor) => boolean } }): FailedDraftRetryAction {
+  const { draft, current } = input;
+  if (!draft.userId || draft.userId !== current.userId || draft.accountGeneration !== current.accountGeneration) return { kind: 'drop' };
+  const sameContext = draft.scopeId === current.scopeId && draft.view === current.view && draft.projectId === current.projectId && draft.focusedEntityKey === current.focusedEntityKey && draft.quoteContextGeneration === current.generation;
+  if (!sameContext) return { kind: 'prefill', content: draft.content };
+  const chip = current.quoteChip;
+  if (!draft.quoteRef) return chip ? { kind: 'prefill', content: draft.content } : { kind: 'retry', withQuote: false };
+  const quoteValid = Boolean(chip && chip.kind === 'verified' && chip.source && chip.applySeq === draft.quoteRef.applySeq && quoteSourceKey(chip.source) === draft.quoteRef.sourceKey && current.isSourceCurrent(chip.source) && quoteChipMatchesContext(chip, { userId: current.userId, accountGeneration: current.accountGeneration, view: current.view, projectId: current.projectId, focusedEntityKey: current.focusedEntityKey, generation: current.generation }));
+  return quoteValid ? { kind: 'retry', withQuote: true } : { kind: 'prefill', content: draft.content };
 }
 
 interface ActiveJobState {
@@ -211,6 +235,7 @@ interface ActiveJobState {
   startedAt: string;
   elapsedMs: number;
   userPreview: string;
+  quoteGeneration: number;
 }
 
 interface OptimisticDraft {
@@ -218,6 +243,7 @@ interface OptimisticDraft {
   images: string[];
   texts: Array<{ label: string; text: string }>;
   refProjectIds: string[];
+  quoteRef: FailedDraftQuoteRef | null;
 }
 
 const ENTITY_ZH: Record<string, string> = {
@@ -481,6 +507,8 @@ export function AssistantPanel() {
     activeView,
     setActiveView,
     selectedProjectId,
+    assistantScopeMode: scopeMode,
+    setAssistantScopeMode: setScopeMode,
     projects,
     inbox: pending,
     actor,
@@ -493,6 +521,7 @@ export function AssistantPanel() {
     quoteChip,
     clearQuoteChip,
     quoteContextGeneration,
+    isQuoteSourceCurrent,
     assistantDraftPrefill,
     setAssistantDraftPrefill,
     assistantAutoSend,
@@ -517,7 +546,6 @@ export function AssistantPanel() {
     showToast,
   } = useWorkbench();
 
-  const [scopeMode, setScopeMode] = useState<'global' | 'project'>('global');
   const [selectedModel, setSelectedModel] = useState('');
   const [showChangesDrawer, setShowChangesDrawer] = useState(false);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -589,12 +617,15 @@ export function AssistantPanel() {
   const hasMountedScopeRef = useRef(false);
   const sseStatusRef = useRef(sseStatus);
   sseStatusRef.current = sseStatus;
+  const accountKey = `${actor?.userId ?? ''}|${accountGeneration}`;
+  const prevAccountKeyRef = useRef(accountKey);
   const inbox = useMemo(() => pending.filter(i => i.status === 'pending' && !completed.includes(i.id)), [pending, completed]);
   const liveInbox = useRef(inbox);
   React.useLayoutEffect(() => { liveInbox.current = inbox; }, [inbox]);
   React.useLayoutEffect(() => {
     const isInitialMount = !hasMountedScopeRef.current;
     hasMountedScopeRef.current = true;
+    const accountChanged = prevAccountKeyRef.current !== accountKey; prevAccountKeyRef.current = accountKey;
     setRound(null);
     setMessages([]);
     setSelectedIds([]);
@@ -605,7 +636,7 @@ export function AssistantPanel() {
     setActiveJob(null);
     setJobNotice(null);
     setAllowDirectApply(false);
-    setFailedDrafts([]);
+    if (accountChanged) setFailedDrafts([]);
     setInput('');
     setAttachedImages([]);
     setTextAttachments([]);
@@ -618,18 +649,18 @@ export function AssistantPanel() {
     historyLoadSeqRef.current += 1;
     recoveryRef.current?.reset();
     return () => { generation.current++; request.current++; };
-  }, [actor?.userId, accountGeneration, selectedProjectId, effectiveScopeId]);
+  }, [accountKey, selectedProjectId, effectiveScopeId]);
 
-  // 引用发送上下文：账号/会话/视图/项目/业务焦点/代次绑定；业务焦点变化即清内存提示态。
-  const quoteSendContext = useMemo<QuoteSendContext>(() => ({
-    userId: actor?.userId ?? null, accountGeneration, view: activeView, projectId: selectedProjectId,
-    focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null, generation: quoteContextGeneration,
-  }), [actor?.userId, accountGeneration, activeView, selectedProjectId, focusedEntity, quoteContextGeneration]);
-  const quoteSendContextRef = useRef(quoteSendContext);
+  // 引用发送上下文：账号/会话/视图/项目/业务焦点/代次绑定；统一代次变化即清提示并丢弃晚到回调。
+  const quoteSendContext = useMemo<PanelQuoteContext>(() => ({ userId: actor?.userId ?? null, accountGeneration, scopeId: effectiveScopeId, view: activeView, projectId: selectedProjectId, focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null, generation: quoteContextGeneration }), [actor?.userId, accountGeneration, effectiveScopeId, activeView, selectedProjectId, focusedEntity, quoteContextGeneration]);
+  const quoteSendContextRef = useRef<PanelQuoteContext>(quoteSendContext);
   quoteSendContextRef.current = quoteSendContext;
   const quoteChipRef = useRef<QuoteChipState | null>(null);
   quoteChipRef.current = quoteChip;
-  useEffect(() => { setJobNotice(null); }, [activeView, selectedProjectId, quoteSendContext.focusedEntityKey, actor?.userId, accountGeneration]);
+  useEffect(() => {
+    setJobNotice(null); request.current += 1; setSending(false); setActiveJob(null);
+    optimisticDraftRef.current = null; submittingScopeRef.current = null;
+  }, [quoteContextGeneration]);
   // 应用引用后聚焦助手输入框（保留已有草稿，绝不覆盖、绝不自动提交）
   const quoteApplySeq = quoteChip?.applySeq ?? 0;
   useEffect(() => {
@@ -743,6 +774,7 @@ export function AssistantPanel() {
       startedAt: job.startedAt || new Date().toISOString(),
       elapsedMs: job.elapsedMs || 0,
       userPreview: job.userPreview || '',
+      quoteGeneration: quoteSendContextRef.current.generation,
     });
     setSending(true);
   }, []);
@@ -757,6 +789,7 @@ export function AssistantPanel() {
       }
       const startSession = getAccountSession();
       const startLocalGen = generation.current;
+      const startQuoteGen = quoteSendContextRef.current.generation;
       const historySeq = ++historyLoadSeqRef.current;
       const isCurrentActive = !activeJobRef.current || activeJobRef.current.jobId === jobId;
       setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
@@ -775,6 +808,7 @@ export function AssistantPanel() {
           curSession.generation === startSession.generation &&
           curSession.userId === startSession.userId &&
           startLocalGen === generation.current &&
+          startQuoteGen === quoteSendContextRef.current.generation &&
           scopeId === effectiveScopeRef.current;
         if (!isScopeCurrent) {
           return;
@@ -841,6 +875,7 @@ export function AssistantPanel() {
           curSession.generation === startSession.generation &&
           curSession.userId === startSession.userId &&
           startLocalGen === generation.current &&
+          startQuoteGen === quoteSendContextRef.current.generation &&
           scopeId === effectiveScopeRef.current
         ) {
           if (result?.appliedReceipts && result.appliedReceipts.length > 0) {
@@ -861,7 +896,7 @@ export function AssistantPanel() {
       settledJobsRef.current.mark(jobId);
       if (scopeId !== effectiveScopeRef.current) return;
       const current = activeJobRef.current;
-      if (current && current.jobId !== jobId) return;
+      if (current && (current.jobId !== jobId || current.quoteGeneration !== quoteSendContextRef.current.generation)) return;
       const draft = optimisticDraftRef.current;
       setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
       setSending(false);
@@ -874,6 +909,7 @@ export function AssistantPanel() {
         const content =
           (current?.jobId === jobId ? current?.userPreview : '') || draft?.content || '';
         if (content) {
+          const ctxNow = quoteSendContextRef.current;
           const failed: FailedDraft = {
             tempId: `failed-${Date.now()}-${failedIdRef.current++}`,
             content,
@@ -882,6 +918,9 @@ export function AssistantPanel() {
             refProjectIds: draft?.refProjectIds ?? [],
             errorText: text,
             createdAt: new Date().toISOString(),
+            userId: ctxNow.userId, accountGeneration: ctxNow.accountGeneration, scopeId: ctxNow.scopeId,
+            view: ctxNow.view, projectId: ctxNow.projectId, focusedEntityKey: ctxNow.focusedEntityKey,
+            quoteContextGeneration: ctxNow.generation, quoteRef: draft?.quoteRef ?? null,
           };
           setFailedDrafts((prev) => [...prev, failed]);
         }
@@ -894,7 +933,8 @@ export function AssistantPanel() {
   const applyJobCancelled = useCallback((jobId: string, scopeId: string) => {
     settledJobsRef.current.mark(jobId);
     if (scopeId !== effectiveScopeRef.current) return;
-    if (activeJobRef.current && activeJobRef.current.jobId !== jobId) return;
+    const current = activeJobRef.current;
+    if (current && (current.jobId !== jobId || current.quoteGeneration !== quoteSendContextRef.current.generation)) return;
     setActiveJob((prev) => (prev?.jobId === jobId ? null : prev));
     setSending(false);
     setRound(null);
@@ -910,13 +950,14 @@ export function AssistantPanel() {
     const id = job.jobId;
     const scopeForCancel = job.scopeId;
     const cancelSession = getAccountSession();
-    const cancelLocalGen = generation.current;
+    const cancelLocalGen = generation.current; const cancelQuoteGen = quoteSendContextRef.current.generation;
     const isCancelCurrent = () => {
       const cur = getAccountSession();
       return (
         cur.generation === cancelSession.generation &&
         cur.userId === cancelSession.userId &&
         cancelLocalGen === generation.current &&
+        cancelQuoteGen === quoteSendContextRef.current.generation &&
         scopeForCancel === effectiveScopeRef.current &&
         activeJobRef.current?.jobId === id
       );
@@ -1094,6 +1135,7 @@ export function AssistantPanel() {
         return;
       }
       if (current.jobId !== jobId) return;
+      if (current.quoteGeneration !== quoteSendContextRef.current.generation) return;
       const terminal = classifyTerminalJobEvent(type);
       if (terminal) recovery.terminal();
       if (terminal === 'done') {
@@ -1258,23 +1300,28 @@ export function AssistantPanel() {
       images: string[];
       texts: Array<{ label: string; text: string }>;
       refProjectIds: string[];
+      failedTempId?: string;
     }
   ) => {
     const fromRetry = Boolean(override);
+    const failedId = override?.failedTempId;
     const message = text.trim();
     const images = override ? override.images : withAttachments ? attachedImages : [];
     const texts = override ? override.texts : withAttachments ? textAttachments : [];
     const refs = override ? override.refProjectIds : withAttachments ? refProjectIds : [];
     if (!message && images.length === 0 && texts.length === 0) return;
     if (locked.current || sending) return;
+    const submitContext = quoteSendContextRef.current;
     // 保护分支在附件处理、配额、通道与派发前结束：隔离/未确认来源只保留内存提示与纯问题草稿。
-    const quoteDecision = decideQuoteSend(quoteChipRef.current, quoteSendContextRef.current);
+    const quoteDecision = decideQuoteSend(quoteChipRef.current, submitContext);
     if (quoteDecision === 'blocked_isolated' || quoteDecision === 'blocked_unverified') {
       clearQuoteChip();
       setJobNotice(quoteDecision === 'blocked_isolated' ? ISOLATED_QUOTE_NOTICE : QUOTE_SOURCE_UNVERIFIED_NOTICE);
+      if (fromRetry) { setInput(message); if (failedId) setFailedDrafts((prev) => prev.filter((x) => x.tempId === failedId)); }
       return;
     }
     const sendQuote = quoteDecision === 'send_with_quote' ? quoteChipRef.current : null;
+    const quoteRef = sendQuote?.source ? { applySeq: sendQuote.applySeq, sourceKey: quoteSourceKey(sendQuote.source) } : null;
     const token = ++request.current;
     const scopeForRequest = effectiveScopeId;
     setAssistantFocusRound(null);
@@ -1316,10 +1363,11 @@ export function AssistantPanel() {
           },
         },
       });
-      if (token !== request.current) return;
+      if (token !== request.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
       const preview = message || '[发送了图片/附件]';
       // Capture full draft BEFORE clearing inputs so early terminal failures can restore it.
-      optimisticDraftRef.current = { content: preview, images, texts, refProjectIds: refs };
+      optimisticDraftRef.current = { content: preview, images, texts, refProjectIds: refs, quoteRef };
+      if (override?.failedTempId) setFailedDrafts((prev) => prev.filter((x) => x.tempId === failedId));
       if (withAttachments && !fromRetry) {
         setInput('');
         setAttachedImages([]);
@@ -1352,7 +1400,7 @@ export function AssistantPanel() {
             `/api/ai/jobs/${encodeURIComponent(res.jobId)}`
           )
             .then((chk) => {
-              if (scope !== effectiveScopeRef.current) return;
+              if (scope !== effectiveScopeRef.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
               if (chk.job.status === 'failed') {
                 applyJobFailure(res.jobId, scope, chk.job.errorMessage || '发送失败（通道异常）');
               } else if (chk.job.status === 'cancelled') {
@@ -1362,6 +1410,7 @@ export function AssistantPanel() {
               }
             })
             .catch(() => {
+              if (!isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
               setSending(false);
               void refreshSlicesCoordinated(['inbox']);
             });
@@ -1378,15 +1427,15 @@ export function AssistantPanel() {
         startedAt: res.startedAt || new Date().toISOString(),
         elapsedMs: 0,
         userPreview: preview,
+        quoteGeneration: submitContext.generation,
       });
       setSending(true);
     } catch (err) {
-      if (token !== request.current) return;
-      // 来源无法确认（服务端 422）：中性提示、保留纯问题草稿，严禁静默去掉引用自动重发
-      if (err instanceof ApiError && err.status === 422 && err.code === QUOTE_SOURCE_UNVERIFIED_CODE) {
-        setSending(false);
-        setJobNotice(QUOTE_SOURCE_UNVERIFIED_NOTICE);
-        if (sendQuote && quoteChipRef.current?.applySeq === sendQuote.applySeq) clearQuoteChip();
+      if (token !== request.current || !isQuoteContextCurrent(submitContext, quoteSendContextRef.current)) return;
+      // 来源无法确认（服务端 422）：中性提示、保留/回填可编辑问题，严禁静默去掉引用自动重发
+      const unverified = resolveQuoteSourceUnverified(err, message);
+      if (unverified) {
+        setSending(false); setJobNotice(unverified.notice); setInput(unverified.prefill); clearQuoteChip(); composerTextareaRef.current?.focus();
         return;
       }
       if (err instanceof ApiError && err.status === 409 && err.code === 'job_already_running') {
@@ -1425,6 +1474,7 @@ export function AssistantPanel() {
       showToast(failedLabelFor(err), 'error');
       // WP2.5: offline/validation failures are rejected before any DB write, so keep
       // the message as a client-only failed bubble with retry/delete actions.
+      if (failedId) { setFailedDrafts((prev) => prev.map((x) => (x.tempId === failedId ? { ...x, errorText: failedLabelFor(err) } : x))); return; }
       const draft: FailedDraft = {
         tempId: `failed-${Date.now()}-${failedIdRef.current++}`,
         content: message || '[发送了图片/附件]',
@@ -1433,6 +1483,9 @@ export function AssistantPanel() {
         refProjectIds: refs,
         errorText: failedLabelFor(err),
         createdAt: new Date().toISOString(),
+        userId: submitContext.userId, accountGeneration: submitContext.accountGeneration, scopeId: submitContext.scopeId,
+        view: submitContext.view, projectId: submitContext.projectId, focusedEntityKey: submitContext.focusedEntityKey,
+        quoteContextGeneration: submitContext.generation, quoteRef,
       };
       setFailedDrafts((prev) => [...prev, draft]);
       if (withAttachments && !fromRetry) {
@@ -1454,12 +1507,13 @@ export function AssistantPanel() {
 
   const retryFailedDraft = (f: FailedDraft) => {
     if (sending) return;
-    setFailedDrafts((prev) => prev.filter((x) => x.tempId !== f.tempId));
-    void submitMessage(f.content, false, {
-      images: f.images,
-      texts: f.texts,
-      refProjectIds: f.refProjectIds,
-    });
+    const action = resolveFailedDraftRetry({ draft: f, current: { ...quoteSendContextRef.current, quoteChip: quoteChipRef.current, isSourceCurrent: isQuoteSourceCurrent } });
+    if (action.kind === 'drop') { setFailedDrafts((prev) => prev.filter((x) => x.tempId !== f.tempId)); return; }
+    if (action.kind === 'prefill') {
+      setFailedDrafts((prev) => prev.filter((x) => x.tempId !== f.tempId)); clearQuoteChip(); setInput(action.content);
+      setJobNotice(null); composerTextareaRef.current?.focus(); return;
+    }
+    void submitMessage(f.content, false, { images: f.images, texts: f.texts, refProjectIds: f.refProjectIds, failedTempId: f.tempId });
   };
 
   const handleQuickPrompt = async (q: QuickPromptDef) => {

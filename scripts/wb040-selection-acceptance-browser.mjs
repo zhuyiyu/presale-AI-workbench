@@ -21,6 +21,7 @@ const RUNTIME_DIR = join(OUT_DIR, 'runtime');
 const ISOLATED_NOTICE = '这是隔离项目，暂不支持对选中的内容提问。';
 const NEUTRAL_NOTICE = '无法确认选文来源，请重新选择。';
 export const ATTACHMENT_MARKER_MIN_LENGTH = 10;
+export const attachmentMarkerFor = (scenarioId, entry) => `wb040-att-${scenarioId}-${entry}`;
 // P1-4: 受保护场景必须真实携带可追踪合成附件（唯一标记且已载入），否则直接判缺失证据。
 function hasAttachmentEvidence(marker, loaded) {
   return typeof marker === 'string' && marker.length >= ATTACHMENT_MARKER_MIN_LENGTH && loaded === true;
@@ -226,7 +227,9 @@ async function main() {
   }
   const results = { candidate: '0.4.0 baseline', commit: null, startedAt: new Date().toISOString(), today: TODAY, entries: ['mouse-toolbar', 'ctrl-i'], cells: [], summary: {} };
   try {
-    results.commit = (await import('node:child_process')).execFileSync('git', ['rev-parse', 'HEAD'], { cwd: V3_ROOT, encoding: 'utf8' }).trim();
+    const commitArg = process.argv.slice(2).find((a) => a.startsWith('--commit='));
+    if (commitArg) results.commit = commitArg.slice('--commit='.length).trim() || 'unknown';
+    else { try { results.commit = (await import('node:child_process')).execFileSync('git', ['rev-parse', 'HEAD'], { cwd: V3_ROOT, encoding: 'utf8' }).trim(); } catch { results.commit = process.env.WB040_COMMIT?.trim() || 'unknown'; } }
     // 1) 启动服务初始化库表，写入双合成账号与隔离/普通夹具。
     serverProc = spawnServer();
     await waitFor(baseUrl, () => true);
@@ -336,7 +339,7 @@ async function main() {
     ];
     async function runCell(scenario, entry) {
       const question = `wb040-${scenario.id}-${entry} 测试提问`;
-      const attachmentMarker = `wb040-att-${scenario.id}`;
+      const attachmentMarker = attachmentMarkerFor(scenario.id, entry);
       await reloadHome();
       await scenario.prepare();
       const target = await scenario.target();

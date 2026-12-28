@@ -6,15 +6,18 @@ import { join, resolve } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DatabaseSync } from 'node:sqlite';
-import { ISOLATED_QUOTE_NOTICE, QUOTE_SOURCE_UNVERIFIED_NOTICE, type QuoteSourceDescriptor } from '@workbench/shared';
+import { ISOLATED_QUOTE_NOTICE, QUOTE_SOURCE_UNVERIFIED_CODE, QUOTE_SOURCE_UNVERIFIED_NOTICE, type QuoteSourceDescriptor } from '@workbench/shared';
 import {
   arbitrateSelectionQuote, collectQuoteFragments, computeToolbarRect, decideQuoteSend, parseQuoteRegistration,
   parseQuoteRegistrationFromAttrs, quoteBodyAttrs, quoteChipMatchesContext, quoteEntityVersionChanged,
   resolveSelectionQuote, shouldDismissQuoteToolbar, type QuoteChipState, type QuoteFragment, type QuoteSendContext,
 } from '../src/lib/selection-quote';
+import { ApiError } from '../src/lib/api';
 import { QuotableText } from '../src/components/QuotableText';
-import { SelectionQuoteToolbar } from '../src/components/SelectionQuoteToolbar';
-import { ATTACHMENT_MARKER_MIN_LENGTH, dbLeakScan, evaluateIsolatedCell, evaluateNormalCell } from '../../../scripts/wb040-selection-acceptance-browser.mjs';
+import { pendingQuoteValid, SelectionQuoteToolbar, type PendingQuote } from '../src/components/SelectionQuoteToolbar';
+import { isQuoteContextCurrent, resolveFailedDraftRetry, resolveQuoteSourceUnverified, type FailedDraft, type PanelQuoteContext } from '../src/components/AssistantPanel';
+import { quoteContextKeyOf, quoteSourceVersionMatches } from '../src/store/useWorkbenchStore';
+import { ATTACHMENT_MARKER_MIN_LENGTH, attachmentMarkerFor, dbLeakScan, evaluateIsolatedCell, evaluateNormalCell } from '../../../scripts/wb040-selection-acceptance-browser.mjs';
 const readSrc = (rel: string) => readFileSync(resolve(import.meta.dirname, '../src', rel), 'utf8');
 const reg = (over: Partial<QuoteSourceDescriptor> = {}): QuoteSourceDescriptor => ({ entityType: 'task', entityId: 't1', projectId: 'p_norm', field: 'title', version: 3, ...over });
 const policies = (entries: Record<string, 'normal' | 'isolated'>) => new Map(Object.entries(entries));
@@ -249,4 +252,68 @@ test('wb040-s3: 附件零留存判据（缺失标记/注入命中/真实 SQLite 
   assert.equal(evaluateNormalCell({ ...pendingCell, leak: { ...CLEAN_LEAK, jobsHasAttachment: true } }), 'fail-leak');
   assert.equal(ISOLATED_QUOTE_NOTICE, '这是隔离项目，暂不支持对选中的内容提问。');
   assert.equal(QUOTE_SOURCE_UNVERIFIED_NOTICE, '无法确认选文来源，请重新选择。');
+});
+const panelSrc = readSrc('components/AssistantPanel.tsx');
+const panelCtx = (over: Partial<PanelQuoteContext> = {}): PanelQuoteContext => ({ userId: 'u1', accountGeneration: 1, scopeId: 'global', view: 'tasks', projectId: null, focusedEntityKey: null, generation: 4, ...over });
+const failedDraft = (over: Partial<FailedDraft> = {}): FailedDraft => ({ tempId: 'failed-1', content: '为什么失败', images: [], texts: [], refProjectIds: [], errorText: '发送失败（通道异常）', createdAt: '2026-12-28T00:00:00.000Z', userId: 'u1', accountGeneration: 1, scopeId: 'global', view: 'tasks', projectId: null, focusedEntityKey: null, quoteContextGeneration: 4, quoteRef: null, ...over });
+const retryInput = (draft: FailedDraft, over: Partial<PanelQuoteContext & { quoteChip: QuoteChipState | null; isSourceCurrent: (s: QuoteSourceDescriptor) => boolean }> = {}) => ({ draft, current: { ...panelCtx({ generation: draft.quoteContextGeneration }), quoteChip: null as QuoteChipState | null, isSourceCurrent: () => true, ...over } });
+test('wb040-s3 r2: 503 失败后切页再切回原页点重试仅回填纯问题（零发送、不复活旧引用）；同上下文才可重试', () => {
+  const quoteRef = { applySeq: 7, sourceKey: 'task|t1|p_norm|title|3' };
+  const draft = failedDraft({ quoteRef });
+  // 离开 tasks 到 notes 再回到 tasks：视图字段恢复但统一代次已递增，不得直接 submitMessage
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { generation: 5, quoteChip: null })), { kind: 'prefill', content: '为什么失败' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { generation: 5, quoteChip: chip({ applySeq: 7, generation: 4, source: reg() }) })), { kind: 'prefill', content: '为什么失败' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(failedDraft())), { kind: 'retry', withQuote: false });
+  const validChip = chip({ applySeq: 7, generation: 4, source: reg() });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { quoteChip: validChip })), { kind: 'retry', withQuote: true });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { quoteChip: null })), { kind: 'prefill', content: '为什么失败' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { quoteChip: chip({ applySeq: 8, generation: 4, source: reg() }) })), { kind: 'prefill', content: '为什么失败' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { quoteChip: validChip, isSourceCurrent: () => false })), { kind: 'prefill', content: '为什么失败' });
+  const retryStart = panelSrc.indexOf('const retryFailedDraft =');
+  const retryBody = panelSrc.slice(retryStart, panelSrc.indexOf('const handleQuickPrompt =', retryStart));
+  assert.ok(retryBody.includes('resolveFailedDraftRetry') && retryBody.includes('setInput(action.content)') && retryBody.includes('clearQuoteChip()'));
+  assert.ok(retryBody.indexOf('return;') < retryBody.indexOf('submitMessage('), 'prefill/drop branch must return before submit');
+  assert.ok(!retryBody.slice(0, retryBody.indexOf('resolveFailedDraftRetry')).includes('setFailedDrafts'), '不得在判定前移除失败气泡');
+  assert.ok(panelSrc.includes('if (override?.failedTempId) setFailedDrafts'), '失败气泡仅在服务端接受后移除');
+});
+test('wb040-s3 r2: 切号/注销丢弃原账号失败草稿，不可回填或重试；同账号切页保留为可恢复问题', () => {
+  const draft = failedDraft();
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { userId: 'u2', accountGeneration: 2 })), { kind: 'drop' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { userId: null, accountGeneration: 2 })), { kind: 'drop' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { accountGeneration: 2 })), { kind: 'drop' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { scopeId: 'project:p_norm', generation: 5 })), { kind: 'prefill', content: '为什么失败' });
+  assert.deepEqual(resolveFailedDraftRetry(retryInput(draft, { view: 'notes', generation: 5 })), { kind: 'prefill', content: '为什么失败' });
+  assert.ok(panelSrc.includes('if (accountChanged) setFailedDrafts([])'), '切号/注销必须立即丢弃失败草稿，同账号切页保留');
+});
+test('wb040-s3 r2: 422 quote_source_unverified（首发送/重试 override）中性提示且问题保留在可编辑输入框，不静默去引用重发', () => {
+  const err = new ApiError(422, QUOTE_SOURCE_UNVERIFIED_CODE, 'quote_source_unverified');
+  assert.deepEqual(resolveQuoteSourceUnverified(err, '原问题文本'), { notice: QUOTE_SOURCE_UNVERIFIED_NOTICE, prefill: '原问题文本' });
+  assert.equal(resolveQuoteSourceUnverified(new ApiError(503, 'offline', 'x'), '原问题文本'), null);
+  assert.equal(resolveQuoteSourceUnverified(new Error('x'), '原问题文本'), null);
+  assert.ok(panelSrc.includes('resolveQuoteSourceUnverified') && panelSrc.includes('setInput(unverified.prefill)') && panelSrc.includes('clearQuoteChip()'));
+});
+test('wb040-s3 r2: 会话 effectiveScopeId/来源版本/账号切换统一递增代次并撤销浮条/芯片/提示、丢弃晚到回调', () => {
+  const base = { userId: 'u1', accountGeneration: 1, effectiveScopeId: 'global', view: 'tasks', projectId: null, focusedEntityKey: null };
+  const key0 = quoteContextKeyOf(base);
+  for (const change of [{ effectiveScopeId: 'project:p1' }, { view: 'notes' }, { projectId: 'p1' }, { focusedEntityKey: 'task:t1' }, { userId: 'u2' }, { accountGeneration: 2 }]) {
+    assert.notEqual(quoteContextKeyOf({ ...base, ...change }), key0, JSON.stringify(change));
+  }
+  assert.equal(quoteSourceVersionMatches(reg({ version: 3 }), { tasks: [{ id: 't1', version: 3 }], events: [], notes: [], projects: [] }), true);
+  assert.equal(quoteSourceVersionMatches(reg({ version: 3 }), { tasks: [{ id: 't1', version: 4 }], events: [], notes: [], projects: [] }), false);
+  const pending: PendingQuote = { verdict: { kind: 'verified', text: '合法选文', source: reg() }, rect: { left: 1, top: 2, right: 3, bottom: 4, width: 2, height: 2 }, generation: 4, source: reg() };
+  assert.equal(pendingQuoteValid(pending, 4, () => true), true); assert.equal(pendingQuoteValid(pending, 5, () => true), false);
+  assert.equal(pendingQuoteValid(pending, 4, () => false), false); assert.equal(pendingQuoteValid({ ...pending, source: null }, 5, () => true), false);
+  const captured = panelCtx({ generation: 4 }); const applied = { count: 0 };
+  const late = (current: PanelQuoteContext) => { if (isQuoteContextCurrent(captured, current)) applied.count += 1; };
+  late(panelCtx({ generation: 4 })); late(panelCtx({ generation: 5 })); late(panelCtx({ scopeId: 'project:p_norm', generation: 5 })); late(panelCtx({ userId: 'u2', accountGeneration: 2, generation: 5 }));
+  assert.equal(applied.count, 1);
+  assert.ok(panelSrc.includes('}, [quoteContextGeneration]);') && panelSrc.includes('isQuoteContextCurrent(submitContext, quoteSendContextRef.current)'));
+  const toolbar = readSrc('components/SelectionQuoteToolbar.tsx');
+  assert.ok(toolbar.includes('pendingQuoteValid') && toolbar.includes('invalidateQuoteContext') && toolbar.includes('removeAllRanges'));
+  const store = readSrc('store/useWorkbenchStore.tsx');
+  assert.ok(store.includes('quoteContextKeyOf') && store.includes('effectiveScopeId') && store.includes('invalidateQuoteContext'));
+  const markers = ['month-cross-day', 'week-all-day', 'calendar-list', 'today-focus', 'notes', 'projects-list'].flatMap((id) => ['mouse-toolbar', 'ctrl-i'].map((entry) => attachmentMarkerFor(id, entry)));
+  assert.equal(new Set(markers).size, 12); assert.ok(markers.every((m) => m.length >= ATTACHMENT_MARKER_MIN_LENGTH));
+  const script = readFileSync(resolve(import.meta.dirname, '../../../scripts/wb040-selection-acceptance-browser.mjs'), 'utf8');
+  assert.ok(script.includes('--commit='), '归档无 .git 时支持显式传入 commit hash');
 });

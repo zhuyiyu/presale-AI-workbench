@@ -35,6 +35,7 @@ import type { BootstrapStatusResponse, QuoteSourceDescriptor, StageTemplateEntry
 import {
   quoteEntityVersionChanged,
   type QuoteChipState,
+  type QuoteVersionSlices,
 } from '../lib/selection-quote';
 import type {
   ActorCapabilities,
@@ -222,8 +223,12 @@ interface WorkbenchContextValue {
   setMobileSidebarOpen: (open: boolean) => void;
   reviewEditMode: boolean;
   setReviewEditMode: (editing: boolean) => void;
+  assistantScopeMode: 'global' | 'project';
+  setAssistantScopeMode: React.Dispatch<React.SetStateAction<'global' | 'project'>>;
   quoteChip: QuoteChipState | null;
   quoteContextGeneration: number;
+  invalidateQuoteContext: () => void;
+  isQuoteSourceCurrent: (source: QuoteSourceDescriptor | null) => boolean;
   applyQuoteChip: (input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => void;
   clearQuoteChip: () => void;
   assistantDraftPrefill: string;
@@ -300,6 +305,18 @@ interface WorkbenchContextValue {
   toasts: ToastNotice[];
 }
 
+export interface QuoteContextIdentity { userId: string | null; accountGeneration: number; effectiveScopeId: string; view: string; projectId: string | null; focusedEntityKey: string | null }
+export function quoteContextKeyOf(ctx: QuoteContextIdentity): string {
+  return [ctx.userId ?? '', ctx.accountGeneration, ctx.effectiveScopeId, ctx.view, ctx.projectId ?? '', ctx.focusedEntityKey ?? ''].join('|');
+}
+export function quoteSourceVersionMatches(source: QuoteSourceDescriptor | null, slices: QuoteVersionSlices): boolean {
+  if (!source) return true;
+  const hit = source.entityType === 'event'
+    ? (slices.events ?? []).find((e) => (e.masterId ?? e.id) === source.entityId)
+    : (source.entityType === 'task' ? slices.tasks ?? [] : source.entityType === 'note' ? slices.notes ?? [] : slices.projects ?? []).find((x) => x.id === source.entityId);
+  return !hit || hit.version === source.version;
+}
+
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
 function isUserCurrentlyEditing(reviewEditMode: boolean): boolean {
@@ -367,6 +384,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [activeView, setActiveViewRaw] = useState<ViewId>(initialViewFromPath);
   const [viewSubLabel, setViewSubLabel] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [assistantScopeMode, setAssistantScopeMode] = useState<'global' | 'project'>('global');
   const [focusedEntity, setFocusedEntity] = useState<FocusedEntityRef | null>(null);
   const [calendarRange, setCalendarRange] = useState<CalendarRangeRef | null>(null);
   const [assistantOpen, setAssistantOpen] = useState<boolean>(() =>
@@ -435,20 +453,28 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const loadedSlicesRef = useRef<Set<string>>(new Set());
   const quoteContextGenerationRef = useRef(0);
   const quoteApplySeqRef = useRef(0);
-  // 引用独立于页面上下文：切页/换项目/换业务对象/切号/注销立即清空并递增代次（离开再返回也失效）。
-  const quoteContextKey = `${actor?.userId ?? ''}|${accountGeneration}|${activeView}|${selectedProjectId ?? ''}|${focusedEntity?.type ?? ''}:${focusedEntity?.id ?? ''}`;
+  const quoteVersionSlicesRef = useRef<QuoteVersionSlices>({ tasks, events, notes, projects });
+  quoteVersionSlicesRef.current = { tasks, events, notes, projects };
+  const invalidateQuoteContext = useCallback(() => {
+    quoteContextGenerationRef.current += 1; setQuoteContextGeneration(quoteContextGenerationRef.current); setQuoteChip(null);
+  }, []);
+  const isQuoteSourceCurrent = useCallback((source: QuoteSourceDescriptor | null) => quoteSourceVersionMatches(source, quoteVersionSlicesRef.current), []);
+  // 统一权威上下文键：账号/会话范围/视图/项目/业务焦点；切换即递增代次并清空引用芯片。
+  const effectiveScopeId = assistantScopeMode === 'project' && selectedProjectId ? `project:${selectedProjectId}` : 'global';
+  const quoteContextKey = quoteContextKeyOf({
+    userId: actor?.userId ?? null, accountGeneration, effectiveScopeId, view: activeView, projectId: selectedProjectId,
+    focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null,
+  });
   const prevQuoteContextKeyRef = useRef(quoteContextKey);
   useEffect(() => {
     if (prevQuoteContextKeyRef.current === quoteContextKey) return;
     prevQuoteContextKeyRef.current = quoteContextKey;
-    quoteContextGenerationRef.current += 1;
-    setQuoteContextGeneration(quoteContextGenerationRef.current);
-    setQuoteChip(null);
-  }, [quoteContextKey]);
-  // 来源版本变化即失效（仅比对已加载切片，未加载不误判，由服务端复核兜底）。
+    invalidateQuoteContext();
+  }, [quoteContextKey, invalidateQuoteContext]);
+  // 来源版本变化同样递增统一代次（清浮条/芯片/提示并丢弃晚到回调）。
   useEffect(() => {
-    setQuoteChip((prev) => (prev && quoteEntityVersionChanged(prev, { tasks, events, notes, projects }) ? null : prev));
-  }, [tasks, events, notes, projects]);
+    if (quoteChip && quoteEntityVersionChanged(quoteChip, { tasks, events, notes, projects })) invalidateQuoteContext();
+  }, [tasks, events, notes, projects, quoteChip, invalidateQuoteContext]);
   const applyQuoteChip = useCallback((input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => {
     quoteApplySeqRef.current += 1;
     setQuoteChip({
@@ -713,6 +739,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setHighlightedId(null);
     setAssistantFocusRound(null);
     setSelectedProjectId(null);
+    setAssistantScopeMode('global');
     setGlobalModal(null);
     setToasts([]);
     loadedSlicesRef.current.clear();
@@ -1565,6 +1592,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setViewSubLabel,
       selectedProjectId,
       setSelectedProjectId,
+      assistantScopeMode,
+      setAssistantScopeMode,
       focusedEntity,
       setFocusedEntity,
       calendarRange,
@@ -1577,6 +1606,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setReviewEditMode,
       quoteChip,
       quoteContextGeneration,
+      invalidateQuoteContext,
+      isQuoteSourceCurrent,
       applyQuoteChip,
       clearQuoteChip,
       assistantDraftPrefill,
@@ -1659,6 +1690,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       viewSubLabel,
       setViewSubLabel,
       selectedProjectId,
+      assistantScopeMode,
       focusedEntity,
       calendarRange,
       assistantOpen,
@@ -1666,6 +1698,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       reviewEditMode,
       quoteChip,
       quoteContextGeneration,
+      invalidateQuoteContext,
+      isQuoteSourceCurrent,
       applyQuoteChip,
       clearQuoteChip,
       assistantDraftPrefill,
