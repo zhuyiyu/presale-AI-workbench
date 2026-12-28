@@ -163,9 +163,6 @@ function WorkbenchShell() {
 
   const [sidecarState, setSidecarState] = useState(initialSidecarStatusState);
   const [checkingSidecar, setCheckingSidecar] = useState(false);
-  const siyuanSyncPluginEnabled = Boolean(
-    (settings.plugins as { siyuanSync?: boolean } | undefined)?.siyuanSync
-  );
 
   const applySidecarCheck = (res: Awaited<ReturnType<typeof checkSidecarHealth>>) => {
     setSidecarState((prev) =>
@@ -417,11 +414,7 @@ function WorkbenchShell() {
             </div>
           ) : null}
           <div className="sidebar-foot-sub" data-sidebar-health="true">
-            {healthMeta
-              ? `${healthMeta.snapshot.label}${
-                  siyuanSyncPluginEnabled ? ` · ${healthMeta.siyuan.label}` : ''
-                }`
-              : '状态检测中…'}
+            {healthMeta ? healthMeta.snapshot.label : '状态检测中…'}
           </div>
         </div>
       </aside>

@@ -2642,24 +2642,6 @@ export function SettingsView() {
           />
         </div>
 
-        <div className="settings-v22-row" data-plugin-row="siyuanSync">
-          <div>
-            <div className="settings-v22-label">思源同步插件</div>
-          </div>
-          <IosSwitch
-            checked={Boolean(plugins.siyuanSync)}
-            ariaLabel="思源同步插件"
-            statusText={Boolean(plugins.siyuanSync) ? '已启用' : '已停用'}
-            onChange={(checked) =>
-              void saveSettingImmediately(
-                'plugins',
-                { ...plugins, siyuanSync: checked },
-                '思源同步插件'
-              )
-            }
-          />
-        </div>
-
         <div className="settings-v22-row" id="voice-stt-settings">
           <div>
             <div className="settings-v22-label">语音输入（STT · 自配接口）</div>

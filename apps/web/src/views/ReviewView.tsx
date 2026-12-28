@@ -3,6 +3,11 @@ import { EffortLedgerCard } from '../components/EffortLedgerCard';
 import { MarkdownView } from '../components/MarkdownView';
 import { VoiceTextarea } from '../components/VoiceInput';
 import { addDaysYmdLocal, apiFetch, todayYmdLocal } from '../lib/api';
+import {
+  REVIEW_HANDOFF_SOURCE_LABELS,
+  buildReviewAiHandoff,
+  resolveReviewAiAvailability,
+} from '../lib/review-ai-handoff';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
 type ReviewMode = 'week' | 'month';
@@ -125,6 +130,11 @@ export function ReviewView() {
     setReviewEditMode,
     runAction,
     showToast,
+    actor,
+    channelOnline,
+    setAssistantOpen,
+    setAssistantDraftPrefill,
+    setFocusedEntity,
   } = useWorkbench();
   const today = todayYmdLocal();
 
@@ -134,6 +144,10 @@ export function ReviewView() {
   const [draft, setDraft] = useState<string | null>(null);
   const [docVersion, setDocVersion] = useState(0);
   const [generating, setGenerating] = useState(false);
+  const [handoffNotice, setHandoffNotice] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const range = useMemo(() => computeRange(mode, offset, today), [mode, offset, today]);
   const periodWord = mode === 'week' ? '周' : '月';
@@ -154,6 +168,7 @@ export function ReviewView() {
     setDraft(null);
     setSavedMarkdown('');
     setDocVersion(0);
+    setHandoffNotice(null);
     let active = true;
     void (async () => {
       try {
@@ -410,6 +425,40 @@ export function ReviewView() {
     }
   };
 
+  const handleHandoffToAi = () => {
+    const handoff = buildReviewAiHandoff({
+      mode,
+      periodKey: range.docKey,
+      periodLabel: range.label,
+      startYmd: range.startYmd,
+      endYmd: range.endYmd,
+      liveEditorText: reviewEditMode ? (draft ?? content) : null,
+      draftCache: reviewEditMode ? null : draft,
+      savedMarkdown,
+      generatedMarkdown: templateMarkdown,
+    });
+    if (!handoff.ok) {
+      setHandoffNotice({ tone: 'error', message: handoff.message });
+      showToast(handoff.message, 'error');
+      return;
+    }
+    const availability = resolveReviewAiAvailability({
+      chatAllowed: actor?.aiPolicy?.chat !== false,
+      channelOnline,
+    });
+    if (!availability.available) {
+      setHandoffNotice({ tone: 'error', message: availability.message });
+      showToast(availability.message, 'error');
+      return;
+    }
+    setAssistantDraftPrefill(handoff.prompt);
+    setFocusedEntity({ type: 'review', id: range.docKey });
+    setAssistantOpen(true);
+    const notice = `已将${REVIEW_HANDOFF_SOURCE_LABELS[handoff.source]}填入右侧助手草稿，可补充问题后发送；当前复盘内容未改动。`;
+    setHandoffNotice({ tone: 'success', message: notice });
+    showToast('已填入右侧助手草稿，可补充问题后发送');
+  };
+
   const handleSave = async () => {
     const res = await runAction<{ document: { version: number } }>(
       'doc.save',
@@ -619,6 +668,15 @@ export function ReviewView() {
             >
               {generating ? '生成中…' : '刷新复盘'}
             </button>
+            <button
+              type="button"
+              className="btn small ghost review-ai-handoff-btn"
+              data-action="review-ai-handoff"
+              title="把当前复盘草稿引用到右侧助手（不会自动发送）"
+              onClick={handleHandoffToAi}
+            >
+              交给 AI
+            </button>
             {reviewEditMode ? (
               <button type="button" className="btn small ghost" onClick={() => setReviewEditMode(false)}>
                 返回预览
@@ -661,6 +719,16 @@ export function ReviewView() {
         <div className="review-draft-foot muted small">
           内容取自本地记录，未记工时不推测占比。
         </div>
+        {handoffNotice ? (
+          <div
+            className="review-draft-foot muted small"
+            role="status"
+            aria-live="polite"
+            data-review-ai-status={handoffNotice.tone}
+          >
+            {handoffNotice.message}
+          </div>
+        ) : null}
       </section>
 
       {/* M7: Zero-timer Effort Ledger */}

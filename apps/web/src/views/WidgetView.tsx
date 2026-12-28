@@ -3,8 +3,8 @@ import {
   computeCriticalDate,
   normalizeWorkSchedulePrefs,
   parseNaturalLanguageSchedule,
-  sortTasksByCriticalDate,
 } from '@workbench/shared';
+import { buildWidgetWeeklyTodoGroups } from '../lib/widget-weekly-todos';
 import { BrandLogoIcon, PinIcon } from '../components/Icons';
 import { CloudPairingGuide } from '../components/CloudPairingGuide';
 import { VoiceInputRow } from '../components/VoiceInput';
@@ -1210,24 +1210,14 @@ export function WidgetView() {
     }
   };
 
-  const taskGroups = useMemo(() => {
-    const refToday = snapshot?.today ?? today;
-    const open = sortTasksByCriticalDate(
-      (snapshot?.weekTasks ?? []).filter((t) => t.status !== 'done' && t.status !== 'cancelled'),
-      refToday
-    );
-    const top3 = open.filter((t) => t.pinned_top3_date === refToday);
-    const topIds = new Set(top3.map((t) => t.id));
-    const dueOverdue = open.filter(
-      (t) =>
-        !topIds.has(t.id) &&
-        Boolean(computeCriticalDate(t) && computeCriticalDate(t) <= refToday)
-    );
-    return [
-      { key: 'top3', label: '今日重点 TOP 3', isOverdue: false, items: top3 },
-      { key: 'due', label: '到期与逾期', isOverdue: true, items: dueOverdue },
-    ].filter((g) => g.items.length > 0);
-  }, [snapshot, today]);
+  const weeklyTodoGroups = useMemo(
+    () =>
+      buildWidgetWeeklyTodoGroups(snapshot?.weekTasks ?? [], snapshot?.today ?? today, {
+        weekStart: snapshot?.weekStart ?? null,
+        weekEnd: snapshot?.weekEnd ?? null,
+      }),
+    [snapshot?.weekTasks, snapshot?.today, snapshot?.weekStart, snapshot?.weekEnd, today]
+  );
 
   const todayScheduleItems = useMemo(
     () =>
@@ -1323,7 +1313,7 @@ export function WidgetView() {
                 className={`widget-mode-btn${tab === 'tasks' ? ' active' : ''}`}
                 onClick={() => setTab('tasks')}
               >
-                今日任务
+                本周待办
               </button>
               <button
                 type="button"
@@ -1511,7 +1501,7 @@ export function WidgetView() {
           /* Scrollable Body */
           <div className="widget-body">
             {tab === 'tasks' ? (
-              <section className="widget-section" aria-label="今日任务">
+              <section className="widget-section" aria-label="本周待办">
                 <div className="widget-section-head is-end">
                   <button
                     type="button"
@@ -1521,16 +1511,19 @@ export function WidgetView() {
                     更多任务 →
                   </button>
                 </div>
-                {taskGroups.length === 0 ? (
-                  <div className="empty-state">今天没有到期任务</div>
+                {weeklyTodoGroups.length === 0 ? (
+                  <div className="empty-state">本周没有待办任务</div>
                 ) : (
-                  taskGroups.map((grp) => (
+                  weeklyTodoGroups.map((grp) => (
                     <div key={grp.key} className="section-stack">
                       <div
                         className={`widget-group-label tabular-nums${grp.isOverdue ? ' is-overdue' : ''}`}
                       >
                         <span className="widget-group-dot" />
                         <span>{grp.label}</span>
+                        {grp.dateLabel ? (
+                          <span className="widget-group-date tabular-nums">{grp.dateLabel}</span>
+                        ) : null}
                         <span className="widget-group-sep" aria-hidden="true">·</span>
                         <span className="widget-group-count">{grp.items.length}</span>
                       </div>
@@ -1540,8 +1533,13 @@ export function WidgetView() {
                             ? snapshot?.projectNameMap[t.project_id] ?? ''
                             : '';
                           const cd = computeCriticalDate(t);
+                          const pinnedToday = t.pinned_top3_date === refToday;
                           return (
-                            <div key={t.id} className="widget-task-card" data-widget-task-id={t.id}>
+                            <div
+                              key={t.id}
+                              className={`widget-task-card${pinnedToday ? ' is-pinned' : ''}`}
+                              data-widget-task-id={t.id}
+                            >
                               <button
                                 type="button"
                                 className={`task-check-btn${t.status === 'done' ? ' checked' : ''}`}
@@ -1556,11 +1554,12 @@ export function WidgetView() {
                                 <div className="widget-task-title">{t.title}</div>
                                 <div className="widget-task-sub">
                                   {projName ? `${projName} · ` : ''}
+                                  {pinnedToday ? '今日重点 · ' : ''}
                                   {t.priority}
                                 </div>
                               </div>
                               <span className="widget-task-date tabular-nums">
-                                {formatMonthDay(cd)}
+                                {pinnedToday && !cd ? '今天' : formatMonthDay(cd)}
                               </span>
                             </div>
                           );
