@@ -4,7 +4,9 @@ Run: WB_NEWS_STATE_DIR=./news-feed python3 plugins/news-reader/collect_local.py 
 
 import datetime as dt
 import fcntl
+import hashlib
 import json
+import math
 import os
 import stat
 import sys
@@ -16,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collect as c
 
 _IMPORT_C_NOW = c.now
+PENDING_VERSION = 1
+MIN_TRUSTED_TS = 1577836800  # 2020-01-01T00:00:00Z
+MAX_TRUSTED_TS = 4102444800  # 2100-01-01T00:00:00Z
+CONTENT_FIELDS = ("title", "url", "excerpt", "body")
 INHERIT_FIELDS = ("titleZh", "summary", "tags", "image", "checked")
 PUBLIC_FIELDS = {
     "id",
@@ -113,6 +119,50 @@ def _positive_ok(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
+def _trusted_ts(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return False
+    if value < MIN_TRUSTED_TS or value >= MAX_TRUSTED_TS:
+        return False
+    try:
+        c.stamp(value)
+    except Exception:
+        return False
+    return True
+
+
+def _json_bytes(data):
+    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_digest(path):
+    return {"exists": True, "sha256": _sha256_bytes(path.read_bytes())} if path.exists() else {"exists": False, "sha256": None}
+
+
+def _atomic_write_bytes(path, data, mode=0o600, prefix=".tmp."):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+            if mode != 0o600:
+                os.fchmod(handle.fileno(), mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def _valid_row(row):
     if not isinstance(row, dict):
         return False
@@ -164,6 +214,9 @@ def _load_snapshot(path):
         ) from exc
     if not isinstance(snap, dict):
         raise LocalCollectError("corrupted public snapshot; refusing to overwrite")
+    items = snap.get("items")
+    if items is not None and not isinstance(items, list):
+        raise LocalCollectError("corrupted public snapshot; refusing to overwrite")
     return snap
 
 
@@ -179,6 +232,86 @@ def _parse_iso(value):
     return parsed.timestamp()
 
 
+def _validate_preflight(now, db, existing, feeds, public=False):
+    if not _trusted_ts(now):
+        raise LocalCollectError("untrusted system clock; refusing to run")
+    if public and isinstance(db.get("主动搜索"), dict) and db["主动搜索"].get("rows"):
+        raise LocalCollectError("public feed refused: historical private search data present")
+    if existing is not None:
+        old_ts = _parse_iso(existing.get("updatedAt"))
+        if old_ts is None or not _trusted_ts(old_ts):
+            raise LocalCollectError("untrusted snapshot timestamp; refusing to overwrite")
+        if now < old_ts:
+            raise LocalCollectError("time regression; refusing to overwrite snapshot")
+        if any(not isinstance(x, dict) or not isinstance(x.get("id"), str) or not x["id"].strip() for x in existing.get("items", [])):
+            raise LocalCollectError("corrupted public snapshot; refusing to overwrite")
+    for spec in feeds:
+        name = spec[0]
+        if name not in db:
+            continue
+        state = db[name]
+        if not isinstance(state, dict):
+            raise LocalCollectError("corrupted private state; refusing to overwrite")
+        raw_rows = state.get("rows", [])
+        if not isinstance(raw_rows, list) or any(not _valid_row(r) for r in raw_rows):
+            raise LocalCollectError("corrupted private state row; refusing to overwrite")
+        fail = state.get("fail", 0)
+        if not isinstance(fail, int) or isinstance(fail, bool) or fail < 0:
+            raise LocalCollectError("corrupted private state; refusing to overwrite")
+        ok, attempt = state.get("ok", 0), state.get("time", 0)
+        if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0 for v in (ok, attempt)):
+            raise LocalCollectError("untrusted cache timestamp; refusing to overwrite snapshot")
+        if ok > 0:
+            if not _trusted_ts(ok) or not _trusted_ts(attempt) or ok > attempt:
+                raise LocalCollectError("untrusted cache timestamp; refusing to overwrite snapshot")
+            if now < ok:
+                raise LocalCollectError("time regression; refusing to overwrite snapshot")
+        if (raw_rows or attempt > 0) and (not _trusted_ts(attempt) or attempt > now):
+            raise LocalCollectError("untrusted cache timestamp; refusing to overwrite snapshot")
+
+
+def _same_public_content(old_item, new_item):
+    return all(old_item.get(f) == new_item.get(f) for f in CONTENT_FIELDS if f in old_item)
+
+
+def _old_public_contributions(existing, old_db, feeds):
+    feed_names = {spec[0] for spec in feeds}
+    contrib = {spec[0]: {} for spec in feeds}
+    unattributed = {}
+    if existing is None:
+        return contrib, unattributed
+    pub_map = old_db.get("_published_sources")
+    id_to_pub_src = {}
+    if isinstance(pub_map, dict):
+        for src, ids in pub_map.items():
+            if src in feed_names and isinstance(ids, list):
+                for rid in ids:
+                    if isinstance(rid, str):
+                        id_to_pub_src[rid] = src
+    cache_owners = {}
+    for spec in feeds:
+        name = spec[0]
+        state = old_db.get(name)
+        if isinstance(state, dict) and isinstance(state.get("rows"), list):
+            for row in state["rows"]:
+                if _valid_row(row):
+                    cache_owners[row["id"]] = name
+    for item in existing.get("items", []):
+        rid = item["id"]
+        src = item.get("source")
+        if isinstance(src, str) and src in feed_names:
+            contrib[src][rid] = item
+        elif rid in id_to_pub_src:
+            contrib[id_to_pub_src[rid]][rid] = item
+        elif isinstance(src, str) and src.strip():
+            continue
+        elif rid in cache_owners:
+            contrib[cache_owners[rid]][rid] = item
+        else:
+            unattributed[rid] = item
+    return contrib, unattributed
+
+
 def _source_oks(db, feeds):
     oks = {}
     for spec in feeds:
@@ -190,7 +323,7 @@ def _source_oks(db, feeds):
 
 
 def _aggregate(db, feeds):
-    all_rows = []
+    all_pairs = []
     errors = []
     oks = []
     untrusted = False
@@ -206,16 +339,31 @@ def _aggregate(db, feeds):
         if state.get("error") and not _is_unconfigured_search(spec):
             errors.append(name)
         if rows:
-            all_rows.extend(rows)
             ok = state.get("ok", 0)
-            if _positive_ok(ok):
+            if _trusted_ts(ok):
                 oks.append(ok)
             else:
                 untrusted = True
+            for row in rows:
+                all_pairs.append((name, row))
     dedup = {}
-    for row in all_rows:
-        dedup[row["id"]] = row
-    return list(dedup.values()), errors, oks, untrusted
+    owners = {}
+    for name, row in all_pairs:
+        rid = row["id"]
+        dedup[rid] = row
+        owners[rid] = name
+    contrib_ids = {}
+    contrib_oks = []
+    contrib_untrusted = False
+    for rid, owner in owners.items():
+        contrib_ids.setdefault(owner, []).append(rid)
+    for owner in contrib_ids:
+        ok = db[owner].get("ok", 0)
+        if _trusted_ts(ok):
+            contrib_oks.append(ok)
+        else:
+            contrib_untrusted = True
+    return list(dedup.values()), errors, contrib_oks, untrusted or contrib_untrusted, contrib_ids
 
 
 def _cache_complete(db, feeds):
@@ -299,31 +447,23 @@ def _merge_failure(db, name, now, err):
     if not isinstance(fail, int) or isinstance(fail, bool) or fail < 0:
         fail = 0
     ok = last.get("ok", 0)
-    if not _positive_ok(ok):
-        ok = 0
+    if ok != 0 and not _trusted_ts(ok):
+        raise LocalCollectError(
+            "untrusted cache timestamp; refusing to overwrite snapshot"
+        )
     return {"rows": rows, "error": err, "time": now, "ok": ok, "fail": fail + 1}
 
 
 def _write_public_snapshot(path, data, public=False):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".current.", suffix=".tmp", dir=str(path.parent)
-    )
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-            if public:
-                os.fchmod(handle.fileno(), 0o644)
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    _write_snapshot_bytes(path, _json_bytes(data), public=public)
+
+
+def _write_snapshot_bytes(path, data_bytes, public=False):
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+    mode = 0o644 if public else 0o600
+    _atomic_write_bytes(path, data_bytes, mode=mode, prefix=".current.")
 
 
 def _fresh_now():
@@ -336,40 +476,226 @@ def _fresh_now():
 
 
 def _save_state(path, db):
+    _save_state_bytes(path, _json_bytes(db))
+
+
+def _save_state_bytes(path, data_bytes):
     try:
-        c.save(path, db)
+        _atomic_write_bytes(path, data_bytes, mode=0o600, prefix=".sources.")
     except Exception as exc:
         raise LocalCollectError("private state save failed") from exc
 
 
+def _feeds_signature(feeds):
+    return [list(spec) for spec in feeds]
+
+
+def _valid_digest_desc(desc):
+    return (
+        isinstance(desc, dict) and isinstance(desc.get("exists"), bool)
+        and ((desc["exists"] and isinstance(desc.get("sha256"), str) and bool(desc["sha256"]))
+             or (not desc["exists"] and desc.get("sha256") is None))
+    )
+
+
+def _build_pending_record(
+    feeds, public, now, status, errors, prev_state, prev_snap,
+    target_state, target_snap, contrib_ids, first_failures,
+):
+    target_state_bytes = _json_bytes(target_state)
+    target_snap_bytes = _json_bytes(target_snap)
+    rec = {
+        "version": PENDING_VERSION, "feeds": _feeds_signature(feeds), "public": bool(public),
+        "searchConfigured": bool(os.environ.get("WB_SEARCH_URL", "").strip()),
+        "createdAt": now, "status": status, "errors": list(errors),
+        "prevState": prev_state, "prevSnapshot": prev_snap,
+        "targetStateSha256": _sha256_bytes(target_state_bytes),
+        "targetSnapshotSha256": _sha256_bytes(target_snap_bytes),
+        "sourceContrib": contrib_ids, "firstFailures": list(first_failures),
+        "targetState": target_state, "targetSnapshot": target_snap,
+    }
+    return rec, target_state_bytes, target_snap_bytes
+
+
+def _validate_pending_record(rec, now, feeds, public):
+    if not isinstance(rec, dict) or rec.get("version") != PENDING_VERSION:
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    if rec.get("feeds") != _feeds_signature(feeds):
+        raise LocalCollectError("pending config mismatch; refusing to overwrite")
+    if not isinstance(rec.get("public"), bool) or rec["public"] != bool(public):
+        raise LocalCollectError("pending mode mismatch; refusing to overwrite")
+    if not isinstance(rec.get("searchConfigured"), bool):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    if public and rec["searchConfigured"]:
+        raise LocalCollectError("public feed refused: private search in pending record")
+    created = rec.get("createdAt")
+    if not _trusted_ts(created):
+        raise LocalCollectError("untrusted pending timestamp; refusing to overwrite")
+    if now < created:
+        raise LocalCollectError("time regression; refusing to overwrite snapshot")
+    status, errors = rec.get("status"), rec.get("errors")
+    if status not in ("ok", "partial", "failed") or not isinstance(errors, list) or any(not isinstance(e, str) for e in errors):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    if not _valid_digest_desc(rec.get("prevState")) or not _valid_digest_desc(rec.get("prevSnapshot")):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    target_state, target_snap = rec.get("targetState"), rec.get("targetSnapshot")
+    if not isinstance(target_state, dict) or not isinstance(target_snap, dict):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    _validate_preflight(now, target_state, target_snap, feeds, public=public)
+    items = target_snap.get("items")
+    if not isinstance(items, list) or not items or target_snap.get("errors") != errors:
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    for item in items:
+        if not _valid_row(item) or not (set(item) <= PUBLIC_FIELDS):
+            raise LocalCollectError("corrupted pending record; refusing to overwrite")
+        if public and item.get("source") == "主动搜索":
+            raise LocalCollectError("public feed refused: historical private search data present")
+    snap_ts = _parse_iso(target_snap.get("updatedAt"))
+    if snap_ts is None or not _trusted_ts(snap_ts) or snap_ts > created:
+        raise LocalCollectError("untrusted pending timestamp; refusing to overwrite")
+    contrib = rec.get("sourceContrib")
+    if not isinstance(contrib, dict) or not contrib or not isinstance(rec.get("firstFailures"), list):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    if public and "主动搜索" in contrib:
+        raise LocalCollectError("public feed refused: historical private search data present")
+    feed_names = {spec[0] for spec in feeds}
+    contrib_oks = []
+    for src, ids in contrib.items():
+        if src not in feed_names or not isinstance(ids, list) or not ids:
+            raise LocalCollectError("corrupted pending record; refusing to overwrite")
+        st = target_state.get(src)
+        if not isinstance(st, dict) or not _trusted_ts(st.get("ok", 0)):
+            raise LocalCollectError("untrusted pending timestamp; refusing to overwrite")
+        contrib_oks.append(st["ok"])
+    if snap_ts != max(contrib_oks):
+        raise LocalCollectError("untrusted pending timestamp; refusing to overwrite")
+    target_state_bytes, target_snap_bytes = _json_bytes(target_state), _json_bytes(target_snap)
+    if _sha256_bytes(target_state_bytes) != rec.get("targetStateSha256") or _sha256_bytes(target_snap_bytes) != rec.get("targetSnapshotSha256"):
+        raise LocalCollectError("corrupted pending record; refusing to overwrite")
+    return target_state_bytes, target_snap_bytes
+
+
+def _convert_legacy_pending(now, state_path, snap_path, pending_path, feeds, public):
+    old_db, existing = _load_state(state_path), _load_snapshot(snap_path)
+    _validate_preflight(now, old_db, existing, feeds, public=public)
+    rows, errors, oks, untrusted, contrib_ids = _aggregate(old_db, feeds)
+    if not rows or untrusted or not oks:
+        raise LocalCollectError("corrupted or ambiguous legacy pending marker; refusing to overwrite")
+    items = [{k: v for k, v in row.items() if k in PUBLIC_FIELDS} for row in rows]
+    old_contrib, unattributed = _old_public_contributions(existing, old_db, feeds)
+    cand_by_id = {item["id"]: item for item in items}
+    for spec in feeds:
+        name, state = spec[0], old_db.get(spec[0])
+        if isinstance(state, dict) and not state.get("error") and _trusted_ts(state.get("ok", 0)):
+            continue
+        for rid, old_item in old_contrib.get(name, {}).items():
+            if rid not in cand_by_id or not _same_public_content(old_item, cand_by_id[rid]):
+                raise LocalCollectError("corrupted or ambiguous legacy pending marker; refusing to overwrite")
+    if unattributed and errors:
+        raise LocalCollectError("corrupted or ambiguous legacy pending marker; refusing to overwrite")
+    updated_ts = max(oks)
+    old_ts = _parse_iso(existing.get("updatedAt")) if existing is not None else None
+    if old_ts is not None and updated_ts < old_ts:
+        raise LocalCollectError("time regression; refusing to overwrite snapshot")
+    if not _trusted_ts(updated_ts) or updated_ts > now:
+        raise LocalCollectError("untrusted cache timestamp; refusing to overwrite snapshot")
+    if public and "主动搜索" in contrib_ids:
+        raise LocalCollectError("public feed refused: historical private search data present")
+    target_snap = {"updatedAt": c.stamp(updated_ts), "errors": errors, "items": items}
+    rec, _, _ = _build_pending_record(
+        feeds, public, now, _status(errors, feeds), errors, _file_digest(state_path),
+        _file_digest(snap_path), old_db, target_snap, contrib_ids, [n for n in errors if not old_contrib.get(n)],
+    )
+    try:
+        _atomic_write_bytes(pending_path, _json_bytes(rec), mode=0o600, prefix=".pending.")
+    except Exception as exc:
+        raise LocalCollectError("pending record write failed") from exc
+    return rec
+
+
+def _finalize_publish(snap_path, pending_path, snap_bytes, public, write_snap=True):
+    if write_snap:
+        try:
+            _write_snapshot_bytes(snap_path, snap_bytes, public=public)
+        except Exception as exc:
+            raise LocalCollectError("snapshot publish failed") from exc
+    if public:
+        try:
+            os.chmod(c.feed, 0o755)
+        except Exception as exc:
+            raise LocalCollectError("public feed permission update failed") from exc
+    try:
+        pending_path.unlink(missing_ok=True)
+    except Exception as exc:
+        raise LocalCollectError("pending cleanup failed") from exc
+
+
+def _recover_pending(pending_path, state_path, snap_path, now, feeds, public):
+    if pending_path.is_symlink():
+        raise LocalCollectError("pending record must not be a symlink")
+    try:
+        raw = pending_path.read_bytes()
+    except Exception as exc:
+        raise LocalCollectError("corrupted pending record; refusing to overwrite") from exc
+    if raw == b"":
+        rec = _convert_legacy_pending(now, state_path, snap_path, pending_path, feeds, public)
+    else:
+        try:
+            rec = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise LocalCollectError("corrupted pending record; refusing to overwrite") from exc
+    target_state_bytes, target_snap_bytes = _validate_pending_record(rec, now, feeds, public)
+    cur_state = _file_digest(state_path)
+    cur_snap = _file_digest(snap_path)
+    state_is_target = cur_state["exists"] and cur_state["sha256"] == rec["targetStateSha256"]
+    snap_is_target = cur_snap["exists"] and cur_snap["sha256"] == rec["targetSnapshotSha256"]
+    state_is_prev = cur_state == rec["prevState"]
+    snap_is_prev = cur_snap == rec["prevSnapshot"]
+    if state_is_target and snap_is_target:
+        _finalize_publish(snap_path, pending_path, target_snap_bytes, public, write_snap=False)
+    elif state_is_target and snap_is_prev:
+        _finalize_publish(snap_path, pending_path, target_snap_bytes, public, write_snap=True)
+    elif state_is_prev and snap_is_prev:
+        _save_state_bytes(state_path, target_state_bytes)
+        _finalize_publish(snap_path, pending_path, target_snap_bytes, public, write_snap=True)
+    else:
+        raise LocalCollectError("unexpected state during pending recovery; refusing to overwrite")
+    return rec["targetSnapshot"], {"status": rec["status"], "errors": list(rec["errors"])}
+
+
 def _run_locked(refresh=False, tick=False, public=False):
     now = _fresh_now()
+    if not _trusted_ts(now):
+        raise LocalCollectError("untrusted system clock; refusing to run")
     state_path = c.root / "sources.json"
     pending = c.root / "pending"
     snap_path = c.feed / "current.json"
-    db = _load_state(state_path)
     feeds = list(c.feeds)
+    if pending.exists() or pending.is_symlink():
+        return _recover_pending(pending, state_path, snap_path, now, feeds, public)
+
+    prev_state = _file_digest(state_path)
+    prev_snap = _file_digest(snap_path)
+    old_db = _load_state(state_path)
+    existing = _load_snapshot(snap_path)
+    _validate_preflight(now, old_db, existing, feeds, public=public)
     slot = c.collection_slot(now)
-    due = bool(tick) and bool(slot) and db.get("_collect_slot") != slot
+    due = bool(tick) and bool(slot) and old_db.get("_collect_slot") != slot
     manual = bool(refresh)
-    pending_exists = pending.exists()
     do_pull = manual or due
 
-    if not do_pull and not pending_exists:
-        existing = None
-        if snap_path.exists():
-            try:
-                existing = _load_snapshot(snap_path)
-            except LocalCollectError:
-                existing = None
+    if not do_pull:
         return existing, {"status": "noop", "errors": []}
 
+    old_contrib, unattributed = _old_public_contributions(existing, old_db, feeds)
+    db = dict(old_db)
     if due:
         db["_collect_slot"] = slot
     prior_oks = _source_oks(db, feeds)
     previous_max_ok = max(prior_oks.values(), default=0)
     new_success = []
     new_failed = []
+    skipped = []
 
     if do_pull:
         with c.cf.ThreadPoolExecutor(6) as pool:
@@ -381,6 +707,7 @@ def _run_locked(refresh=False, tick=False, public=False):
                     state = dict(state)
                     state["error"] = ""
                     db[name] = state
+                skipped.append(name)
                 continue
             if err:
                 db[name] = _merge_failure(db, name, now, err)
@@ -389,23 +716,47 @@ def _run_locked(refresh=False, tick=False, public=False):
                 db[name] = _merge_success(db, name, now, rows)
                 new_success.append(name)
 
-    existing = _load_snapshot(snap_path)
-    rows, errors, oks, untrusted = _aggregate(db, feeds)
+    rows, errors, oks, untrusted, contrib_ids = _aggregate(db, feeds)
     status = _status(errors, feeds)
     attempt_all_failed = bool(do_pull) and not new_success and bool(new_failed)
 
     if not rows:
         if do_pull:
             _save_state(state_path, db)
-        result_status = status if do_pull else ("failed" if pending_exists else "ok")
-        return existing, {"status": result_status, "errors": errors}
+        return existing, {"status": status, "errors": errors}
 
     if untrusted:
-        if do_pull:
+        if attempt_all_failed and all(isinstance(old_db.get(s[0]), dict) and old_db[s[0]].get("rows") and old_db[s[0]].get("ok", 0) == 0 for s in feeds if not _is_unconfigured_search(s)):
             _save_state(state_path, db)
-        raise LocalCollectError(
-            "untrusted cache timestamp; refusing to overwrite snapshot"
-        )
+        raise LocalCollectError("untrusted cache timestamp; refusing to overwrite snapshot")
+
+    items = [{k: v for k, v in row.items() if k in PUBLIC_FIELDS} for row in rows]
+    cand_by_id = {item["id"]: item for item in items}
+    preserved_sources = [name for name in new_failed + skipped]
+    missing_only_absent, coverage_failed = True, False
+    for name in preserved_sources:
+        expected = old_contrib.get(name, {})
+        if not expected:
+            continue
+        had_entry = name in old_db
+        kept_rows = db.get(name, {}).get("rows", []) if isinstance(db.get(name), dict) else []
+        kept_by_id = {r["id"]: r for r in kept_rows if _valid_row(r)}
+        for rid, old_item in expected.items():
+            cand, kept = cand_by_id.get(rid), kept_by_id.get(rid)
+            if cand is None or kept is None or not _same_public_content(old_item, cand) or not _same_public_content(old_item, kept):
+                coverage_failed = True
+                if had_entry:
+                    missing_only_absent = False
+    if unattributed and preserved_sources:
+        for rid, old_item in unattributed.items():
+            if rid not in cand_by_id or not _same_public_content(old_item, cand_by_id[rid]):
+                coverage_failed, missing_only_absent = True, False
+
+    if coverage_failed:
+        if attempt_all_failed and missing_only_absent:
+            _save_state(state_path, db)
+            return existing, {"status": "failed", "errors": errors}
+        raise LocalCollectError("incomplete cache coverage; refusing to overwrite snapshot")
 
     complete = _cache_complete(db, feeds)
     if attempt_all_failed and not complete:
@@ -424,24 +775,30 @@ def _run_locked(refresh=False, tick=False, public=False):
         old_ts = _parse_iso(existing.get("updatedAt"))
         if old_ts is not None and updated_ts < old_ts:
             raise LocalCollectError("time regression; refusing to overwrite snapshot")
+    if not _trusted_ts(updated_ts) or updated_ts > now:
+        raise LocalCollectError(
+            "untrusted cache timestamp; refusing to overwrite snapshot"
+        )
+    if public and "主动搜索" in contrib_ids:
+        raise LocalCollectError(
+            "public feed refused: historical private search data present"
+        )
 
     updated_at = c.stamp(updated_ts)
-    items = [{k: v for k, v in row.items() if k in PUBLIC_FIELDS} for row in rows]
     snap = {"updatedAt": updated_at, "errors": errors, "items": items}
+    db["_published_sources"] = contrib_ids
+    first_failures = [n for n in new_failed if not old_contrib.get(n) and not prior_oks.get(n)]
+    pending_rec, target_state_bytes, target_snap_bytes = _build_pending_record(
+        feeds, public, now, status, errors, prev_state, prev_snap,
+        db, snap, contrib_ids, first_failures,
+    )
 
-    c.feed.mkdir(parents=True, exist_ok=True)
-    pending.touch(exist_ok=True)
-    _save_state(state_path, db)
     try:
-        _write_public_snapshot(snap_path, snap, public=public)
+        _atomic_write_bytes(pending, _json_bytes(pending_rec), mode=0o600, prefix=".pending.")
     except Exception as exc:
-        raise LocalCollectError("snapshot publish failed") from exc
-    if public:
-        try:
-            os.chmod(c.feed, 0o755)
-        except Exception as exc:
-            raise LocalCollectError("public feed permission update failed") from exc
-    pending.unlink(missing_ok=True)
+        raise LocalCollectError("pending record write failed") from exc
+    _save_state_bytes(state_path, target_state_bytes)
+    _finalize_publish(snap_path, pending, target_snap_bytes, public, write_snap=True)
     return snap, {"status": status, "errors": errors}
 
 
@@ -449,9 +806,12 @@ def _run_local(refresh=False, tick=False, public_feed=None):
     public = _public_enabled(public_feed)
     if public:
         _validate_public_target(list(c.feeds))
-    c.root.mkdir(parents=True, exist_ok=True)
+    if not c.root.exists():
+        c.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(c.root, 0o700)
     lock_path = c.root / "lock"
-    with lock_path.open("w") as lock:
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(lock_fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             if public:
