@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { resolveModuleEnabled } from '@workbench/shared';
 import {
   checkSidecarHealth,
   initialSidecarStatusState,
@@ -221,15 +222,16 @@ function WorkbenchShell() {
   }, [actor, globalModal, setGlobalModal]);
 
   const canSeeAdmin = capabilities.manageAccounts;
-  const flags = actor?.moduleFlags;
-  const modulesPref = (settings.modules as Record<string, boolean> | undefined) ?? {};
+  const settingsLoaded = Object.keys(settings).length > 0;
+  const moduleVisible = (key: 'calendar' | 'learning' | 'apps' | 'news'): boolean =>
+    resolveModuleEnabled(actor, key, { settingsLoaded });
   const isViewAllowed = (view: ViewId): boolean => {
     if (view === 'admin') return canSeeAdmin;
     if (view === 'settings') return true;
-    if (view === 'calendar') return Boolean(flags?.calendar) && modulesPref.calendar !== false;
-    if (view === 'learning') return Boolean(flags?.learning) && modulesPref.learning !== false;
-    if (view === 'apps') return Boolean(flags?.apps) && modulesPref.apps !== false;
-    if (view === 'news') return Boolean(flags?.news) && modulesPref.news !== false;
+    if (view === 'calendar') return moduleVisible('calendar');
+    if (view === 'learning') return moduleVisible('learning');
+    if (view === 'apps') return moduleVisible('apps');
+    if (view === 'news') return moduleVisible('news');
     return true;
   };
   const activeViewAllowed = actor ? isViewAllowed(activeView) : true;
@@ -262,11 +264,11 @@ function WorkbenchShell() {
 
   const navItems: Array<{ id: ViewId; label: string; visible: boolean; dot?: boolean }> = [
     { id: 'today', label: '今日聚焦', visible: true },
-    { id: 'calendar', label: '日历', visible: Boolean(flags?.calendar) && modulesPref.calendar !== false },
+    { id: 'calendar', label: '日历', visible: moduleVisible('calendar') },
     {
       id: 'learning',
       label: '每日一知',
-      visible: Boolean(flags?.learning) && modulesPref.learning !== false,
+      visible: moduleVisible('learning'),
       dot: unreadLearning,
     },
     { id: 'tasks', label: '全部任务', visible: true },
@@ -274,8 +276,8 @@ function WorkbenchShell() {
     { id: 'board', label: '阶段看板', visible: true },
     { id: 'notes', label: '随手记', visible: true },
     { id: 'review', label: '周月复盘', visible: true },
-    { id: 'apps', label: '应用导航', visible: Boolean(flags?.apps) && modulesPref.apps !== false },
-    { id: 'news', label: '新闻', visible: Boolean(flags?.news) && modulesPref.news !== false },
+    { id: 'apps', label: '应用导航', visible: moduleVisible('apps') },
+    { id: 'news', label: '新闻', visible: moduleVisible('news') },
   ];
 
   const meta = VIEW_META[effectiveView];

@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { normalizePatrolPrefs, normalizeWorkSchedulePrefs, timeToMinutesShared } from '@workbench/shared';
+import {
+  normalizePatrolPrefs,
+  normalizeWorkSchedulePrefs,
+  resolveModuleEnabled,
+  timeToMinutesShared,
+  type Actor,
+} from '@workbench/shared';
 import { IosSwitch } from '../components/IosSwitch';
 import {
   ApiError,
@@ -615,6 +621,108 @@ export async function finalizeStandaloneLockCommit(
   }
   const message = op === 'disable' ? '已关闭本地口令锁' : op === 'change' ? '已更新本地口令' : '已开启本地口令锁';
   return { partialRefreshFailed: false, message };
+}
+
+export type ModuleToggleRollback = 'not_needed' | 'restored' | 'failed';
+
+export interface ModuleToggleFailure {
+  error: unknown;
+  preferenceRollback: ModuleToggleRollback;
+  actorRefresh: 'ok' | 'failed';
+  effective: boolean | null;
+  requested: boolean;
+}
+
+export interface ModuleToggleIO {
+  savePreference: (next: Record<string, boolean>) => Promise<void>;
+  savePolicy: () => Promise<void>;
+  restorePreference: (previous: Record<string, boolean>) => Promise<void>;
+  refreshActor: () => Promise<void>;
+  readEffective: () => Promise<boolean>;
+  isSessionCurrent: () => boolean;
+  onError: (failure: ModuleToggleFailure) => void;
+}
+
+function moduleToggleFailureToast(failure: ModuleToggleFailure): string {
+  if (
+    failure.actorRefresh !== 'ok' ||
+    failure.effective === null ||
+    failure.preferenceRollback === 'failed'
+  ) {
+    return '模块开关保存失败，状态未完全确认，请刷新页面核对';
+  }
+  if (failure.effective === failure.requested) {
+    return '模块开关响应异常，已按账号当前状态同步，请刷新核对';
+  }
+  return failure.preferenceRollback === 'restored'
+    ? '模块开关未保存，已恢复原状态，请稍后重试'
+    : '模块开关未保存，已保持原状态，请稍后重试';
+}
+
+/**
+ * Saves the legacy module preference mirror and the authoritative module flag.
+ * When the second write fails, the preference is rolled back, actor state is refreshed
+ * and reconciled, and recovery failures are reported instead of claiming success.
+ */
+export async function saveModuleToggle(
+  key: ModuleKey,
+  checked: boolean,
+  modulesPref: Partial<Record<ModuleKey, boolean>>,
+  io: ModuleToggleIO
+): Promise<boolean> {
+  const previous: Record<string, boolean> = {};
+  for (const [entryKey, value] of Object.entries(modulesPref)) {
+    if (typeof value === 'boolean') previous[entryKey] = value;
+  }
+  let preferenceSaved = false;
+  try {
+    await io.savePreference({ ...previous, [key]: checked });
+    preferenceSaved = true;
+    if (!io.isSessionCurrent()) return false;
+    await io.savePolicy();
+    return true;
+  } catch (error) {
+    if (!io.isSessionCurrent()) return false;
+    let preferenceRollback: ModuleToggleRollback = 'not_needed';
+    if (preferenceSaved) {
+      try {
+        await io.restorePreference(previous);
+        if (!io.isSessionCurrent()) return false;
+        preferenceRollback = 'restored';
+      } catch {
+        if (!io.isSessionCurrent()) return false;
+        preferenceRollback = 'failed';
+      }
+    }
+    let actorRefresh: 'ok' | 'failed' = 'failed';
+    let effective: boolean | null = null;
+    try {
+      await io.refreshActor();
+      if (!io.isSessionCurrent()) return false;
+      actorRefresh = 'ok';
+      try {
+        effective = await io.readEffective();
+        if (!io.isSessionCurrent()) return false;
+      } catch {
+        effective = null;
+      }
+    } catch {
+      if (!io.isSessionCurrent()) return false;
+    }
+    if (!io.isSessionCurrent()) return false;
+    io.onError({
+      error,
+      preferenceRollback,
+      actorRefresh,
+      effective,
+      requested: checked,
+    });
+    return false;
+  }
+}
+
+export function formatModuleToggleFailure(failure: ModuleToggleFailure): string {
+  return moduleToggleFailureToast(failure);
 }
 
 export function formatLocalAgentProgramStatus(localAgent: { name?: string | null }): { approved: boolean; text: string } {
@@ -1480,16 +1588,48 @@ export function SettingsView() {
   };
 
   /* ------------------------------- modules & AI caps ------------------------------- */
+  const settingsLoaded = Object.keys(settings).length > 0;
   const moduleOn = (key: ModuleKey): boolean =>
-    modulesPref[key] ?? Boolean(actor?.moduleFlags?.[key] ?? true);
+    resolveModuleEnabled(actor, key, { settingsLoaded });
 
   const toggleModule = async (key: ModuleKey, checked: boolean, title: string) => {
-    await saveSettingImmediately('modules', { ...modulesPref, [key]: checked }, `「${title}」模块`);
-    await runAction(
-      'user.policy.update_self',
-      { moduleFlags: { [key]: checked } },
-      { silent: true }
-    ).catch(() => undefined);
+    const session = getAccountSession();
+    const isSessionCurrent = () => {
+      const current = getAccountSession();
+      return current.generation === session.generation && current.userId === session.userId;
+    };
+    const saved = await saveModuleToggle(key, checked, modulesPref, {
+      savePreference: async (next) => {
+        await runAction('user.settings.update', { key: 'modules', value: next }, { silent: true });
+      },
+      savePolicy: async () => {
+        await runAction(
+          'user.policy.update_self',
+          { moduleFlags: { [key]: checked } },
+          { silent: true }
+        );
+      },
+      restorePreference: async (previous) => {
+        if (!isSessionCurrent()) return;
+        await runAction(
+          'user.settings.update',
+          { key: 'modules', value: previous },
+          { silent: true }
+        );
+      },
+      refreshActor: async () => {
+        await refreshActor({ rethrow: true });
+      },
+      readEffective: async () => {
+        const me = await apiFetch<{ actor?: Actor }>('/api/auth/me');
+        return resolveModuleEnabled(me.actor, key);
+      },
+      isSessionCurrent,
+      onError: (failure) => {
+        showToast(formatModuleToggleFailure(failure), 'error');
+      },
+    });
+    if (saved) showToast(`「${title}」模块已自动保存`);
   };
 
   const appsNavOn = moduleOn('apps') && settings.showAppsNav !== false;
@@ -2423,9 +2563,10 @@ export function SettingsView() {
           />
         </div>
 
-        <div className="settings-v22-row">
+        <div className="settings-v22-row" data-module-row="learning">
           <div>
-            <div className="settings-v22-label">每日一知</div>
+            <div className="settings-v22-label">显示每日一知</div>
+            <div className="muted small">每天最多生成 4 张学习卡片，每张调用一次助手，会占用助手额度。</div>
           </div>
           <IosSwitch
             checked={moduleOn('learning')}
@@ -2464,9 +2605,10 @@ export function SettingsView() {
           </div>
         ) : null}
 
-        <div className="settings-v22-row">
+        <div className="settings-v22-row" data-module-row="news">
           <div>
-            <div className="settings-v22-label">新闻</div>
+            <div className="settings-v22-label">显示新闻</div>
+            <div className="muted small">每篇新闻摘要调用一次助手，会占用助手额度；采集和阅读不消耗。</div>
           </div>
           <IosSwitch
             checked={moduleOn('news')}

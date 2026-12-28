@@ -1,6 +1,7 @@
 import type {
   Actor,
   ActorCapabilities,
+  ModuleFlags,
   ProjectRole,
   SystemRole,
   TokenScope,
@@ -254,6 +255,36 @@ function checkResourceVisibilityAndAcl(
   return false;
 }
 
+export type ModuleFlagKey = keyof ModuleFlags;
+
+export interface ModuleVisibilityContext {
+  /** True while the module configuration is not ready yet; visibility fails closed. */
+  loading?: boolean;
+  /** False until the account settings payload has arrived; treated as not configured. */
+  settingsLoaded?: boolean;
+}
+
+/**
+ * Single effective-state selector shared by navigation, settings switches and RBAC.
+ * Only an explicit boolean `true` enables a module; missing/unknown flags and loading
+ * states deny access so the UI never promises an entry the API would refuse.
+ */
+export function resolveModuleEnabled(
+  actor:
+    | (Pick<Actor, 'moduleFlags'> & Partial<Pick<Actor, 'role' | 'status'>>)
+    | null
+    | undefined,
+  key: ModuleFlagKey,
+  context: ModuleVisibilityContext = {}
+): boolean {
+  if (context.loading || context.settingsLoaded === false) return false;
+  if (!actor) return false;
+  if (actor.status !== undefined && actor.status !== 'active') return false;
+  if (actor.role === 'guest' && (key === 'news' || key === 'learning')) return false;
+  const flags = actor?.moduleFlags as Partial<Record<ModuleFlagKey, boolean>> | null | undefined;
+  return flags?.[key] === true;
+}
+
 /**
  * Pure RBAC & scope decision function.
  * Enforces:
@@ -343,9 +374,9 @@ export function can(
   }
 
   // Module & AI policy flags
-  if (permission === 'calendar.read' && !actor.moduleFlags.calendar) return false;
-  if (permission === 'news.read' && !actor.moduleFlags.news) return false;
-  if (permission === 'learning.read' && !actor.moduleFlags.learning) return false;
+  if (permission === 'calendar.read' && !resolveModuleEnabled(actor, 'calendar')) return false;
+  if (permission === 'news.read' && !resolveModuleEnabled(actor, 'news')) return false;
+  if (permission === 'learning.read' && !resolveModuleEnabled(actor, 'learning')) return false;
   if (permission === 'ai.chat' && !actor.aiPolicy.chat) return false;
   if (permission === 'ai.direct_write') {
     // Chat direct-write semantics: scope × credential flag × admin limit ∩ account preference.
