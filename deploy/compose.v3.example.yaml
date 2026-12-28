@@ -52,6 +52,14 @@ services:
       WB_BACKUP_DIR: "/snapshots"
       NEWS_DIR: "/news"
       WB_LEGACY_APP_DIR: "/app/legacy"
+      # Optional sync config file inside the container (paired with the read-only mount below).
+      # A missing file keeps SiYuan/calendar sync disabled; the service boots without it.
+      WB_SYNC_FILE: "/run/wb-sync/sync.json"
+      SIYUAN_BASE_URL: "${SIYUAN_BASE_URL:-}"
+      SIYUAN_TOKEN: "${SIYUAN_TOKEN:-}"
+      SIYUAN_API_TOKEN: "${SIYUAN_API_TOKEN:-}"
+      SIYUAN_NOTEBOOK_ID: "${SIYUAN_NOTEBOOK_ID:-}"
+      SIYUAN_ROOT_PATH: "${SIYUAN_ROOT_PATH:-}"
       WB_RELAY_AGENT_TOKEN: "${WB_RELAY_AGENT_TOKEN:-}"
       # Dedicated internal relay listener (defaults to 127.0.0.1 outside Docker).
       # Set WB_RELAY_PORT=8081 + map only to a loopback/Tailnet IP to physically
@@ -70,8 +78,11 @@ services:
       # Retained legacy adapter modules from repo-root app/ (connectors.mjs, http-adapters.mjs)
       # mounted read-only so V3.2 SiYuan / external calendar sync works out of the box:
       - ../app:/app/legacy:ro
-      # Optional: mount external sync config read-only (siyuan / calendar credentials):
-      # - /run/wb-sync/sync.json:/run/wb-sync/sync.json:ro
+      # Optional read-only sync config directory (SiYuan / calendar JSON credentials).
+      # Place sync.json in ../news-feed/wb-sync/ on the host (or override WB_SYNC_HOST_DIR);
+      # the container path matches WB_SYNC_FILE=/run/wb-sync/sync.json above. Missing file
+      # keeps sync disabled and does not block startup.
+      - ${WB_SYNC_HOST_DIR:-../news-feed/wb-sync}:/run/wb-sync:ro
     healthcheck:
       test:
         - CMD

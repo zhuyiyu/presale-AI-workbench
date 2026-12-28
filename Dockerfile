@@ -18,6 +18,7 @@ ENV WB_STATIC_DIR=/app/web
 ENV WB_BACKUP_DIR=/snapshots
 ENV NEWS_DIR=/news
 ENV WB_LEGACY_APP_DIR=/app/legacy
+ENV WB_SKILLS_DIR=/app/skills/agent-workbench
 ENV NODE_OPTIONS=--max-old-space-size=320
 
 WORKDIR /app

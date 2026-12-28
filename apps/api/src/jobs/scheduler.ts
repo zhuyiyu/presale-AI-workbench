@@ -832,8 +832,32 @@ async function buildSiyuanSyncConfig(
     buildConfig?: (input: Record<string, unknown>) => { siyuan?: Record<string, unknown> };
   }>('http-adapters.mjs', legacyAppDir);
   if (typeof adapters.buildConfig === 'function') {
-    const built = adapters.buildConfig({ siyuan: { ...raw, enabled: true } });
-    if (isPlainObject(built.siyuan)) return { ...built.siyuan, enabled: true };
+    const input: Record<string, unknown> = { ...raw, enabled: true };
+    const baseUrl =
+      typeof input.baseUrl === 'string' && input.baseUrl.trim()
+        ? input.baseUrl.trim()
+        : typeof input.base_url === 'string' && input.base_url.trim()
+          ? input.base_url.trim()
+          : '';
+    const rootPath =
+      typeof input.rootPath === 'string' && input.rootPath.trim()
+        ? input.rootPath.trim()
+        : typeof input.root_path === 'string' && input.root_path.trim()
+          ? input.root_path.trim()
+          : '';
+    if (baseUrl) input.baseUrl = baseUrl;
+    if (rootPath) input.rootPath = rootPath;
+    const built = adapters.buildConfig({ siyuan: input });
+    if (isPlainObject(built.siyuan)) {
+      const config: Record<string, unknown> = { ...built.siyuan, enabled: true };
+      // Real legacy buildConfig hands baseUrl/rootPath to the adapter and omits them from
+      // its returned object; preserve configured address fields for the guard below.
+      if (baseUrl) config.baseUrl = baseUrl;
+      else delete config.baseUrl;
+      if (rootPath) config.rootPath = rootPath;
+      else delete config.rootPath;
+      return config;
+    }
   }
   return { ...raw, enabled: true };
 }
