@@ -241,6 +241,8 @@ interface ActiveJobState {
 
 export interface QuoteJobTracker {
   register(jobId: string, scopeKey: string, generation: number): void;
+  beginPendingSubmit(scopeKey: string): () => void;
+  hasPendingSubmit(scopeKey: string): boolean;
   invalidateForScope(scopeKey: string, jobId?: string | null): void;
   invalidateJob(jobId: string): void;
   isInvalidated(jobId: string): boolean;
@@ -251,18 +253,29 @@ export interface QuoteJobTracker {
 export function createQuoteJobTracker(maxSize = 100): QuoteJobTracker {
   const quoted = new Map<string, { scopeKey: string; generation: number }>();
   const invalidated = new Set<string>();
+  const pendingSubmits = new Map<number, string>();
+  let pendingSeq = 0;
   const evict = <K,>(col: { size: number; keys(): IterableIterator<K>; delete(k: K): boolean }) => {
     while (col.size > maxSize) { const k = col.keys().next().value; if (k === undefined) break; col.delete(k); }
   };
   const markInvalidated = (jobId: string) => { if (!jobId) return; invalidated.delete(jobId); invalidated.add(jobId); evict(invalidated); };
   return {
     register(jobId, scopeKey, generation) { quoted.set(jobId, { scopeKey, generation }); evict(quoted); },
+    beginPendingSubmit(scopeKey) {
+      const id = ++pendingSeq;
+      pendingSubmits.set(id, scopeKey);
+      return () => { pendingSubmits.delete(id); };
+    },
+    hasPendingSubmit(scopeKey) {
+      for (const value of pendingSubmits.values()) if (value === scopeKey) return true;
+      return false;
+    },
     invalidateForScope(scopeKey, jobId) { if (jobId) markInvalidated(jobId); for (const [id, m] of quoted) if (m.scopeKey === scopeKey) markInvalidated(id); },
     invalidateJob: markInvalidated,
     isInvalidated: (jobId) => invalidated.has(jobId),
     isQuoted: (jobId) => quoted.has(jobId),
     matchesGeneration: (jobId, generation) => { const m = quoted.get(jobId); return !m || m.generation === generation; },
-    clearAll() { quoted.clear(); invalidated.clear(); },
+    clearAll() { quoted.clear(); invalidated.clear(); pendingSubmits.clear(); },
   };
 }
 
@@ -1094,13 +1107,15 @@ export function AssistantPanel() {
     if (!actor?.userId || !chatEnabled) return;
     let disposed = false;
     const scope = effectiveScopeId;
+    const scopeKey = `${accountKey}|${scope}`;
     const requestAtStart = activeRequestRef.current;
     void (async () => {
+      if (quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) return;
       try {
         const res = await apiFetch<{ ok: true; job: AiJobPublicView | null }>(
           `/api/ai/jobs/active?scopeId=${encodeURIComponent(scope)}`
         );
-        if (disposed || requestAtStart !== activeRequestRef.current) return;
+        if (disposed || requestAtStart !== activeRequestRef.current || quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) return;
         if (res.job && (res.job.status === 'queued' || res.job.status === 'running')) {
           adoptJobFromView(res.job, scope);
         }
@@ -1154,12 +1169,14 @@ export function AssistantPanel() {
           }
         } else {
           const scope = effectiveScopeRef.current;
+          const scopeKey = `${accountKey}|${scope}`;
+          if (quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) return stale();
           const res = await apiFetch<{ ok: true; job: AiJobPublicView | null }>(
             `/api/ai/jobs/active?scopeId=${encodeURIComponent(scope)}`
           );
           if (!isLookupCurrent(undefined, scope)) return stale();
           // Never let a stale no-ID active lookup override a newer submit or active job.
-          if (request.current !== lookupReqSeq || activeJobRef.current) return stale();
+          if (request.current !== lookupReqSeq || activeJobRef.current || quoteJobTrackerRef.current.hasPendingSubmit(scopeKey)) return stale();
           if (res.job && (res.job.status === 'queued' || res.job.status === 'running')) adoptJobFromView(res.job, scope);
         }
       } catch {
@@ -1399,6 +1416,9 @@ export function AssistantPanel() {
     releaseQuoteSourceMeta('notice:422');
     submittingScopeRef.current = scopeForRequest;
     submittingQuotedRef.current = Boolean(sendQuote);
+    const releasePendingSubmit = sendQuote
+      ? quoteJobTrackerRef.current.beginPendingSubmit(`${accountKey}|${scopeForRequest}`)
+      : null;
     setSending(true);
     setShowChangesDrawer(false);
     const turnAllowDirectApply = Boolean(allowDirectApply);
@@ -1435,13 +1455,28 @@ export function AssistantPanel() {
         },
       });
       const quoteStale = Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current);
-      if (quoteStale) quoteJobTrackerRef.current.invalidateJob(res.jobId);
-      if (token !== request.current || quoteStale) return;
+      if (quoteStale) {
+        quoteJobTrackerRef.current.invalidateJob(res.jobId);
+        earlyTerminalRef.current.delete(res.jobId);
+        releaseQuoteSourceMeta(`job:${res.jobId}`);
+        if (activeJobRef.current?.jobId === res.jobId) {
+          setActiveJob(null);
+          setSending(false);
+          optimisticDraftRef.current = null;
+        } else if (token === request.current && !activeJobRef.current) {
+          setSending(false);
+        }
+      }
+      if (token !== request.current || quoteStale) {
+        releasePendingSubmit?.();
+        return;
+      }
       const preview = message || '[发送了图片/附件]';
       // Capture full draft BEFORE clearing inputs so early terminal failures can restore it.
       optimisticDraftRef.current = { content: preview, images, texts, refProjectIds: refs, quoteRef };
       const resolvedScope = res.scopeId || scopeForRequest;
       if (sendQuote) quoteJobTrackerRef.current.register(res.jobId, `${accountKey}|${resolvedScope}`, submitContext.generation);
+      releasePendingSubmit?.();
       if (sendQuote?.source) recordQuoteSourceMeta(sendQuote.source, submitContext.generation, `job:${res.jobId}`);
       if (override?.failedTempId) setFailedDrafts((prev) => prev.filter((x) => x.tempId === failedId));
       if (withAttachments && !fromRetry) {
@@ -1508,6 +1543,7 @@ export function AssistantPanel() {
       });
       setSending(true);
     } catch (err) {
+      releasePendingSubmit?.();
       if (token !== request.current || (Boolean(sendQuote) && !isQuoteContextCurrent(submitContext, quoteSendContextRef.current))) return;
       // 来源无法确认（服务端 422）：中性提示、保留/回填可编辑问题，严禁静默去掉引用自动重发
       const unverified = resolveQuoteSourceUnverified(err, message);
@@ -1573,6 +1609,7 @@ export function AssistantPanel() {
         setRefProjectIds([]);
       }
     } finally {
+      releasePendingSubmit?.();
       if (token === request.current) { submittingScopeRef.current = null; submittingQuotedRef.current = false; }
     }
   };

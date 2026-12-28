@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { QuotableText } from '../components/QuotableText';
 import { VoiceTextarea } from '../components/VoiceInput';
 import type { NoteItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
@@ -40,7 +41,12 @@ export function NotesView() {
   const [editCategory, setEditCategory] = useState(NOTE_CATEGORIES[0]!);
   const [editProjectId, setEditProjectId] = useState('');
 
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+  const hasNonEmptySelection = () => {
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+  };
 
   /** V2.5 exact 5 categories; keep legacy category strings reachable in filters. */
   const filterCategories = useMemo(() => {
@@ -99,12 +105,14 @@ export function NotesView() {
 
   const renderNote = (n: NoteItem) => {
     const isEditing = editingNoteId === n.id;
+    const proj = n.project_id ? projectById.get(n.project_id) : undefined;
     const projName = n.project_id ? projectMap.get(n.project_id) : '';
     const time = n.created_at ? n.created_at.slice(11, 16) : '';
     return (
       <article
         key={n.id}
         data-entity-id={n.id}
+        data-quote-boundary="true"
         className={`note-card${highlightedId === n.id ? ' pulse-highlight' : ''}`}
       >
         {isEditing ? (
@@ -182,11 +190,27 @@ export function NotesView() {
                 <button
                   type="button"
                   className="task-proj-ref"
+                  data-quote-boundary="true"
                   title={`打开项目：${projName}`}
-                  onClick={() => openProject(n.project_id as string)}
+                  onClick={() => {
+                    if (hasNonEmptySelection()) return;
+                    openProject(n.project_id as string);
+                  }}
                 >
                   <i className={projDotClass(n.project_id)} aria-hidden="true" />
-                  <span>{projName}</span>
+                  {proj ? (
+                    <QuotableText
+                      entityType="project"
+                      entityId={proj.id}
+                      projectId={proj.id}
+                      field="name"
+                      version={proj.version}
+                    >
+                      {projName}
+                    </QuotableText>
+                  ) : (
+                    <span>{projName}</span>
+                  )}
                 </button>
               ) : (
                 <span className="muted small">{n.project_id ? projName || '未命名项目' : '常规笔记'}</span>
@@ -232,7 +256,17 @@ export function NotesView() {
                 </button>
               </div>
             </div>
-            <div className="note-text note-stream-body">{n.content}</div>
+            <QuotableText
+              as="div"
+              className="note-text note-stream-body"
+              entityType="note"
+              entityId={n.id}
+              projectId={n.project_id ?? null}
+              field="content"
+              version={n.version}
+            >
+              {n.content}
+            </QuotableText>
           </>
         )}
       </article>

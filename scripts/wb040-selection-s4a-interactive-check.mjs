@@ -221,6 +221,12 @@ async function main() {
       }
     });
     let failNext503 = false;
+    let post202Gate = null;
+    let releasePost202Fn = null;
+    const armPost202Delay = () => {
+      post202Gate = new Promise((r) => { releasePost202Fn = r; });
+      return () => { const fn = releasePost202Fn; releasePost202Fn = null; post202Gate = null; fn?.(); };
+    };
     const postAttempts = [];
     await page.route(/\/api\/ai\/jobs$/, async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
@@ -228,6 +234,13 @@ async function main() {
       if (failNext503) {
         failNext503 = false;
         return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, code: 'offline', error: '模拟 503 通道异常' }) });
+      }
+      if (post202Gate) {
+        const gate = post202Gate;
+        post202Gate = null;
+        const response = await route.fetch();
+        await gate;
+        return route.fulfill({ response });
       }
       return route.continue();
     });
@@ -275,10 +288,10 @@ async function main() {
     await sleep(350);
     const checks = [];
     const check = async (name, fn) => {
-      clearDelay(); activeMockEnabled = false; failNext503 = false;
+      clearDelay(); activeMockEnabled = false; failNext503 = false; releasePost202Fn?.(); releasePost202Fn = null; post202Gate = null;
       try { await fn(); checks.push({ name, ok: true }); console.log(`[wb040-s4a] PASS ${name}`); }
       catch (err) { checks.push({ name, ok: false, error: err instanceof Error ? err.message : String(err) }); console.log(`[wb040-s4a] FAIL ${name}: ${err instanceof Error ? err.message : err}`); }
-      finally { releaseRelay(); }
+      finally { releasePost202Fn?.(); releasePost202Fn = null; post202Gate = null; releaseRelay(); }
     };
     // 1a. 全局 -> 项目：旧全局历史/活动任务延迟 150ms，新项目立即返回
     await check('scope-switch-history-active-old-global-delayed', async () => {
@@ -465,6 +478,52 @@ async function main() {
       releaseRelay();
       await page.locator('.chat-bubble').filter({ hasText: 'P1-2-PLAIN-FINAL-REPLY' }).first().waitFor({ state: 'visible', timeout: 6000 });
       if (postAttempts.length - postsBefore !== 1) throw new Error(`expected 1 plain chat POST, saw ${postAttempts.length - postsBefore}`);
+    });
+    // 9. 片 4b 延迟 202 竞态回归（覆盖「改来源→前台恢复→晚到 202」与「前台恢复→改来源→晚到 202」）
+    await check('s4b-delayed-202-race-both-orders', async () => {
+      // Order A: 改来源 -> 前台恢复 -> 回环先完成 -> 晚到 202（不得显示过期回复或重绑进度）
+      await reloadHome(); await openQuoteFromTask();
+      const receivedA = relayReceived.length;
+      const markerA = 'S4B-DELAYED-202-ORDER-A';
+      nextReplySpec = () => ({ text: markerA, hold: true });
+      const release202A = armPost202Delay();
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('S4B-延迟202-顺序A');
+      await page.locator('.assistant-send').first().click();
+      await waitRelayReceive(receivedA, 'delayed-202 order A');
+      await editNormTaskAndSave();
+      await sleep(250);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await sleep(350);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('order A: stale job adopted on visibilitychange before 202');
+      releaseRelay();
+      await sleep(600);
+      release202A();
+      await sleep(600);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await sleep(350);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('order A: progress appeared after late 202');
+      if ((await page.locator('.assistant-pane').innerText()).includes(markerA)) throw new Error(`order A: stale reply leaked into pane: ${markerA}`);
+      // Order B: 前台恢复 -> 改来源 -> 晚到 202 -> 回环完成（不得卡进行中且不得显示过期回复）
+      await reloadHome(); await openQuoteFromTask();
+      const receivedB = relayReceived.length;
+      const markerB = 'S4B-DELAYED-202-ORDER-B';
+      nextReplySpec = () => ({ text: markerB, hold: true });
+      const release202B = armPost202Delay();
+      await page.locator('textarea[aria-label="向助手提问"]').first().fill('S4B-延迟202-顺序B');
+      await page.locator('.assistant-send').first().click();
+      await waitRelayReceive(receivedB, 'delayed-202 order B');
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await sleep(350);
+      await editNormTaskAndSave();
+      await sleep(300);
+      release202B();
+      releaseRelay();
+      await sleep(700);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await sleep(350);
+      if ((await page.locator('.chat-job-progress').count()) !== 0) throw new Error('order B: stuck in progress after late 202');
+      if (await page.locator('.assistant-send').first().isDisabled()) throw new Error('order B: send button stuck disabled');
+      if ((await page.locator('.assistant-pane').innerText()).includes(markerB)) throw new Error(`order B: stale reply leaked into pane: ${markerB}`);
     });
     results.checks = checks;
     results.summary = { total: checks.length, passed: checks.filter((c) => c.ok).length, failed: checks.filter((c) => !c.ok).length, pageErrors: results.pageErrors.length };

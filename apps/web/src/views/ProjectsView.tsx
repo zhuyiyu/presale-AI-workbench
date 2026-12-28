@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_FLOWS,
   getDefaultStageTemplateEntries,
@@ -9,6 +9,7 @@ import type { StageTemplateEntry } from '@workbench/shared';
 import { IosSwitch } from '../components/IosSwitch';
 import { DocumentVersionModal } from '../components/DocumentVersionModal';
 import { ProjectBriefDrawer } from '../components/ProjectBriefDrawer';
+import { QuotableText } from '../components/QuotableText';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { VoiceTextarea } from '../components/VoiceInput';
 import { apiFetch, todayYmdLocal } from '../lib/api';
@@ -38,6 +39,43 @@ interface StageTemplateEditorState {
   builtinKey?: string;
   name: string;
   stages: string[];
+}
+
+function useSelectionDragGuard(): () => boolean {
+  const dragRef = useRef(false);
+  const downRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      dragRef.current = false;
+      downRef.current = { x: e.clientX, y: e.clientY };
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!downRef.current) return;
+      if (Math.hypot(e.clientX - downRef.current.x, e.clientY - downRef.current.y) > 4) {
+        dragRef.current = true;
+      }
+    };
+    const onUp = () => {
+      downRef.current = null;
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+    };
+  }, []);
+  return () => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return true;
+    if (dragRef.current) {
+      dragRef.current = false;
+      return true;
+    }
+    return false;
+  };
 }
 
 const RISK_VALUES = ['低', '中', '高', '紧急'];
@@ -227,6 +265,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
 
   const canShareProjects = features.projectSharing && capabilities.shareProjects;
   const today = todayYmdLocal();
+  const isSelectionDragClick = useSelectionDragGuard();
   const reminders = (settings.reminders as Record<string, number> | undefined) ?? {};
   const staleDays = Number(reminders.staleDays ?? 7);
 
@@ -1201,6 +1240,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           key={t.id}
           data-entity-id={t.id}
           data-task-id={t.id}
+          data-quote-boundary="true"
           className={rowClass}
           onPointerEnter={(e) => {
             if (e.pointerType === 'mouse') setHoveredTaskId(t.id);
@@ -1224,8 +1264,26 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           />
           <div className="task-main">
             <div className="task-title-line">
-              <span className="task-title clickable-title" onClick={() => setEditingTask(t)}>
-                {t.title || '未命名任务'}
+              <span
+                className="task-title clickable-title"
+                onClick={() => {
+                  if (isSelectionDragClick()) return;
+                  setEditingTask(t);
+                }}
+              >
+                {t.title ? (
+                  <QuotableText
+                    entityType="task"
+                    entityId={t.id}
+                    projectId={t.project_id ?? null}
+                    field="title"
+                    version={t.version}
+                  >
+                    {t.title}
+                  </QuotableText>
+                ) : (
+                  '未命名任务'
+                )}
               </span>
               {t.priority === '高' && !done ? (
                 <span className="task-flag task-flag-high">高</span>
@@ -1385,8 +1443,20 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         </div>
 
         <div className="toolbar">
-          <div className="toolbar-group muted small detail-meta">
-            <span>{selectedProject.client || '未填写客户'}</span>
+          <div className="toolbar-group muted small detail-meta" data-quote-boundary="true">
+            {selectedProject.client ? (
+              <QuotableText
+                entityType="project"
+                entityId={selectedProject.id}
+                projectId={selectedProject.id}
+                field="client"
+                version={selectedProject.version}
+              >
+                {selectedProject.client}
+              </QuotableText>
+            ) : (
+              <span>未填写客户</span>
+            )}
             <span>更新于 {shortDate(selectedProject.updated_at || selectedProject.created_at, today)}</span>
           </div>
           <div className="toolbar-group small muted">
@@ -1902,8 +1972,32 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
       <article
         key={p.id}
         data-entity-id={p.id}
+        data-quote-boundary="true"
         data-tone={tone}
         draggable={draggable}
+        onMouseOver={
+          draggable
+            ? (e) => {
+                const target = e.target as HTMLElement | null;
+                e.currentTarget.draggable = !Boolean(target?.closest('[data-quote-body]'));
+              }
+            : undefined
+        }
+        onMouseLeave={
+          draggable
+            ? (e) => {
+                e.currentTarget.draggable = draggable;
+              }
+            : undefined
+        }
+        onMouseDown={
+          draggable
+            ? (e) => {
+                const target = e.target as HTMLElement | null;
+                e.currentTarget.draggable = !Boolean(target?.closest('[data-quote-body]'));
+              }
+            : undefined
+        }
         onDragStart={
           draggable
             ? (e) => {
@@ -1924,10 +2018,39 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         className={`kanban-card tone-${tone}${draggingId === p.id ? ' dragging' : ''}${
           highlightedId === p.id ? ' pulse-highlight' : ''
         }`}
-        onClick={() => setSelectedProjectId(p.id)}
+        onClick={() => {
+          if (isSelectionDragClick()) return;
+          setSelectedProjectId(p.id);
+        }}
       >
-        <div className="kanban-card-title">{p.name || '未命名项目'}</div>
-        {p.client ? <div className="kanban-card-client">{p.client}</div> : null}
+        <div className="kanban-card-title">
+          {p.name ? (
+            <QuotableText
+              entityType="project"
+              entityId={p.id}
+              projectId={p.id}
+              field="name"
+              version={p.version}
+            >
+              {p.name}
+            </QuotableText>
+          ) : (
+            '未命名项目'
+          )}
+        </div>
+        {p.client ? (
+          <div className="kanban-card-client">
+            <QuotableText
+              entityType="project"
+              entityId={p.id}
+              projectId={p.id}
+              field="client"
+              version={p.version}
+            >
+              {p.client}
+            </QuotableText>
+          </div>
+        ) : null}
         <div className="kanban-card-meta">
           {p.risk ? <span className={`badge ${riskBadgeClass(p.risk)}`}>{p.risk}</span> : null}
           {waiting ? <span className="badge badge-waiting">等待反馈</span> : null}
@@ -1940,7 +2063,29 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           {archived ? <span className="badge badge-muted">已归档</span> : null}
         </div>
         <div className="kanban-card-progress">
-          {p.progress_summary || p.next_step || '暂无进展描述'}
+          {p.progress_summary ? (
+            <QuotableText
+              entityType="project"
+              entityId={p.id}
+              projectId={p.id}
+              field="progress_summary"
+              version={p.version}
+            >
+              {p.progress_summary}
+            </QuotableText>
+          ) : p.next_step ? (
+            <QuotableText
+              entityType="project"
+              entityId={p.id}
+              projectId={p.id}
+              field="next_step"
+              version={p.version}
+            >
+              {p.next_step}
+            </QuotableText>
+          ) : (
+            '暂无进展描述'
+          )}
         </div>
       </article>
     );
@@ -1956,23 +2101,50 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
     const bidDue = projectBidDue(p);
     const nextFollow = projectFollowUp(p);
     const followOverdue = Boolean(nextFollow && nextFollow < today && waiting);
-    const progressText = p.progress_summary || p.next_step || '暂无进展描述';
     return (
       <tr
         key={p.id}
         data-entity-id={p.id}
+        data-quote-boundary="true"
         className={`hover-host${highlightedId === p.id ? ' pulse-highlight' : ''}`}
       >
         <td>
           <button
             type="button"
             className="task-group-link project-link"
-            onClick={() => setSelectedProjectId(p.id)}
+            onClick={() => {
+              if (isSelectionDragClick()) return;
+              setSelectedProjectId(p.id);
+            }}
           >
-            {p.name || '未命名项目'}
+            {p.name ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="name"
+                version={p.version}
+              >
+                {p.name}
+              </QuotableText>
+            ) : (
+              '未命名项目'
+            )}
           </button>
           <div className="muted small cell-sub cell-sub-flex">
-            <span>{p.client || '未填写客户'}</span>
+            {p.client ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="client"
+                version={p.version}
+              >
+                {p.client}
+              </QuotableText>
+            ) : (
+              <span>未填写客户</span>
+            )}
             {archived ? <span className="badge badge-muted">已归档</span> : null}
             {p.ai_scope_policy === 'isolated' ? (
               <span className="badge badge-muted">隐私隔离</span>
@@ -2017,9 +2189,44 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           </div>
         </td>
         <td className="cell-progress">
-          <div>{progressText}</div>
+          <div>
+            {p.progress_summary ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="progress_summary"
+                version={p.version}
+              >
+                {p.progress_summary}
+              </QuotableText>
+            ) : p.next_step ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="next_step"
+                version={p.version}
+              >
+                {p.next_step}
+              </QuotableText>
+            ) : (
+              '暂无进展描述'
+            )}
+          </div>
           {p.next_step && p.progress_summary ? (
-            <div className="muted small cell-sub">下一步：{p.next_step}</div>
+            <div className="muted small cell-sub">
+              下一步：
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="next_step"
+                version={p.version}
+              >
+                {p.next_step}
+              </QuotableText>
+            </div>
           ) : null}
         </td>
         <td>
@@ -2086,19 +2293,51 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
     const followOverdue = Boolean(nextFollow && nextFollow < today && waiting);
     const openTaskCount = openTaskCountByProject.get(p.id) ?? 0;
     return (
-      <article key={p.id} className="card card-pad project-mobile-card" data-entity-id={p.id}>
+      <article
+        key={p.id}
+        className="card card-pad project-mobile-card"
+        data-entity-id={p.id}
+        data-quote-boundary="true"
+      >
         <div className="project-mobile-head">
           <button
             type="button"
             className="project-mobile-name"
-            onClick={() => setSelectedProjectId(p.id)}
+            onClick={() => {
+              if (isSelectionDragClick()) return;
+              setSelectedProjectId(p.id);
+            }}
           >
-            {p.name || '未命名项目'}
+            {p.name ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="name"
+                version={p.version}
+              >
+                {p.name}
+              </QuotableText>
+            ) : (
+              '未命名项目'
+            )}
           </button>
           <span className="badge badge-muted">{p.stage || '待确认'}</span>
         </div>
         <div className="project-mobile-meta">
-          <span>{p.client || '未填写客户'}</span>
+          {p.client ? (
+            <QuotableText
+              entityType="project"
+              entityId={p.id}
+              projectId={p.id}
+              field="client"
+              version={p.version}
+            >
+              {p.client}
+            </QuotableText>
+          ) : (
+            <span>未填写客户</span>
+          )}
           <span>{p.type || '未分类'}</span>
           {p.ai_scope_policy === 'isolated' ? (
             <span className="badge badge-muted">隐私隔离</span>
@@ -2123,9 +2362,42 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         </div>
         {p.progress_summary || p.next_step ? (
           <div className="project-mobile-progress">
-            <div>{p.progress_summary || p.next_step}</div>
+            <div>
+              {p.progress_summary ? (
+                <QuotableText
+                  entityType="project"
+                  entityId={p.id}
+                  projectId={p.id}
+                  field="progress_summary"
+                  version={p.version}
+                >
+                  {p.progress_summary}
+                </QuotableText>
+              ) : (
+                <QuotableText
+                  entityType="project"
+                  entityId={p.id}
+                  projectId={p.id}
+                  field="next_step"
+                  version={p.version}
+                >
+                  {p.next_step}
+                </QuotableText>
+              )}
+            </div>
             {p.progress_summary && p.next_step ? (
-              <div className="muted small">下一步：{p.next_step}</div>
+              <div className="muted small">
+                下一步：
+                <QuotableText
+                  entityType="project"
+                  entityId={p.id}
+                  projectId={p.id}
+                  field="next_step"
+                  version={p.version}
+                >
+                  {p.next_step}
+                </QuotableText>
+              </div>
             ) : null}
           </div>
         ) : null}

@@ -203,6 +203,8 @@ async function main() {
     isoTask: 'ISO-TASK-LIST-777001', isoNote: 'ISO-NOTE-777002', isoProject: '隔离项目ISO-PRJ-777000',
     isoProgress: 'SUMMARY-iso-ABCDE123456789', isoMulti: 'ISOMULTI777777', normTask: 'NORM-TASK-777009',
     normEvent: 'NORM-EVENT-777010', normLoc: 'NORM-LOC-777011', normNote: 'NORM-EVENT-NOTE-777012',
+    normPlainNote: 'NORM-PLAIN-NOTE-777013', normProject: '普通项目NORM-PRJ-777008',
+    normProgress: 'SUMMARY-norm-XYZ987654321', isoClient: '合成隔离客户', normClient: '合成普通客户',
   };
   const accountA = { username: 'wb040_alpha', password: 'SyntheticPass!040' };
   const accountB = { username: 'wb040_beta', password: 'SyntheticPass!040' };
@@ -246,14 +248,15 @@ async function main() {
     insertUser.run(userIdA, accountA.username, '合成测试甲', hashPassword(accountA.password), 'super_admin', moduleFlags, aiPolicy, ts, ts);
     insertUser.run(userIdB, accountB.username, '合成测试乙', hashPassword(accountB.password), 'member', moduleFlags, aiPolicy, ts, ts);
     const seed = (q, ...p) => db.prepare(q).run(...p);
-    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_iso', ?, ?, '合成隔离客户', ?, '隔离项目下一步', 'active', 'private', 'isolated', ?, ?)`, userIdA, M.isoProject, M.isoProgress, ts, ts);
-    seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm', ?, '普通项目NORM-PRJ-777008', '合成普通客户', 'SUMMARY-norm-XYZ987654321', '普通项目下一步', 'active', 'shared', 'normal', ?, ?)`, userIdA, ts, ts);
+    seed(`INSERT INTO projects (id, owner_id, name, client, type, stage, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_iso', ?, ?, ?, '通用项目', '方案编制', ?, '隔离项目下一步', 'active', 'private', 'isolated', ?, ?)`, userIdA, M.isoProject, M.isoClient, M.isoProgress, ts, ts);
+    seed(`INSERT INTO projects (id, owner_id, name, client, type, stage, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm', ?, ?, ?, '通用项目', '方案编制', ?, '普通项目下一步', 'active', 'shared', 'normal', ?, ?)`, userIdA, M.normProject, M.normClient, M.normProgress, ts, ts);
     seed(`INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('p_norm', ?, 'viewer', ?)`, userIdB, ts);
     seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_iso_list', ?, 'p_iso', ?, 'todo', '高', ?, ?, ?, ?)`, userIdA, M.isoTask, TODAY, TODAY, ts, ts);
     seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_norm_list', ?, 'p_norm', ?, 'todo', '中', ?, ?, ?, ?)`, userIdA, M.normTask, TODAY, TODAY, ts, ts);
     seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, all_day, created_at, updated_at) VALUES ('e_iso_allday', ?, 'p_iso', ?, ?, ?, 1, ?, ?)`, userIdA, M.isoMulti, TODAY, DAY2, ts, ts);
     seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, location, note, created_at, updated_at) VALUES ('e_norm_today', ?, 'p_norm', ?, ?, ?, '09:00', '10:00', 0, ?, ?, ?, ?)`, userIdA, M.normEvent, TODAY, TODAY, M.normLoc, M.normNote, ts, ts);
     seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_iso', ?, 'p_iso', '其他', ?, 0, ?, ?)`, userIdA, M.isoNote, ts, ts);
+    seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_norm_plain', ?, NULL, '其他', ?, 0, ?, ?)`, userIdA, M.normPlainNote, ts, ts);
     db.close();
     // 2) 重启绑定合成账号甲为 relay owner，启动回环助手。
     serverProc.kill('SIGTERM');
@@ -357,8 +360,50 @@ async function main() {
         prepare: async () => goView('今日聚焦'),
         target: quoteTarget(M.normLoc, '.timeline-item [data-quote-entity-type="event"]', 'today-timeline-location'),
       },
-      { id: 'notes', label: '随手记内容', marker: M.isoNote, isolated: true, prepare: async () => goView('随手记'), target: textTarget(M.isoNote, 'note-text') },
-      { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, prepare: async () => goView('项目'), target: textTarget(M.isoProgress, 'project-progress') },
+      { id: 'notes', label: '随手记内容', marker: M.isoNote, isolated: true, prepare: async () => goView('随手记'), target: quoteTarget(M.isoNote, '.note-card [data-quote-entity-type="note"]', 'note-text') },
+      { id: 'notes-normal-plain', label: '无项目普通随手记对照', marker: M.normPlainNote, isolated: false, expectedSourcePrefix: 'note:n_norm_plain@', prepare: async () => goView('随手记'), target: quoteTarget(M.normPlainNote, '.note-card [data-quote-entity-type="note"]', 'note-normal-plain') },
+      { id: 'projects-list', label: '项目列表进展文字', marker: M.isoProgress, isolated: true, dragNoDetail: true, prepare: async () => goView('项目'), target: quoteTarget(M.isoProgress, 'tr [data-quote-entity-type="project"]', 'project-progress') },
+      { id: 'projects-list-normal', label: '项目列表普通进展对照', marker: M.normProgress, isolated: false, dragNoDetail: true, expectedSourcePrefix: 'project:p_norm@', prepare: async () => goView('项目'), target: quoteTarget(M.normProgress, 'tr [data-quote-entity-type="project"]', 'project-progress-normal') },
+      {
+        id: 'project-detail-isolated', label: '项目详情隔离项目信息', marker: M.isoClient, isolated: true,
+        prepare: async () => {
+          await goView('项目');
+          await page.locator('.project-link').filter({ hasText: M.isoProject }).first().click();
+          await page.locator('.detail-hero').first().waitFor({ state: 'visible', timeout: 5000 });
+          await sleep(300);
+        },
+        target: quoteTarget(M.isoClient, '.detail-meta [data-quote-entity-type="project"]', 'project-detail-client'),
+      },
+      {
+        id: 'project-detail-subtask-isolated', label: '项目详情隔离任务子对象', marker: M.isoTask, isolated: true, dragNoEdit: true,
+        prepare: async () => {
+          await goView('项目');
+          await page.locator('.project-link').filter({ hasText: M.isoProject }).first().click();
+          await page.locator('.detail-hero').first().waitFor({ state: 'visible', timeout: 5000 });
+          await sleep(300);
+        },
+        target: quoteTarget(M.isoTask, '.task-row [data-quote-entity-type="task"]', 'project-detail-subtask-iso'),
+      },
+      {
+        id: 'project-detail-subtask-normal', label: '项目详情普通任务子对象对照', marker: M.normTask, isolated: false, dragNoEdit: true, expectedSourcePrefix: 'task:t_norm_list@',
+        prepare: async () => {
+          await goView('项目');
+          await page.locator('.project-link').filter({ hasText: M.normProject }).first().click();
+          await page.locator('.detail-hero').first().waitFor({ state: 'visible', timeout: 5000 });
+          await sleep(300);
+        },
+        target: quoteTarget(M.normTask, '.task-row [data-quote-entity-type="task"]', 'project-detail-subtask-norm'),
+      },
+      {
+        id: 'board-client-isolated', label: '阶段看板隔离客户文字', marker: M.isoClient, isolated: true, dragNoDetail: true,
+        prepare: async () => goView('阶段看板'),
+        target: quoteTarget(M.isoClient, '.kanban-card-client [data-quote-entity-type="project"]', 'board-client-iso'),
+      },
+      {
+        id: 'board-client-normal', label: '阶段看板普通客户文字对照', marker: M.normClient, isolated: false, dragNoDetail: true, expectedSourcePrefix: 'project:p_norm@',
+        prepare: async () => goView('阶段看板'),
+        target: quoteTarget(M.normClient, '.kanban-card-client [data-quote-entity-type="project"]', 'board-client-norm'),
+      },
       { id: 'control-normal-task', label: '普通任务对照', marker: M.normTask, isolated: false, dragNoEdit: true, prepare: async () => goView('全部任务'), target: textTarget(M.normTask, 'normal-task-title', true) },
     ];
     async function runCell(scenario, entry) {
@@ -384,6 +429,11 @@ async function main() {
       cell.editModalOpened = (await page.locator('.modal-backdrop[role="dialog"]').count()) > 0;
       if (selected && cell.editModalOpened && scenario.dragNoEdit) {
         cell.status = 'fail-drag-opened-editor';
+        results.cells.push(cell);
+        return cell;
+      }
+      if (selected && scenario.dragNoDetail && (await page.locator('.detail-hero').count()) > 0) {
+        cell.status = 'fail-drag-opened-detail';
         results.cells.push(cell);
         return cell;
       }
@@ -450,7 +500,8 @@ async function main() {
         const receiptText = newReceipts.flatMap((r) => (Array.isArray(r.messages) ? r.messages : []))
           .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
         cell.receiptHasSelected = selected.length >= 2 && receiptText.includes(selected);
-        cell.receiptHasVerifiedSource = /（来源：(task|event|note|project):[^@\s]+@\d+#[a-z_]+）/.test(receiptText);
+        const hasSourceTag = /（来源：(task|event|note|project):[^@\s]+@\d+#[a-z_]+）/.test(receiptText);
+        cell.receiptHasVerifiedSource = hasSourceTag && (!scenario.expectedSourcePrefix || receiptText.includes(`（来源：${scenario.expectedSourcePrefix}`));
         cell.status = evaluateNormalCell(cell);
       }
       results.cells.push(cell);

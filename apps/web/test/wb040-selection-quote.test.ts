@@ -412,3 +412,48 @@ test('wb040-s4a r2 (P1-2): 来源版本监听按持有者同寿命释放，且�
   assert.ok(readSrc('store/useWorkbenchStore.tsx').includes('releaseQuoteSourceMeta'), 'store 须导出按身份释放来源跟踪的能力');
   assert.ok(readSrc('components/AssistantPanel.tsx').includes('releaseQuoteSourceMeta(') && readSrc('components/AssistantPanel.tsx').includes('hasQuote'), '终态/取消/替换须释放来源且引用失效须区分 hasQuote');
 });
+test('wb040-s4b: 延迟 202 窗口内跟踪未决带引用提交，暂缓无 ID /jobs/active 误收养并在晚到 202 失效时清理 activeJob', async () => {
+  const mod = await import('../src/components/AssistantPanel');
+  const tracker = mod.createQuoteJobTracker();
+  assert.equal(typeof tracker.beginPendingSubmit, 'function', 'tracker 须导出 beginPendingSubmit');
+  assert.equal(typeof tracker.hasPendingSubmit, 'function', 'tracker 须导出 hasPendingSubmit');
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), false);
+  const release1 = tracker.beginPendingSubmit('u1|1|global');
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), true, '未决带引用提交期间同作用域须标记 pending');
+  assert.equal(tracker.hasPendingSubmit('u1|1|project:p1'), false, '其他作用域不得受牵连');
+  tracker.invalidateForScope('u1|1|global', null);
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), true, '202 返回前发生来源失效时，pending 占位须保持至 202 结束');
+  const release2 = tracker.beginPendingSubmit('u1|1|global');
+  release1();
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), true, '存在另一笔未决提交时仍须保持 pending');
+  release1();
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), true, '重复释放须幂等');
+  release2();
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), false, '全部未决提交结束后解除暂缓');
+  const release3 = tracker.beginPendingSubmit('u1|1|global');
+  tracker.clearAll();
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), false, '切号 clearAll 须清空未决提交');
+  release3();
+  assert.equal(tracker.hasPendingSubmit('u1|1|global'), false);
+  const panel = readSrc('components/AssistantPanel.tsx');
+  assert.ok(panel.includes('beginPendingSubmit('), 'submitMessage 须登记未决带引用提交');
+  assert.ok(panel.split('hasPendingSubmit(').length - 1 >= 2, '初始恢复与前台/重连无 ID /jobs/active 均须检查 hasPendingSubmit');
+  assert.ok(panel.includes('activeJobRef.current?.jobId === res.jobId'), '晚到 202 判定失效时若 activeJob 指向该 jobId 须一并清理');
+});
+test('wb040-s4b: 随手记、项目列表、项目详情与阶段看板显式登记正文并加边界，拖选保护、子对象隔离且无隔离标志', () => {
+  const notes = readSrc('views/NotesView.tsx');
+  const projects = readSrc('views/ProjectsView.tsx');
+  for (const [name, src] of [['NotesView', notes], ['ProjectsView', projects]] as const) {
+    assert.ok(src.includes('data-quote-boundary'), `${name} 卡片/行须加 data-quote-boundary`);
+    assert.ok(!src.includes('data-quote-isolated'), `${name} 不得写 data-quote-isolated`);
+    assert.ok(src.includes('quoteBodyAttrs') || src.includes('QuotableText'), `${name} 须显式登记正文`);
+    assert.ok(src.includes('getSelection'), `${name} 拖选点击保护须读取选区`);
+  }
+  assert.ok(/entityType[=:]\s*['"]note['"]/.test(notes) && /field[=:]\s*['"]content['"]/.test(notes), 'NotesView 须登记 note.content');
+  assert.ok(notes.includes('projectId={n.project_id ?? null}') || notes.includes('projectId: n.project_id ?? null'), 'NotesView 须支持无项目普通随手记');
+  assert.ok(/entityType[=:]\s*['"]project['"]/.test(notes) && /field[=:]\s*['"]name['"]/.test(notes), 'NotesView 关联项目名须按 project.name 单独登记');
+  for (const field of ['name', 'client', 'progress_summary', 'next_step']) {
+    assert.ok(new RegExp(`field[=:]\\s*['"]${field}['"]`).test(projects), `ProjectsView 缺少 project.${field}`);
+  }
+  assert.ok(/entityType[=:]\s*['"]task['"]/.test(projects) && /field[=:]\s*['"]title['"]/.test(projects), 'ProjectsView 详情内子任务须显式按 task.title 登记');
+});
