@@ -136,12 +136,15 @@ export function ReviewView() {
     setAssistantDraftPrefill,
     setFocusedEntity,
     reviewLocateTarget,
+    consumeReviewLocateTarget,
   } = useWorkbench();
   const today = todayYmdLocal();
 
   const [mode, setMode] = useState<ReviewMode>('week');
   const [offset, setOffset] = useState(0);
-  const [locateHighlight, setLocateHighlight] = useState(false);
+  const [locateHighlightNonce, setLocateHighlightNonce] = useState<number | null>(null);
+  const locateHighlight = locateHighlightNonce !== null;
+  const consumedLocateNonceRef = useRef<number | null>(null);
   const [savedMarkdown, setSavedMarkdown] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [docVersion, setDocVersion] = useState(0);
@@ -158,7 +161,8 @@ export function ReviewView() {
   const periodWord = mode === 'week' ? '周' : '月';
 
   useEffect(() => {
-    if (!reviewLocateTarget) return;
+    if (!reviewLocateTarget || consumedLocateNonceRef.current === reviewLocateTarget.nonce) return;
+    consumedLocateNonceRef.current = reviewLocateTarget.nonce;
     if (reviewLocateTarget.mode === 'week' && reviewLocateTarget.dateYmd) {
       setMode('week');
       setOffset(Math.round(daysBetween(mondayOf(today), reviewLocateTarget.dateYmd) / 7));
@@ -168,16 +172,21 @@ export function ReviewView() {
       setMode('month');
       setOffset((y || 1970) * 12 + (m || 1) - ((ty || 1970) * 12 + (tm || 1)));
     }
-    setLocateHighlight(true);
+    setLocateHighlightNonce(reviewLocateTarget.nonce);
+    consumeReviewLocateTarget(reviewLocateTarget.nonce);
+  }, [reviewLocateTarget, today, consumeReviewLocateTarget]);
+
+  useEffect(() => {
+    if (locateHighlightNonce === null) return;
     const scrollTimer = window.setTimeout(() => {
       document.querySelector('.review-period-nav')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 80);
-    const clearTimer = window.setTimeout(() => setLocateHighlight(false), 2400);
+    const clearTimer = window.setTimeout(() => setLocateHighlightNonce(null), 2400);
     return () => {
       window.clearTimeout(scrollTimer);
       window.clearTimeout(clearTimer);
     };
-  }, [reviewLocateTarget, today]);
+  }, [locateHighlightNonce]);
 
   const reminders = (settings.reminders as Record<string, unknown> | undefined) ?? {};
   const staleDays = Number(reminders.staleDays ?? 7);

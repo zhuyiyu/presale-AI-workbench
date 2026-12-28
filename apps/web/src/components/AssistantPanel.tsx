@@ -593,6 +593,23 @@ function failureReason(error: unknown) {
   return '操作未完成，请刷新核对后重试';
 }
 
+export function resolveAssistantScopeProjectId(
+  scopeMode: 'global' | 'project',
+  selectedProjectId: string | null,
+  preservedProjectId: string | null
+): string | null {
+  return scopeMode === 'project' ? (selectedProjectId ?? preservedProjectId) : selectedProjectId;
+}
+
+export function resolveAssistantEffectiveScopeId(
+  scopeMode: 'global' | 'project',
+  selectedProjectId: string | null,
+  preservedProjectId: string | null
+): string {
+  const pid = resolveAssistantScopeProjectId(scopeMode, selectedProjectId, preservedProjectId);
+  return scopeMode === 'project' && pid ? `project:${pid}` : 'global';
+}
+
 export function AssistantPanel() {
   const {
     activeView,
@@ -600,6 +617,8 @@ export function AssistantPanel() {
     selectedProjectId,
     assistantScopeMode: scopeMode,
     setAssistantScopeMode: setScopeMode,
+    preservedAssistantProjectId,
+    clearPreservedAssistantProject,
     projects,
     inbox: pending,
     actor,
@@ -675,8 +694,8 @@ export function AssistantPanel() {
   const plusWrapRef = useRef<HTMLDivElement | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
 
-  const effectiveScopeId =
-    scopeMode === 'project' && selectedProjectId ? `project:${selectedProjectId}` : 'global';
+  const scopeProjectId = resolveAssistantScopeProjectId(scopeMode, selectedProjectId, preservedAssistantProjectId);
+  const effectiveScopeId = resolveAssistantEffectiveScopeId(scopeMode, selectedProjectId, preservedAssistantProjectId);
   const chatEnabled = actor?.aiPolicy?.chat !== false;
   const viewLabel = VIEW_LABELS[activeView] ?? activeView;
   const normalizedSubLabel = viewSubLabel.trim();
@@ -720,6 +739,9 @@ export function AssistantPanel() {
   const liveInbox = useRef(inbox);
   React.useLayoutEffect(() => { liveInbox.current = inbox; }, [inbox]);
   React.useLayoutEffect(() => {
+    setScopeMode('global');
+  }, [actor?.userId, accountGeneration]);
+  React.useLayoutEffect(() => {
     const isInitialMount = !hasMountedScopeRef.current;
     hasMountedScopeRef.current = true;
     const accountChanged = prevAccountKeyRef.current !== accountKey; prevAccountKeyRef.current = accountKey;
@@ -752,7 +774,7 @@ export function AssistantPanel() {
     historyLoadSeqRef.current += 1;
     recoveryRef.current?.reset();
     return () => { generation.current++; request.current++; historyRequestRef.current++; activeRequestRef.current++; };
-  }, [accountKey, selectedProjectId, effectiveScopeId]);
+  }, [actor?.userId, accountGeneration, effectiveScopeId]);
 
   // 引用发送上下文：账号/会话/视图/项目/业务焦点/代次绑定；统一代次变化即清提示并丢弃晚到回调。
   const quoteSendContext = useMemo<PanelQuoteContext>(() => ({ userId: actor?.userId ?? null, accountGeneration, scopeId: effectiveScopeId, view: activeView, projectId: selectedProjectId, focusedEntityKey: focusedEntity ? `${focusedEntity.type}:${focusedEntity.id}` : null, generation: quoteContextGeneration }), [actor?.userId, accountGeneration, effectiveScopeId, activeView, selectedProjectId, focusedEntity, quoteContextGeneration]);
@@ -783,8 +805,8 @@ export function AssistantPanel() {
   }, [quoteApplySeq]);
 
   const currentProject = useMemo(
-    () => projects.find((p) => p.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId]
+    () => projects.find((p) => p.id === scopeProjectId) ?? null,
+    [projects, scopeProjectId]
   );
 
   const referenceableProjects = useMemo(
@@ -801,8 +823,8 @@ export function AssistantPanel() {
 
   // Fall back to global scope when the project selection disappears
   useEffect(() => {
-    if (scopeMode === 'project' && !selectedProjectId) setScopeMode('global');
-  }, [scopeMode, selectedProjectId]);
+    if (scopeMode === 'project' && !scopeProjectId) setScopeMode('global');
+  }, [scopeMode, scopeProjectId]);
 
   // Sync draft prefill from Notes "交给 AI" or Calendar "交给右侧助手拆解"
   useEffect(() => {
@@ -867,7 +889,7 @@ export function AssistantPanel() {
     return () => {
       active = false;
     };
-  }, [effectiveScopeId, actor?.userId, accountGeneration, selectedProjectId, chatEnabled]);
+  }, [effectiveScopeId, actor?.userId, accountGeneration, chatEnabled]);
 
   const adoptJobFromView = useCallback((job: AiJobPublicView, scopeId: string): boolean => {
     if (job.status !== 'queued' && job.status !== 'running') return false;
@@ -1176,7 +1198,7 @@ export function AssistantPanel() {
     return () => {
       disposed = true;
     };
-  }, [actor?.userId, chatEnabled, effectiveScopeId, selectedProjectId, accountGeneration, adoptJobFromView]);
+  }, [actor?.userId, chatEnabled, effectiveScopeId, accountGeneration, adoptJobFromView]);
 
   // Subscribe to live AI job SSE events + reconnect + visibilitychange targeted lookup.
   useEffect(() => {
@@ -1305,6 +1327,7 @@ export function AssistantPanel() {
     if (!assistantFocusRound) return;
     setRound(null);
     setScopeMode('global');
+    clearPreservedAssistantProject();
     setPendingCollapsed(false);
     setShowEarlierPending(false);
     setShowAllPending(true);
@@ -2236,15 +2259,22 @@ export function AssistantPanel() {
           <button
             type="button"
             className="assistant-scope-btn"
-            disabled={!selectedProjectId}
+            disabled={!scopeProjectId}
             title={
-              selectedProjectId
+              scopeProjectId
                 ? `点击切换会话范围${currentProject ? ` · ${currentProject.name}` : ''}`
                 : '选中项目后可切换为项目会话'
             }
-            onClick={() => setScopeMode((m) => (m === 'global' ? 'project' : 'global'))}
+            onClick={() => {
+              if (scopeMode === 'project') {
+                setScopeMode('global');
+                if (!selectedProjectId) clearPreservedAssistantProject();
+              } else if (selectedProjectId) {
+                setScopeMode('project');
+              }
+            }}
           >
-            {scopeMode === 'project' && selectedProjectId ? '项目会话' : '全局会话'}
+            {scopeMode === 'project' && scopeProjectId ? '项目会话' : '全局会话'}
           </button>
           <span
             className={`assistant-status-text${channelOnline ? ' is-online' : ' is-offline'}`}

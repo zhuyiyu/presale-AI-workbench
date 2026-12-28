@@ -268,6 +268,8 @@ interface WorkbenchContextValue {
   setViewSubLabel: (label: string) => void;
   selectedProjectId: string | null;
   setSelectedProjectId: (id: string | null) => void;
+  preservedAssistantProjectId: string | null;
+  clearPreservedAssistantProject: () => void;
   focusedEntity: FocusedEntityRef | null;
   setFocusedEntity: (ref: FocusedEntityRef | null) => void;
   calendarRange: CalendarRangeRef | null;
@@ -300,6 +302,7 @@ interface WorkbenchContextValue {
   setAssistantAutoSend: (text: string) => void;
   highlightedId: string | null;
   reviewLocateTarget: ReviewLocateTarget | null;
+  consumeReviewLocateTarget: (nonce: number) => void;
   focusLocateTarget: FocusLocateTarget | null;
   locateEntity: (entityType: string, entityId?: string, projectId?: string | null) => void;
   subscribeAiJobEvent: (
@@ -451,7 +454,17 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [capabilities, setCapabilities] = useState<ActorCapabilities>(DEFAULT_CAPABILITIES);
   const [activeView, setActiveViewRaw] = useState<ViewId>(initialViewFromPath);
   const [viewSubLabel, setViewSubLabel] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectIdRaw] = useState<string | null>(null);
+  const selectedProjectIdRef = useRef<string | null>(null);
+  selectedProjectIdRef.current = selectedProjectId;
+  const [preservedAssistantProjectId, setPreservedAssistantProjectId] = useState<string | null>(null);
+  const preserveAssistantProjectRef = useRef(false);
+  const setSelectedProjectId = useCallback((id: string | null) => {
+    selectedProjectIdRef.current = id;
+    setSelectedProjectIdRaw(id);
+    setPreservedAssistantProjectId(null);
+  }, []);
+  const clearPreservedAssistantProject = useCallback(() => setPreservedAssistantProjectId(null), []);
   const [assistantScopeMode, setAssistantScopeMode] = useState<'global' | 'project'>('global');
   const [focusedEntity, setFocusedEntity] = useState<FocusedEntityRef | null>(null);
   const [calendarRange, setCalendarRange] = useState<CalendarRangeRef | null>(null);
@@ -469,6 +482,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [assistantAutoSend, setAssistantAutoSend] = useState('');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [reviewLocateTarget, setReviewLocateTarget] = useState<ReviewLocateTarget | null>(null);
+  const consumeReviewLocateTarget = useCallback((nonce: number) => {
+    setReviewLocateTarget((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
   const [focusLocateTarget, setFocusLocateTarget] = useState<FocusLocateTarget | null>(null);
   const locateNonceRef = useRef(0);
 
@@ -593,7 +609,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setReviewEditMode(false);
     }
     if (view !== 'projects') {
-      setSelectedProjectId(null);
+      const preserve = preserveAssistantProjectRef.current;
+      preserveAssistantProjectRef.current = false;
+      const leavingProjectId = selectedProjectIdRef.current;
+      setPreservedAssistantProjectId((prev) => (preserve ? (leavingProjectId ?? prev) : null));
+      selectedProjectIdRef.current = null;
+      setSelectedProjectIdRaw(null);
+    } else {
+      preserveAssistantProjectRef.current = false;
+      setPreservedAssistantProjectId(null);
     }
     setFocusedEntity(null);
     setMobileSidebarOpen(false);
@@ -826,9 +850,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setAssistantAutoSend('');
     setFocusedEntity(null);
     setHighlightedId(null);
+    setReviewLocateTarget(null);
+    setFocusLocateTarget(null);
     setAssistantFocusRound(null);
     setSelectedProjectId(null);
     setAssistantScopeMode('global');
+    setPreservedAssistantProjectId(null);
     setGlobalModal(null);
     setToasts([]);
     loadedSlicesRef.current.clear();
@@ -1618,6 +1645,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         entityType === 'review' ||
         (entityType === 'document' && parseReviewLocateTarget(docReviewKey).mode !== null);
       const focusTaskId = entityType === 'focus' ? resolveFocusLocateTaskId(targetId) : null;
+      const preserveDesktopScope = typeof window === 'undefined' || window.innerWidth > 1000;
 
       if (entityType === 'project') {
         setActiveView('projects');
@@ -1629,9 +1657,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       } else if (entityType === 'event') {
         setActiveView('calendar');
       } else if (isReview) {
+        preserveAssistantProjectRef.current = preserveDesktopScope;
         setActiveView('review');
         setReviewLocateTarget({ ...parseReviewLocateTarget(docReviewKey), nonce: ++locateNonceRef.current });
       } else if (entityType === 'focus') {
+        preserveAssistantProjectRef.current = preserveDesktopScope;
         setActiveView('today');
         setFocusLocateTarget({ taskId: focusTaskId, nonce: ++locateNonceRef.current });
       } else if (entityType === 'document' && projectId) {
@@ -1705,6 +1735,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSelectedProjectId,
       assistantScopeMode,
       setAssistantScopeMode,
+      preservedAssistantProjectId,
+      clearPreservedAssistantProject,
       focusedEntity,
       setFocusedEntity,
       calendarRange,
@@ -1733,6 +1765,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setAssistantAutoSend,
       highlightedId,
       reviewLocateTarget,
+      consumeReviewLocateTarget,
       focusLocateTarget,
       locateEntity,
       subscribeAiJobEvent,
@@ -1805,7 +1838,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       viewSubLabel,
       setViewSubLabel,
       selectedProjectId,
+      setSelectedProjectId,
       assistantScopeMode,
+      preservedAssistantProjectId,
+      clearPreservedAssistantProject,
       focusedEntity,
       calendarRange,
       assistantOpen,
@@ -1825,6 +1861,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       assistantAutoSend,
       highlightedId,
       reviewLocateTarget,
+      consumeReviewLocateTarget,
       focusLocateTarget,
       locateEntity,
       subscribeAiJobEvent,

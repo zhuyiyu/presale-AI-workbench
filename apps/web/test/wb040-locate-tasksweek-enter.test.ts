@@ -119,3 +119,21 @@ test('AI-LOCATE-01 视图消费定位锚点且全程 0 inline style，复盘「�
     assert.ok(!/\bstyle\s*=/.test(readSrc(rel)), `${rel} must have 0 inline style`);
   }
 });
+
+test('AI-LOCATE-01 R2: 桌面端从项目详情定位 review/focus 保留助手会话与草稿，且复盘定位按 nonce 一次性消费', () => {
+  const resolvePid = pick<(m: 'global' | 'project', s: string | null, p: string | null) => string | null>(panelMod, 'resolveAssistantScopeProjectId');
+  const resolveScope = pick<(m: 'global' | 'project', s: string | null, p: string | null) => string>(panelMod, 'resolveAssistantEffectiveScopeId');
+  assert.equal(resolvePid('project', null, 'proj'), 'proj');
+  assert.equal(resolveScope('project', null, 'proj'), 'project:proj');
+  assert.equal(resolvePid('global', null, 'proj'), null);
+  assert.equal(resolveScope('global', null, 'proj'), 'global');
+  assert.equal(resolveScope('project', 'proj2', 'proj'), 'project:proj2');
+  assert.equal(resolveScope('project', null, null), 'global');
+  const panelSrc = readSrc('components/AssistantPanel.tsx');
+  assert.ok(panelSrc.includes('[actor?.userId, accountGeneration, effectiveScopeId]'));
+  assert.ok(!panelSrc.includes('[actor?.userId, accountGeneration, selectedProjectId, effectiveScopeId]'));
+  assert.ok(panelSrc.includes("setScopeMode('global');\n  }, [actor?.userId, accountGeneration])"));
+  const storeSrc = readSrc('store/useWorkbenchStore.tsx');
+  assert.ok(storeSrc.includes('preserveAssistantProjectRef') && storeSrc.includes('consumeReviewLocateTarget'));
+  assert.ok(readSrc('views/ReviewView.tsx').includes('consumeReviewLocateTarget(reviewLocateTarget.nonce)'));
+});
