@@ -132,11 +132,24 @@ export function cancelOverwriteConfirm(state: DocumentEditorState): DocumentEdit
   return { ...state, pendingOverwriteConfirm: false };
 }
 
-export function resolveConflictByAdoptingServer(state: DocumentEditorState): DocumentEditorState {
+export function syncDocumentHistory(
+  state: DocumentEditorState,
+  history: DocumentVersionHistoryItem[]
+): DocumentEditorState {
+  if (!history.length) return state;
+  return { ...state, history: sortVersionHistoryDesc(history) };
+}
+
+export function resolveConflictByAdoptingServer(
+  state: DocumentEditorState,
+  history?: DocumentVersionHistoryItem[]
+): DocumentEditorState {
   if (!state.conflict) return state;
+  const nextHistory = history ? sortVersionHistoryDesc(history) : state.history;
   return {
     ...state, version: state.conflict.serverVersion,
     serverMarkdown: state.conflict.serverMarkdown, draft: state.conflict.serverMarkdown,
+    history: nextHistory,
     conflict: null, pendingOverwriteConfirm: false, preview: false, unsavedNotice: false, localReplaced: true,
   };
 }
@@ -144,7 +157,8 @@ export function resolveConflictByAdoptingServer(state: DocumentEditorState): Doc
 export function applySavedDocument(
   state: DocumentEditorState,
   saved: SavedDocumentPayload,
-  history?: DocumentVersionHistoryItem[]
+  history?: DocumentVersionHistoryItem[],
+  submittedDraft?: string
 ): DocumentEditorState {
   const nextHistory =
     history && history.length
@@ -153,8 +167,11 @@ export function applySavedDocument(
           { version: saved.version, markdown: saved.markdown, created_at: '' },
           ...state.history.filter((item) => item.version !== saved.version),
         ]);
+  const hasNewerDraft = submittedDraft !== undefined && state.draft !== submittedDraft;
   return {
-    ...state, version: saved.version, serverMarkdown: saved.markdown, draft: saved.markdown, history: nextHistory,
-    conflict: null, pendingOverwriteConfirm: false, preview: false, unsavedNotice: false, localReplaced: false,
+    ...state, version: saved.version, serverMarkdown: saved.markdown,
+    draft: hasNewerDraft ? state.draft : saved.markdown, history: nextHistory,
+    conflict: null, pendingOverwriteConfirm: false, preview: hasNewerDraft ? state.preview : false,
+    unsavedNotice: hasNewerDraft, localReplaced: false,
   };
 }

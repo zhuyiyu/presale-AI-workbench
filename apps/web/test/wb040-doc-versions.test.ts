@@ -105,3 +105,60 @@ test('DOC-VER UI: titles, history list, conflict two columns and three actions w
   const projectsSrc = readSrc('views/ProjectsView.tsx');
   assert.ok(projectsSrc.includes('DocumentVersionModal') && projectsSrc.includes('task-doc-btn'));
 });
+
+test('DOC-VER R2: in-flight edits survive normal and conflict save; history load disabled while saving', () => {
+  const base = createDocumentEditorState({
+    projectId: 'p1', taskId: 't1', document: { version: 2, markdown: '# 当前 v2' }, history,
+  });
+  const sentDraft = markDraft(base, '项目sent');
+  const typedDuringSave = markDraft(sentDraft, '项目sent more');
+  const savedNormal = applySavedDocument(
+    typedDuringSave,
+    { version: 3, markdown: '项目sent' },
+    [{ version: 3, markdown: '项目sent', created_at: '2026-12-28T11:00:00.000Z' }, ...history],
+    '项目sent'
+  );
+  assert.deepEqual(
+    [savedNormal.version, savedNormal.serverMarkdown, savedNormal.draft, savedNormal.unsavedNotice, savedNormal.history.map((h) => h.version)],
+    [3, '项目sent', '项目sent more', true, [3, 2, 1]]
+  );
+  const unchanged = applySavedDocument(sentDraft, { version: 3, markdown: '项目sent' }, undefined, '项目sent');
+  assert.deepEqual([unchanged.draft, unchanged.unsavedNotice], ['项目sent', false]);
+
+  const conflictState = beginDocumentConflict(markDraft(base, 'LOCAL_EDIT'), { version: 3, markdown: 'SERVER_V3' });
+  const merged = buildMergeBothMarkdown(conflictState.conflict!);
+  const typedDuringConflict = markDraft(conflictState, 'LOCAL_EDIT more');
+  const savedConflict = applySavedDocument(
+    typedDuringConflict,
+    { version: 4, markdown: merged },
+    [{ version: 4, markdown: merged }, ...history],
+    'LOCAL_EDIT'
+  );
+  assert.deepEqual(
+    [savedConflict.version, savedConflict.serverMarkdown, savedConflict.draft, savedConflict.conflict, savedConflict.unsavedNotice],
+    [4, merged, 'LOCAL_EDIT more', null, true]
+  );
+
+  const savingHtml = renderToStaticMarkup(React.createElement(DocumentVersionModalView, {
+    projectName: '隔离项目', taskId: 't1', taskTitle: '子任务甲', state: base, loading: false, error: '', saving: true,
+    onDraftChange: () => {}, onTogglePreview: () => {}, onSave: () => {}, onLoadVersion: () => {},
+    onAdoptServer: () => {}, onMergeBoth: () => {}, onRequestOverwrite: () => {}, onCancelOverwrite: () => {},
+    onConfirmOverwrite: () => {}, onClose: () => {},
+  }));
+  assert.match(savingHtml, /disabled=""[^>]*>载入编辑区<\/button>/);
+  assert.equal(savingHtml.includes('style='), false);
+});
+
+test('DOC-VER R2: adopting server version refreshes history with latest server version', () => {
+  const base = createDocumentEditorState({
+    projectId: 'p1', taskId: 't1', document: { version: 1, markdown: '# 旧稿 v1' }, history: [history[0]],
+  });
+  const conflictState = beginDocumentConflict(markDraft(base, 'LOCAL_EDIT'), { version: 3, markdown: 'SERVER_V3' });
+  const adopted = resolveConflictByAdoptingServer(conflictState, [
+    { version: 3, markdown: 'SERVER_V3', created_at: '2026-12-28T11:00:00.000Z' }, ...history,
+  ]);
+  assert.deepEqual(
+    [adopted.version, adopted.draft, adopted.conflict, adopted.localReplaced, adopted.history.map((h) => h.version)],
+    [3, 'SERVER_V3', null, true, [3, 2, 1]]
+  );
+});

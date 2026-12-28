@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { DocumentConflictError, fetchProjectDocument, saveProjectDocument } from '../lib/api';
 import {
   applySavedDocument,
@@ -12,6 +12,7 @@ import {
   markDraft,
   requestOverwriteConfirm,
   resolveConflictByAdoptingServer,
+  syncDocumentHistory,
   toggleDocumentPreview,
   type DocumentEditorState,
 } from '../lib/document-versions';
@@ -101,7 +102,7 @@ export function DocumentVersionModalView(props: DocumentVersionModalViewProps) {
                 <div className="doc-alert doc-alert-info">已采用服务器版本，本地修改已被替换（未产生新版本）。</div>
               ) : null}
               {state.unsavedNotice ? (
-                <div className="doc-alert doc-alert-info">已载入历史版本到编辑区：当前为未保存草稿，需手动点击「保存新版本」才会生成新版本。</div>
+                <div className="doc-alert doc-alert-info">当前为未保存草稿，需手动点击「保存新版本」才会生成新版本。</div>
               ) : null}
 
               <div className="doc-toolbar">
@@ -138,7 +139,7 @@ export function DocumentVersionModalView(props: DocumentVersionModalViewProps) {
                     <div className="history-head">
                       <strong>{formatVersionLabel(item.version)}</strong>
                       <span className="muted small">{formatVersionTime(item.created_at)}</span>
-                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => props.onLoadVersion(item.version)}>载入编辑区</button>
+                      <button type="button" className="btn btn-sm btn-ghost" disabled={saving} onClick={() => props.onLoadVersion(item.version)}>载入编辑区</button>
                     </div>
                     <details>
                       <summary>查看内容</summary>
@@ -176,9 +177,11 @@ export function DocumentVersionModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const activeRef = useRef(true);
 
   useEffect(() => {
     let active = true;
+    activeRef.current = true;
     setLoading(true);
     setError('');
     setState(null);
@@ -200,7 +203,7 @@ export function DocumentVersionModal({
         setError(`加载文档失败：${err instanceof Error ? err.message : String(err)}`);
         setLoading(false);
       });
-    return () => { active = false; };
+    return () => { active = false; activeRef.current = false; };
   }, [projectId, taskId]);
 
   const toast = (message: string, tone: ToastTone = 'info') => onToast?.(message, tone);
@@ -208,12 +211,13 @@ export function DocumentVersionModal({
 
   const saveConflictChoice = async (mode: 'merge' | 'overwrite', snapshot: DocumentEditorState) => {
     if (!snapshot.conflict || saving) return;
+    const submittedDraft = snapshot.draft;
     const payload = buildConflictSavePayload(snapshot.conflict, target, mode);
     setSaving(true);
     setError('');
     try {
       const res = await saveProjectDocument(payload);
-      setState((prev) => (prev ? applySavedDocument(prev, res.document, res.history) : prev));
+      setState((prev) => (prev ? applySavedDocument(prev, res.document, res.history, submittedDraft) : prev));
       toast(
         mode === 'merge'
           ? `已保留双方内容并保存为 ${formatVersionLabel(res.document.version)}`
@@ -222,7 +226,11 @@ export function DocumentVersionModal({
       );
     } catch (err: unknown) {
       if (err instanceof DocumentConflictError) {
-        setState((prev) => (prev ? beginDocumentConflict({ ...prev, draft: payload.markdown }, err.serverDocument) : prev));
+        setState((prev) => {
+          if (!prev) return prev;
+          const nextBase = prev.draft === submittedDraft ? { ...prev, draft: payload.markdown } : prev;
+          return beginDocumentConflict(nextBase, err.serverDocument);
+        });
         toast('检测到版本冲突，尚未覆盖服务器版本', 'warning');
       } else {
         const message = `保存文档失败：${err instanceof Error ? err.message : String(err)}`;
@@ -236,16 +244,17 @@ export function DocumentVersionModal({
 
   const saveNewDraft = async () => {
     if (!state || saving || state.conflict) return;
+    const submittedDraft = state.draft;
     setSaving(true);
     setError('');
     try {
       const res = await saveProjectDocument({
         projectId,
         ...(taskId ? { taskId } : {}),
-        markdown: state.draft,
+        markdown: submittedDraft,
         baseVersion: state.version,
       });
-      setState((prev) => (prev ? applySavedDocument(prev, res.document, res.history) : prev));
+      setState((prev) => (prev ? applySavedDocument(prev, res.document, res.history, submittedDraft) : prev));
       toast(`文档已保存为 ${formatVersionLabel(res.document.version)}`, 'success');
     } catch (err: unknown) {
       if (err instanceof DocumentConflictError) {
@@ -274,13 +283,28 @@ export function DocumentVersionModal({
       onTogglePreview={() => setState((prev) => (prev ? toggleDocumentPreview(prev) : prev))}
       onSave={() => void saveNewDraft()}
       onLoadVersion={(version) => {
+        if (saving) return;
         setState((prev) => (prev ? loadVersionIntoDraft(prev, version) : prev));
         toast(`已载入 v${version} 到编辑区（未保存草稿，点击「保存新版本」才会生成新版本）`, 'info');
       }}
       onAdoptServer={() => {
-        if (!state?.conflict) return;
-        setState((prev) => (prev ? resolveConflictByAdoptingServer(prev) : prev));
+        if (!state?.conflict || saving) return;
+        const { serverVersion, serverMarkdown } = state.conflict;
+        setState((prev) => {
+          if (!prev?.conflict) return prev;
+          const nextHistory = [
+            { version: serverVersion, markdown: serverMarkdown, created_at: '' },
+            ...prev.history.filter((item) => item.version !== serverVersion),
+          ];
+          return resolveConflictByAdoptingServer(prev, nextHistory);
+        });
         toast('已采用服务器版本，本地修改已被替换（未产生新版本）', 'info');
+        void fetchProjectDocument(projectId, taskId)
+          .then((doc) => {
+            if (!activeRef.current) return;
+            setState((prev) => (prev ? syncDocumentHistory(prev, doc.history ?? []) : prev));
+          })
+          .catch(() => {});
       }}
       onMergeBoth={() => state && void saveConflictChoice('merge', state)}
       onRequestOverwrite={() => setState((prev) => (prev ? requestOverwriteConfirm(prev) : prev))}
