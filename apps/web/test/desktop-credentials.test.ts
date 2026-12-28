@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clearLocalAgentProgram,
+  clearPairingToken,
+  loadPairingToken,
+  pickLocalAgentProgram,
+  resolveDesktopModeInfo,
+  runLocalAgentProgramAction,
+  savePairingToken,
+} from '../src/lib/desktop';
+import {
+  loadWidgetConnectionAsync,
+  saveWidgetConnectionAsync,
+  WIDGET_PAIRING_VERSION_KEY,
+  type PairingCredentialBackend,
+} from '../src/lib/offline/sync-queue';
+
+function memStorage() {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (k: string) => (data.has(k) ? data.get(k)! : null),
+    setItem: (k: string, v: string) => { data.set(k, v); },
+    removeItem: (k: string) => { data.delete(k); },
+  };
+}
+
+function fakeCred(initial: string | null = null) {
+  let token: string | null = initial;
+  let failSave: string | null = null;
+  const calls: string[] = [];
+  const backend: PairingCredentialBackend = {
+    async savePairingToken(_u, t) { calls.push('save'); if (failSave) return { ok: false, error: failSave }; token = t; return { ok: true }; },
+    async loadPairingToken() { calls.push('load'); return { ok: true, token }; },
+    async clearPairingToken() { calls.push('clear'); token = null; return { ok: true }; },
+  };
+  return { backend, calls, getToken: () => token, setFailSave: (m: string | null) => { failSave = m; } };
+}
+
+function connEntry(storage: ReturnType<typeof memStorage>): Record<string, unknown> | null {
+  for (const [k, v] of storage.data.entries()) {
+    if (k === WIDGET_PAIRING_VERSION_KEY) continue;
+    try { const p = JSON.parse(v) as Record<string, unknown>; if (p && typeof p === 'object' && 'serverUrl' in p) return p; } catch { /* skip */ }
+  }
+  return null;
+}
+
+test('cloud-thin uses credential store and stores only serverUrl in localStorage', async () => {
+  const storage = memStorage();
+  const fake = fakeCred();
+  const saved = await saveWidgetConnectionAsync({ serverUrl: 'https://wb.example.com///', token: 'wba_secret_123' }, { useCredentialStore: true, credentialStore: fake.backend, storage });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(JSON.parse(fake.getToken()!), { v: 1, serverUrl: 'https://wb.example.com', token: 'wba_secret_123' });
+  assert.deepEqual(connEntry(storage), { serverUrl: 'https://wb.example.com' });
+  for (const val of storage.data.values()) assert.equal(val.includes('wba_secret_123'), false);
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: fake.backend, storage });
+  assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token }, { serverUrl: 'https://wb.example.com', token: 'wba_secret_123' });
+});
+
+test('browser mode continues using localStorage without touching credential store', async () => {
+  const storage = memStorage();
+  const fake = fakeCred('unused');
+  const saved = await saveWidgetConnectionAsync({ serverUrl: 'https://browser.example.com/', token: 'wba_browser_1' }, { useCredentialStore: false, credentialStore: fake.backend, storage });
+  assert.equal(saved.ok, true);
+  assert.equal(fake.calls.length, 0);
+  assert.deepEqual(connEntry(storage), { serverUrl: 'https://browser.example.com', token: 'wba_browser_1' });
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: false, credentialStore: fake.backend, storage });
+  assert.deepEqual(loaded, { serverUrl: 'https://browser.example.com', token: 'wba_browser_1' });
+  assert.equal(fake.calls.length, 0);
+});
+
+test('migration deletes legacy token only after credential store write succeeds', async () => {
+  const storage = memStorage();
+  await saveWidgetConnectionAsync({ serverUrl: 'https://migrate.example.com', token: 'wba_legacy_1' }, { useCredentialStore: false, storage });
+  const failFake = fakeCred(null);
+  failFake.setFailSave('凭据库不可用');
+  const failed = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: failFake.backend, storage });
+  assert.equal(failed.migrated, undefined);
+  assert.equal(failed.error, '凭据库不可用');
+  assert.equal(connEntry(storage)?.token, 'wba_legacy_1');
+  const okFake = fakeCred(null);
+  const ok = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: okFake.backend, storage });
+  assert.equal(ok.migrated, true);
+  assert.deepEqual(JSON.parse(okFake.getToken()!), { v: 1, serverUrl: 'https://migrate.example.com', token: 'wba_legacy_1' });
+  assert.deepEqual(connEntry(storage), { serverUrl: 'https://migrate.example.com' });
+});
+
+test('credential store write failure errors without persisting plaintext token', async () => {
+  const storage = memStorage();
+  const fake = fakeCred(null);
+  fake.setFailSave('系统凭据库写入失败');
+  const res = await saveWidgetConnectionAsync({ serverUrl: 'https://wb.example.com', token: 'wba_must_not_leak' }, { useCredentialStore: true, credentialStore: fake.backend, storage });
+  assert.equal(res.ok, false);
+  assert.equal(res.error, '系统凭据库写入失败');
+  assert.equal(storage.data.size, 0);
+});
+
+test('pickLocalAgentProgram omits paths from request and response and stays silent on cancel', async () => {
+  const captured: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+  const res = await pickLocalAgentProgram('cli_claude', async (cmd, args) => {
+    captured.push({ cmd, args });
+    return { displayName: 'claude', executablePath: 'C:\\Users\\demo\\claude.exe', path: 'C:\\Users\\demo\\claude.exe' };
+  });
+  assert.deepEqual(captured, [{ cmd: 'pick_local_agent_program', args: { driverId: 'cli_claude' } }]);
+  assert.deepEqual(res, { status: 'picked', displayName: 'claude' });
+  assert.equal(JSON.stringify(res).includes('Users'), false);
+  assert.equal(JSON.stringify(captured).includes('Users'), false);
+  assert.deepEqual(await pickLocalAgentProgram('cli_codex', async () => null), { status: 'cancelled' });
+});
+
+test('clearLocalAgentProgram and pairing IPC wrappers propagate outcomes', async () => {
+  assert.deepEqual(await clearLocalAgentProgram('cli_opencode', async (cmd, args) => {
+    assert.equal(cmd, 'clear_local_agent_program');
+    assert.deepEqual(args, { driverId: 'cli_opencode' });
+    return null;
+  }), { ok: true });
+  assert.deepEqual(await savePairingToken('https://wb.example.com', 'wba_tok', async (cmd, args) => {
+    assert.equal(cmd, 'save_pairing_token');
+    assert.deepEqual(args, { serverUrl: 'https://wb.example.com', token: 'wba_tok' });
+    return null;
+  }), { ok: true });
+  assert.deepEqual(await loadPairingToken(async (cmd) => { assert.equal(cmd, 'load_pairing_token'); return 'wba_tok'; }), { ok: true, token: 'wba_tok' });
+  assert.deepEqual(await clearPairingToken(async (cmd) => { assert.equal(cmd, 'clear_pairing_token'); return null; }), { ok: true });
+});
+
+function failSetStorage(base: ReturnType<typeof memStorage>, shouldFail: (key: string) => boolean) {
+  return {
+    getItem: (k: string) => base.getItem(k),
+    setItem: (k: string, v: string) => { if (shouldFail(k)) throw new Error('storage write failed'); base.setItem(k, v); },
+    removeItem: (k: string) => { base.removeItem(k); },
+  };
+}
+
+test('migration does not report migrated when storage rejects cleanup, retries later, and detects conflict or read error', async () => {
+  const storage = memStorage();
+  await saveWidgetConnectionAsync({ serverUrl: 'https://m.example.com', token: 'wba_mig_1' }, { useCredentialStore: false, storage });
+  const cred = fakeCred(null);
+  let blockWrite = true;
+  const guardedStorage = failSetStorage(storage, () => blockWrite);
+  const first = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage: guardedStorage });
+  assert.notEqual(first.migrated, true);
+  assert.ok(first.error);
+  assert.equal(connEntry(storage)?.token, 'wba_mig_1');
+
+  blockWrite = false;
+  const retried = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage: guardedStorage });
+  assert.equal(retried.migrated, true);
+  assert.equal(retried.error, undefined);
+  assert.deepEqual(connEntry(storage), { serverUrl: 'https://m.example.com' });
+
+  await saveWidgetConnectionAsync({ serverUrl: 'https://m.example.com', token: 'wba_local_other' }, { useCredentialStore: false, storage });
+  const conflict = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.equal(conflict.conflict, true);
+  assert.equal(conflict.token, '');
+  assert.ok(conflict.error?.includes('重新配对'));
+
+  const badStorage = { getItem: () => '{broken json', setItem: () => {}, removeItem: () => {} };
+  const badRes = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage: badStorage });
+  assert.ok(badRes.error);
+  assert.equal(badRes.serverUrl, '');
+  assert.equal(badRes.token, '');
+});
+
+test('switching A to B restores A on local write failure and reports unavailable if restore fails', async () => {
+  const storage = memStorage();
+  const cred = fakeCred(null);
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: 'https://a.example.com', token: 'wba_a' }, { useCredentialStore: true, credentialStore: cred.backend, storage })).ok, true);
+
+  const failConnStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+  const switched = await saveWidgetConnectionAsync({ serverUrl: 'https://b.example.com', token: 'wba_b' }, { useCredentialStore: true, credentialStore: cred.backend, storage: failConnStorage });
+  assert.equal(switched.ok, false);
+  const reloaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.deepEqual({ serverUrl: reloaded.serverUrl, token: reloaded.token }, { serverUrl: 'https://a.example.com', token: 'wba_a' });
+
+  const cleared = await saveWidgetConnectionAsync({ serverUrl: '', token: '' }, { useCredentialStore: true, credentialStore: cred.backend, storage: failConnStorage });
+  assert.equal(cleared.ok, false);
+  const afterClearFail = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.deepEqual({ serverUrl: afterClearFail.serverUrl, token: afterClearFail.token }, { serverUrl: 'https://a.example.com', token: 'wba_a' });
+
+  let saveCalls = 0;
+  const failRestoreCred: PairingCredentialBackend = {
+    ...cred.backend,
+    async savePairingToken(u, t) {
+      saveCalls += 1;
+      if (saveCalls === 2) return { ok: false, error: '凭据库恢复失败' };
+      return cred.backend.savePairingToken(u, t);
+    },
+  };
+  const broken = await saveWidgetConnectionAsync({ serverUrl: 'https://b.example.com', token: 'wba_b' }, { useCredentialStore: true, credentialStore: failRestoreCred, storage: failConnStorage });
+  assert.equal(broken.ok, false);
+  assert.equal(broken.pairingUnavailable, true);
+  assert.ok(broken.error?.includes('配对不可用'));
+});
+
+test('version write failure rolls back both local config and credential store to A', async () => {
+  const storage = memStorage();
+  const cred = fakeCred(null);
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: 'https://a.example.com', token: 'wba_a' }, { useCredentialStore: true, credentialStore: cred.backend, storage })).ok, true);
+  const failVersionStorage = failSetStorage(storage, (k) => k === WIDGET_PAIRING_VERSION_KEY);
+  const res = await saveWidgetConnectionAsync({ serverUrl: 'https://b.example.com', token: 'wba_b' }, { useCredentialStore: true, credentialStore: cred.backend, storage: failVersionStorage });
+  assert.equal(res.ok, false);
+  const reloaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.deepEqual({ serverUrl: reloaded.serverUrl, token: reloaded.token }, { serverUrl: 'https://a.example.com', token: 'wba_a' });
+});
+
+test('resolveDesktopModeInfo fails without web fallback on IPC error and succeeds on retry', async () => {
+  const failed = await resolveDesktopModeInfo(async () => { throw new Error('ipc down'); });
+  assert.equal(failed.ok, false);
+  const invalid = await resolveDesktopModeInfo(async () => ({ mode: 'invalid' }));
+  assert.equal(invalid.ok, false);
+  const ok = await resolveDesktopModeInfo(async () => ({ mode: 'cloud-thin', standaloneUrl: null, handshakeSecret: null }));
+  assert.deepEqual(ok, { ok: true, info: { mode: 'cloud-thin', standaloneUrl: null, handshakeSecret: null } });
+});
+
+test('runLocalAgentProgramAction reports refresh failure after pick/clear and ignores stale account switch', async () => {
+  const pickedFailed = await runLocalAgentProgramAction(
+    async () => ({ completed: true }),
+    async () => 'failed'
+  );
+  assert.equal(pickedFailed.error, '操作已完成，状态刷新失败，请重试');
+  const stale = await runLocalAgentProgramAction(
+    async () => ({ completed: true }),
+    async () => 'stale'
+  );
+  assert.equal(stale.error, '');
+});
+
+test('empty string local pairing record returns format error without credential', async () => {
+  const cred = fakeCred(JSON.stringify({ v: 1, serverUrl: 'https://a.example.com', token: 'wba_a' }));
+  const emptyStorage = { getItem: () => '', setItem: () => {}, removeItem: () => {} };
+  const res = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage: emptyStorage });
+  assert.equal(res.serverUrl, '');
+  assert.equal(res.token, '');
+  assert.equal(res.error, '本地配对配置格式异常，请重新配对');
+});
+
+test('double failure switching A to B reloads as conflict with empty token', async () => {
+  const storage = memStorage();
+  const cred = fakeCred(null);
+  await saveWidgetConnectionAsync({ serverUrl: 'https://a.example.com', token: 'wba_a' }, { useCredentialStore: true, credentialStore: cred.backend, storage });
+  const failConn = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+  let saves = 0;
+  const failRestore: PairingCredentialBackend = {
+    ...cred.backend,
+    async savePairingToken(u, t) {
+      saves += 1;
+      if (saves === 2) return { ok: false, error: '恢复失败' };
+      return cred.backend.savePairingToken(u, t);
+    },
+  };
+  const failed = await saveWidgetConnectionAsync({ serverUrl: 'https://b.example.com', token: 'wba_b' }, { useCredentialStore: true, credentialStore: failRestore, storage: failConn });
+  assert.equal(failed.pairingUnavailable, true);
+  const reloaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.equal(reloaded.conflict, true);
+  assert.equal(reloaded.serverUrl, '');
+  assert.equal(reloaded.token, '');
+});
+
+test('bound credential with mismatched serverUrl returns conflict', async () => {
+  const storage = memStorage();
+  await saveWidgetConnectionAsync({ serverUrl: 'https://a.example.com/', token: '' }, { useCredentialStore: false, storage });
+  const cred = fakeCred(JSON.stringify({ v: 1, serverUrl: 'https://b.example.com', token: 'wba_b' }));
+  const res = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.equal(res.conflict, true);
+  assert.equal(res.serverUrl, '');
+  assert.equal(res.token, '');
+  assert.equal(res.error, '配对信息不一致，请重新配对');
+});
+
+test('normal bound save and reload returns exact serverUrl and token', async () => {
+  const storage = memStorage();
+  const cred = fakeCred(null);
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: 'https://ok.example.com/', token: 'wba_ok' }, { useCredentialStore: true, credentialStore: cred.backend, storage })).ok, true);
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token }, { serverUrl: 'https://ok.example.com', token: 'wba_ok' });
+});
+
+test('migrated legacy token is written to credential store in bound format', async () => {
+  const storage = memStorage();
+  await saveWidgetConnectionAsync({ serverUrl: 'https://leg.example.com/', token: 'wba_leg' }, { useCredentialStore: false, storage });
+  const cred = fakeCred(null);
+  const res = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: cred.backend, storage });
+  assert.equal(res.migrated, true);
+  assert.deepEqual(JSON.parse(cred.getToken()!), { v: 1, serverUrl: 'https://leg.example.com', token: 'wba_leg' });
+});
+
+test('resolveDesktopModeInfo rejects web in Tauri shell without caching and retries', async () => {
+  const prev = (globalThis as { window?: unknown }).window;
+  let calls = 0;
+  try {
+    (globalThis as { window?: unknown }).window = {
+      __TAURI__: { core: { invoke: async () => ({ mode: ++calls === 1 ? 'web' : 'cloud-thin', standaloneUrl: null, handshakeSecret: null }) } },
+    };
+    const first = await resolveDesktopModeInfo();
+    assert.equal(first.ok, false);
+    const second = await resolveDesktopModeInfo();
+    assert.deepEqual(second, { ok: true, info: { mode: 'cloud-thin', standaloneUrl: null, handshakeSecret: null } });
+    assert.equal(calls, 2);
+  } finally {
+    if (prev === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prev;
+  }
+});

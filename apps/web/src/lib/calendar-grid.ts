@@ -1,0 +1,211 @@
+import {
+  layoutDayTimelineItems,
+  type DayTimelineLayoutResult,
+  type PositionedTimelineEntry,
+  type TimelineLayoutOptions,
+} from '@workbench/shared';
+import type { CalendarItem } from './types';
+
+export interface MonthDayCell {
+  ymd: string;
+  dayNum: number;
+  inCurrentMonth: boolean;
+  isToday: boolean;
+}
+
+export interface WeekDayHeader {
+  ymd: string;
+  weekdayLabel: string;
+  dayNum: number;
+  isToday: boolean;
+}
+
+export type PositionedTimelineItem = PositionedTimelineEntry<CalendarItem>;
+
+const WEEKDAY_ZH = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+export function parseYmdUtc(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+}
+
+export function formatUtcYmd(dt: Date): string {
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftYmd(ymd: string, deltaDays: number): string {
+  const dt = parseYmdUtc(ymd);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return formatUtcYmd(dt);
+}
+
+export function shiftMonthYmd(ymd: string, deltaMonths: number): string {
+  const dt = parseYmdUtc(ymd);
+  dt.setUTCDate(1);
+  dt.setUTCMonth(dt.getUTCMonth() + deltaMonths);
+  return formatUtcYmd(dt);
+}
+
+/** Returns Monday (YYYY-MM-DD) of the ISO week containing `ymd`. */
+export function startOfIsoWeekYmd(ymd: string): string {
+  const dt = parseYmdUtc(ymd);
+  const jsDay = dt.getUTCDay(); // 0=Sun, 1=Mon..6=Sat
+  const offset = jsDay === 0 ? -6 : 1 - jsDay;
+  return shiftYmd(ymd, offset);
+}
+
+/** Builds a 42-cell (6 weeks × 7 days, Monday-first) month grid. */
+export function buildMonthGrid(anchorYmd: string, todayYmd: string): {
+  from: string;
+  to: string;
+  weeks: MonthDayCell[][];
+} {
+  const firstOfMonth = `${anchorYmd.slice(0, 7)}-01`;
+  const gridStart = startOfIsoWeekYmd(firstOfMonth);
+  const currentMonthPrefix = anchorYmd.slice(0, 7);
+
+  const weeks: MonthDayCell[][] = [];
+  let cursor = gridStart;
+  for (let w = 0; w < 6; w += 1) {
+    const row: MonthDayCell[] = [];
+    for (let d = 0; d < 7; d += 1) {
+      row.push({
+        ymd: cursor,
+        dayNum: Number(cursor.slice(8, 10)),
+        inCurrentMonth: cursor.slice(0, 7) === currentMonthPrefix,
+        isToday: cursor === todayYmd,
+      });
+      cursor = shiftYmd(cursor, 1);
+    }
+    weeks.push(row);
+  }
+  const to = shiftYmd(gridStart, 41);
+  return { from: gridStart, to, weeks };
+}
+
+export function buildWeekDays(anchorYmd: string, todayYmd: string): {
+  from: string;
+  to: string;
+  days: WeekDayHeader[];
+} {
+  const monday = startOfIsoWeekYmd(anchorYmd);
+  const days: WeekDayHeader[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const ymd = shiftYmd(monday, i);
+    days.push({
+      ymd,
+      weekdayLabel: WEEKDAY_ZH[i]!,
+      dayNum: Number(ymd.slice(8, 10)),
+      isToday: ymd === todayYmd,
+    });
+  }
+  return { from: monday, to: shiftYmd(monday, 6), days };
+}
+
+export function timeToMinutes(hhmm: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function minutesToTime(mins: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 45, mins));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function timeToSlotIndex(hhmm: string): number {
+  const mins = timeToMinutes(hhmm);
+  if (mins === null) return 36; // default 09:00
+  return Math.max(0, Math.min(95, Math.floor(mins / 15)));
+}
+
+/**
+ * Computes 15-min CSS Grid row-start & row-span + equal-width overlap lanes (0..3)
+ * and overflow clusters without any inline styles. Delegates to @workbench/shared.
+ */
+export function layoutDayTimedItems(
+  items: readonly CalendarItem[],
+  options?: TimelineLayoutOptions
+): DayTimelineLayoutResult<CalendarItem> {
+  return layoutDayTimelineItems(items, options);
+}
+
+/**
+ * Fast client-side overlap detection for real-time NL preview bar (<1ms).
+ */
+export function findLocalConflicts(
+  items: readonly CalendarItem[],
+  draft: { startDate: string; endDate: string; startTime: string; endTime: string; allDay: boolean }
+): CalendarItem[] {
+  if (draft.allDay || !draft.startTime) return [];
+  const dStart = timeToMinutes(draft.startTime);
+  if (dStart === null) return [];
+  const dEnd = draft.endTime ? (timeToMinutes(draft.endTime) ?? dStart + 60) : dStart + 60;
+
+  return items.filter((it) => {
+    if (it.allDay || !it.startTime) return false;
+    if (it.endDate < draft.startDate || it.startDate > draft.endDate) return false;
+    const iStart = timeToMinutes(it.startTime);
+    if (iStart === null) return false;
+    const iEnd = it.endTime ? (timeToMinutes(it.endTime) ?? iStart + 60) : iStart + 60;
+    return dStart < iEnd && dEnd > iStart;
+  });
+}
+
+export function eventAccentClass(item: CalendarItem): string {
+  if (item.kind === 'task_block') return 'cal-accent-task';
+  if (item.readOnly) return 'cal-accent-readonly';
+  if (item.category === 'meeting' || item.category === 'work') return 'cal-accent-blue';
+  if (item.category === 'deadline') return 'cal-accent-red';
+  if (item.category === 'personal') return 'cal-accent-green';
+  if (item.category === 'other') return 'cal-accent-amber';
+  return 'cal-accent-blue';
+}
+
+export function formatCalendarPeriodLabel(
+  mode: 'month' | 'week' | 'day',
+  anchorYmd: string,
+  weekFrom: string,
+  weekTo: string
+): string {
+  if (mode === 'month') {
+    return `${anchorYmd.slice(0, 4)}年${Number(anchorYmd.slice(5, 7))}月`;
+  }
+  if (mode === 'week') {
+    const fm = Number(weekFrom.slice(5, 7));
+    const fd = Number(weekFrom.slice(8, 10));
+    const tm = Number(weekTo.slice(5, 7));
+    const td = Number(weekTo.slice(8, 10));
+    return fm === tm ? `${fm}月${fd}日 – ${td}日` : `${fm}月${fd}日 – ${tm}月${td}日`;
+  }
+  const jsDay = parseYmdUtc(anchorYmd).getUTCDay();
+  const weekday = WEEKDAY_ZH[(jsDay + 6) % 7]!;
+  return `${Number(anchorYmd.slice(5, 7))}月${Number(anchorYmd.slice(8, 10))}日 ${weekday}`;
+}
+
+export function multiDaySpanForWeek(
+  item: CalendarItem,
+  weekStartYmd: string,
+  weekEndYmd: string
+): { colStart: number; colSpan: number } | null {
+  if (item.endDate < weekStartYmd || item.startDate > weekEndYmd) return null;
+  const clampedStart = item.startDate < weekStartYmd ? weekStartYmd : item.startDate;
+  const clampedEnd = item.endDate > weekEndYmd ? weekEndYmd : item.endDate;
+  const diffStart = Math.round(
+    (parseYmdUtc(clampedStart).getTime() - parseYmdUtc(weekStartYmd).getTime()) / 86400_000
+  );
+  const diffEnd = Math.round(
+    (parseYmdUtc(clampedEnd).getTime() - parseYmdUtc(weekStartYmd).getTime()) / 86400_000
+  );
+  const colStart = Math.max(1, Math.min(7, diffStart + 1));
+  const colSpan = Math.max(1, Math.min(8 - colStart, diffEnd - diffStart + 1));
+  return { colStart, colSpan };
+}

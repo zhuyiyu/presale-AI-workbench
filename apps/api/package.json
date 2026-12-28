@@ -1,0 +1,23 @@
+{
+  "name": "@workbench/api",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --external:node:* --minify --keep-names --outfile=dist/server.mjs && node -e \"require('node:fs').copyFileSync('src/db/schema.sql','dist/schema.sql')\""
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "@workbench/shared": "*",
+    "hono": "^4.7.6",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "esbuild": "^0.25.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,177 @@
+:root {
+  /* Surface & Canvas — Scheme A "Tom Modern" (V2.5 1:1) */
+  --bg: #f7f7f5;
+  --surface-canvas: #f7f7f5;
+  --surface-canvas-alt: #f5f5f2;
+  --surface-card: #ffffff;
+  --surface-subtle: #f2f2ef;
+  --surface-hover: #eaeae5;
+  --surface-active: #eaeae5;
+  --border-subtle: #e4e4e0;
+  --border-faint: #efefe9;
+  --border-strong: #d3d3cd;
+
+  /* Ink */
+  --ink-primary: #18181b;
+  --ink-hover: #2d2d32;
+  --ink-secondary: #3f3f46;
+  --ink-muted: #63636b;
+  --ink-light: #96969f;
+  --ink-inverse: #ffffff;
+
+  /* Five Functional Signals (role-bound, total area < 8%) */
+  /* Braun vermilion — primary action / current / TOP rank */
+  --signal-orange: #f05a24;
+  --signal-orange-text: #d24715;
+  --signal-orange-hover: #b53a0e;
+  --signal-orange-soft: #fff3ed;
+  --signal-orange-border: #f8cbb7;
+  /* Engineering cobalt — info / timeline / category */
+  --signal-blue: #0f6fb8;
+  --signal-blue-soft: #eef6fc;
+  --signal-blue-border: #c2dff5;
+  --signal-cobalt-deep: #2c5282;
+  /* Power green — saved / online / success */
+  --signal-green: #1f8a5b;
+  --signal-green-soft: #edf9f3;
+  --signal-green-border: #b8e6cf;
+  /* Functional amber — waiting / follow-up */
+  --signal-amber: #b57b10;
+  --signal-amber-soft: #fef8e7;
+  --signal-amber-border: #f3dca0;
+  /* Alert red — overdue / danger */
+  --signal-red: #c63636;
+  --signal-red-soft: #fef2f2;
+  --signal-red-border: #f7c5c5;
+
+  /* Typography — unified sans-serif everywhere; mono ONLY for code blocks */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  /* Architectural radii & flat shadows */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+  --shadow-xs: none;
+  --shadow-sm: 0 2px 8px rgba(24, 24, 27, 0.06);
+  --shadow-md: 0 10px 30px rgba(24, 24, 27, 0.1);
+
+  /* Layout metrics */
+  --sidebar-width: 212px;
+  --assistant-width: 336px;
+  --topbar-height: 58px;
+
+  /* V2.5 Scheme A aliases — keep V2.5 & V3 class names interoperable */
+  --surface: #ffffff;
+  --surface-soft: #f2f2ef;
+  --surface-tint: #f5f5f2;
+  --border: #e4e4e0;
+  --text: #3f3f46;
+  --text-strong: #18181b;
+  --muted: #63636b;
+  --muted-light: #96969f;
+  --ink: #18181b;
+  --braun: #f05a24;
+  --braun-text: #d24715;
+  --braun-hover: #b53a0e;
+  --braun-soft: #fff3ed;
+  --braun-border: #f8cbb7;
+  --accent: var(--braun-text);
+  --accent-strong: var(--braun-hover);
+  --accent-soft: var(--braun-soft);
+  --accent-border: var(--braun-border);
+  --success: var(--signal-green);
+  --success-soft: var(--signal-green-soft);
+  --warning: var(--signal-amber);
+  --warning-soft: var(--signal-amber-soft);
+  --danger: var(--signal-red);
+  --danger-soft: var(--signal-red-soft);
+  --danger-border: var(--signal-red-border);
+  --info: var(--signal-blue);
+  --info-soft: var(--signal-blue-soft);
+  --sig-blue: var(--signal-blue);
+  --sig-blue-soft: var(--signal-blue-soft);
+  --sig-blue-border: var(--signal-blue-border);
+  --sig-green: var(--signal-green);
+  --sig-green-soft: var(--signal-green-soft);
+  --sig-green-border: var(--signal-green-border);
+  --sig-amber: var(--signal-amber);
+  --sig-amber-soft: var(--signal-amber-soft);
+  --sig-amber-border: var(--signal-amber-border);
+  --sig-red: var(--signal-red);
+  --sig-red-soft: var(--signal-red-soft);
+  --sig-red-border: var(--signal-red-border);
+  --font: var(--font-sans);
+  --mono: var(--font-mono);
+  --radius: 6px;
+  --shadow-card: 4px 4px 0 rgba(24, 24, 27, 0.06);
+  --shadow-pop: 0 6px 20px rgba(24, 24, 27, 0.08);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--surface-canvas);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--signal-blue);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.muted {
+  color: var(--ink-muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.hidden {
+  display: none !important;
+}

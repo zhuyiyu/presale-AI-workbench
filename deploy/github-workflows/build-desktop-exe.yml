@@ -1,0 +1,232 @@
+name: Build Windows Desktop Clients (Cloud Thin & Standalone Sidecar)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v3.*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      NODE_EMBED_VERSION: '22.24.0'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install workspace dependencies
+        working-directory: .
+        shell: bash
+        run: npm ci
+
+      - name: Check types and tests independently in every workspace
+        working-directory: .
+        shell: bash
+        run: |
+          failed=0
+          for script in typecheck test; do
+            for workspace in shared api web; do
+              echo "::group::$workspace $script"
+              if npm run "$script" --workspace="@workbench/$workspace"; then
+                echo "$workspace $script passed"
+              else
+                status=$?
+                echo "::error::$workspace $script failed (exit $status)"
+                failed=1
+              fi
+              echo '::endgroup::'
+            done
+          done
+          exit "$failed"
+
+      - name: Check packaging script regressions
+        working-directory: .
+        shell: bash
+        run: npm run test:scripts
+
+      - name: Verify release input versions
+        working-directory: .
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            node scripts/check-release-inputs.mjs --strict-release
+          else
+            node scripts/check-release-inputs.mjs
+          fi
+
+      - name: Build Web and API
+        working-directory: .
+        shell: bash
+        run: npm run build
+
+      - name: Build Skill archive
+        working-directory: .
+        shell: bash
+        run: npm run build:skill-zip
+
+      - name: Install Tauri v2 CLI (prebuilt native binary)
+        shell: bash
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: Build Cloud Thin Edition (~8MB portable + NSIS setup)
+        working-directory: apps/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cloudTarget = node ..\..\scripts\desktop-output.mjs prepare cloud
+          if ($LASTEXITCODE -ne 0 -or -not $cloudTarget) { throw "Failed to prepare cloud target dir" }
+          $env:CARGO_TARGET_DIR = $cloudTarget
+          tauri build --features cloud-thin
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed (exit $LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force -Path ..\..\release-artifacts | Out-Null
+
+          $cloudBinary = Join-Path $cloudTarget "release\personal-workbench-desktop.exe"
+          if (-not (Test-Path -LiteralPath $cloudBinary -PathType Leaf)) {
+            throw "Cloud portable binary not found: $cloudBinary"
+          }
+          Copy-Item -LiteralPath $cloudBinary -Destination ..\..\release-artifacts\workbench-cloud-win-x64-portable.exe -Force
+
+          $cloudSetup = node ..\..\scripts\desktop-output.mjs select cloud
+          if ($LASTEXITCODE -ne 0 -or -not $cloudSetup) { throw "Cloud NSIS setup selection failed (exit $LASTEXITCODE)" }
+          Copy-Item -LiteralPath $cloudSetup -Destination ..\..\release-artifacts\workbench-cloud-win-x64-setup.exe -Force
+
+      - name: Download & verify official Node.js x64 portable binary for Standalone Sidecar
+        working-directory: apps/desktop/src-tauri
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath resources) {
+            Remove-Item -LiteralPath resources -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path resources\web, resources\cli, resources\plugins, resources\skills\agent-workbench | Out-Null
+          $zipName = "node-v$($env:NODE_EMBED_VERSION)-win-x64.zip"
+          $baseUrl = "https://nodejs.org/dist/v$($env:NODE_EMBED_VERSION)"
+          Invoke-WebRequest "$baseUrl/$zipName" -OutFile $zipName
+          Invoke-WebRequest "$baseUrl/SHASUMS256.txt" -OutFile SHASUMS256.txt
+
+          $pattern = "\s+$([regex]::Escape($zipName))$"
+          $hashLine = Select-String -Path SHASUMS256.txt -Pattern $pattern | Select-Object -First 1
+          if (-not $hashLine) {
+            throw "Could not find $zipName in SHASUMS256.txt"
+          }
+          $expectedHash = ($hashLine.Line -split '\s+')[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $expectedHash -or $expectedHash -ne $actualHash) {
+            throw "Node.js SHA256 mismatch! expected=$expectedHash actual=$actualHash"
+          }
+
+          Expand-Archive -Path $zipName -DestinationPath node-extract -Force
+          $nodeExe = "node-extract\node-v$($env:NODE_EMBED_VERSION)-win-x64\node.exe"
+          if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) {
+            throw "Extracted node.exe not found: $nodeExe"
+          }
+          Copy-Item -LiteralPath $nodeExe -Destination resources\node.exe -Force
+          Copy-Item -LiteralPath ..\..\api\dist\server.mjs -Destination resources\server.mjs -Force
+          Copy-Item -LiteralPath ..\..\api\dist\schema.sql -Destination resources\schema.sql -Force
+          Copy-Item -Path ..\..\web\dist\* -Destination resources\web\ -Recurse -Force
+          Copy-Item -LiteralPath ..\..\..\cli\wb.mjs -Destination resources\cli\wb.mjs -Force
+          Copy-Item -LiteralPath ..\..\..\plugins\mcp-bridge\wb-mcp.mjs -Destination resources\plugins\wb-mcp.mjs -Force
+          Copy-Item -Path ..\..\..\skills\agent-workbench\* -Destination resources\skills\agent-workbench\ -Recurse -Force
+          Remove-Item $zipName, SHASUMS256.txt, node-extract -Recurse -Force
+
+      - name: Build Standalone Sidecar Edition (~40MB portable zip + NSIS setup)
+        working-directory: apps/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Note: NSIS webviewInstallMode uses embedBootstrapper, which requires network access if WebView2
+          # runtime is not preinstalled on the target machine; do not advertise it as guaranteed offline install.
+          $standaloneTarget = node ..\..\scripts\desktop-output.mjs prepare standalone
+          if ($LASTEXITCODE -ne 0 -or -not $standaloneTarget) { throw "Failed to prepare standalone target dir" }
+          $env:CARGO_TARGET_DIR = $standaloneTarget
+          tauri build --features standalone-sidecar --config src-tauri/tauri.standalone.conf.json '--' --no-default-features
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed (exit $LASTEXITCODE)" }
+
+          $standaloneBinary = Join-Path $standaloneTarget "release\personal-workbench-desktop.exe"
+          if (-not (Test-Path -LiteralPath $standaloneBinary -PathType Leaf)) {
+            throw "Standalone binary not found: $standaloneBinary"
+          }
+          foreach ($requiredRes in @('node.exe', 'server.mjs', 'schema.sql', 'web\index.html', 'cli\wb.mjs', 'plugins\wb-mcp.mjs', 'skills\agent-workbench\SKILL.md', 'skills\agent-workbench\scripts\wb.mjs')) {
+            if (-not (Test-Path -LiteralPath "src-tauri\resources\$requiredRes" -PathType Leaf)) {
+              throw "Missing standalone resource: src-tauri\resources\$requiredRes"
+            }
+          }
+
+          $artifactsDir = (Resolve-Path ..\..\release-artifacts).Path
+          $portableDir = Join-Path $artifactsDir "workbench-standalone-win-x64"
+          if (Test-Path -LiteralPath $portableDir) {
+            Remove-Item -LiteralPath $portableDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path "$portableDir\resources" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$portableDir\data" | Out-Null
+
+          Copy-Item -LiteralPath $standaloneBinary -Destination "$portableDir\PersonalWorkbenchStandalone.exe" -Force
+          Copy-Item -Path "src-tauri\resources\*" -Destination "$portableDir\resources\" -Recurse -Force
+
+          $readmeLines = @(
+            'Personal Workbench Standalone - portable data folder.'
+            'Your SQLite database and local files stay in this data\ folder next to PersonalWorkbenchStandalone.exe.'
+            'Keep this folder together with the executable when moving or backing up.'
+          )
+          $readmeLines | Out-File -FilePath "$portableDir\data\README.txt" -Encoding utf8
+
+          Compress-Archive -Path "$portableDir\*" -DestinationPath (Join-Path $artifactsDir "workbench-standalone-win-x64-portable.zip") -Force
+          Remove-Item -LiteralPath $portableDir -Recurse -Force
+
+          $standaloneSetup = node ..\..\scripts\desktop-output.mjs select standalone
+          if ($LASTEXITCODE -ne 0 -or -not $standaloneSetup) { throw "Standalone NSIS setup selection failed (exit $LASTEXITCODE)" }
+          Copy-Item -LiteralPath $standaloneSetup -Destination ..\..\release-artifacts\workbench-standalone-win-x64-setup.exe -Force
+
+      - name: Verify 5 artifacts & generate SHA256SUMS.txt
+        working-directory: release-artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $requiredArtifacts = @(
+            'workbench-cloud-win-x64-portable.exe',
+            'workbench-cloud-win-x64-setup.exe',
+            'workbench-standalone-win-x64-portable.zip',
+            'workbench-standalone-win-x64-setup.exe',
+            'agent-workbench-skill-v3.zip'
+          )
+          foreach ($name in $requiredArtifacts) {
+            $path = Join-Path -Path (Get-Location).Path -ChildPath $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing required release artifact: $name"
+            }
+            $size = (Get-Item -LiteralPath $path).Length
+            if ($size -le 0) {
+              throw "Release artifact is empty (0 bytes): $name"
+            }
+            Write-Host "$name ($size bytes)"
+          }
+          $sumLines = foreach ($name in $requiredArtifacts) {
+            $hash = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $sumLines | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload Desktop Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-clients-v3
+          if-no-files-found: error
+          path: |
+            release-artifacts/workbench-cloud-win-x64-portable.exe
+            release-artifacts/workbench-cloud-win-x64-setup.exe
+            release-artifacts/workbench-standalone-win-x64-portable.zip
+            release-artifacts/workbench-standalone-win-x64-setup.exe
+            release-artifacts/agent-workbench-skill-v3.zip
+            release-artifacts/SHA256SUMS.txt

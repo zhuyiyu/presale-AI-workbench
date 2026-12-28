@@ -1,26 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build outputs and caches
+dist/
+build/
+release-artifacts/
+.turbo/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Local runtime data and databases
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
+__pycache__/
+news-feed/
+
+# Local secrets and private setup files
 .env
 .env.*
 !.env.example
-*.pem
-*.key
-auth/
-data/
-dist/
-runtime/
-news-feed/
-backups/
-*.sqlite
-*.sqlite-*
-*.sqlite3
-*.db
-*.db-*
-*login*.txt
-*secret*
-*token*
-__pycache__/
-*.py[cod]
-node_modules/
-.DS_Store
-*.log
-*.swp
-app/public/apps.local.js
+init-admin.txt
+
+# Internal-only workspace files (never part of the public repository)
+.agents/
+.acceptances/
+CHECKPOINT.md
+orca.yaml
+.worktreeinclude
+docs/ENTERPRISE_BRANCH_FREEZE.md

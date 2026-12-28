@@ -1,0 +1,119 @@
+import React from 'react';
+import { computeCriticalDate } from '@workbench/shared';
+import type { ProjectItem, TaskItem } from '../../lib/types';
+import type { CalendarDragPayload } from './CalendarModals';
+
+export interface CalendarPoolDrawerProps {
+  open: boolean;
+  isWideViewport: boolean;
+  unscheduledTasks: TaskItem[];
+  projectMap: Map<string, ProjectItem>;
+  onClose: () => void;
+  startDrag: (e: React.DragEvent, payload: CalendarDragPayload) => void;
+  endDragCleanup: () => void;
+  onScheduleTask: (task: TaskItem) => void;
+}
+
+export function CalendarPoolDrawer({
+  open,
+  isWideViewport,
+  unscheduledTasks,
+  projectMap,
+  onClose,
+  startDrag,
+  endDragCleanup,
+  onScheduleTask,
+}: CalendarPoolDrawerProps) {
+  if (!open) return null;
+
+  const aside = (
+    <aside
+      className={`cal-pool-pane${isWideViewport ? '' : ' is-drawer'}`}
+      aria-label="待排期任务池"
+    >
+      <div className="card-head cal-pool-head">
+        <h2 className="card-title">待排期任务池</h2>
+        <div className="cal-pool-head-actions">
+          <span className="pill pill-orange tabular-nums">{unscheduledTasks.length}</span>
+          <button
+            type="button"
+            className="cal-pool-close"
+            aria-label="关闭待排期任务池"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div className="cal-pool-body">
+        <div className="cal-pool-hint muted small">把任务拖进日历，或点「排入」</div>
+
+        {unscheduledTasks.length === 0 ? (
+          <div className="empty-state cal-pool-empty">待办都已排好时间</div>
+        ) : (
+          unscheduledTasks.map((t) => {
+            const cd = computeCriticalDate(t);
+            const proj = t.project_id ? projectMap.get(t.project_id) : null;
+            return (
+              <div
+                key={t.id}
+                className="cal-pool-card"
+                draggable
+                data-pool-task-id={t.id}
+                onDragStart={(e) =>
+                  startDrag(e, {
+                    kind: 'pool_task',
+                    id: t.id,
+                    version: t.version,
+                    durationMinutes: 60,
+                    origDate: undefined,
+                    origStart: undefined,
+                  })
+                }
+                onDragEnd={endDragCleanup}
+              >
+                <div className="cal-pool-card-body">
+                  <div className="task-title cal-pool-title">{t.title}</div>
+                  <div className="task-meta">
+                    {proj ? <span className="pill">{proj.name}</span> : null}
+                    <span
+                      className={`pill ${
+                        t.priority === '高'
+                          ? 'pill-red'
+                          : t.priority === '低'
+                            ? ''
+                            : 'pill-blue'
+                      }`}
+                    >
+                      {t.priority}
+                    </span>
+                    {cd ? <span className="tabular-nums cal-pool-due">{cd}</span> : null}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm cal-pool-schedule-btn"
+                  onClick={() => onScheduleTask(t)}
+                >
+                  排入
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+
+  if (isWideViewport) {
+    return <div className="cal-pool-slot">{aside}</div>;
+  }
+
+  return (
+    <>
+      {aside}
+      <div className="cal-pool-scrim" aria-hidden="true" onClick={onClose} />
+    </>
+  );
+}

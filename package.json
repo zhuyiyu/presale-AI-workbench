@@ -1,0 +1,26 @@
+{
+  "name": "personal-workbench-v3",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "typecheck": "npm run typecheck --workspace=@workbench/shared && npm run typecheck --workspace=@workbench/api && npm run typecheck --workspace=@workbench/web",
+    "test": "npm run test --workspace=@workbench/shared && npm run test --workspace=@workbench/api && npm run test --workspace=@workbench/web",
+    "build:api": "npm run build --workspace=@workbench/api",
+    "build:web": "npm run build --workspace=@workbench/web",
+    "build": "npm run build:web && npm run build:api",
+    "build:skill-zip": "node scripts/build-skill-zip.mjs",
+    "test:scripts": "node --test scripts/build-skill-zip.test.mjs scripts/desktop-output.test.mjs",
+    "test:e2e": "node scripts/e2e-full-acceptance.mjs --suite=all"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

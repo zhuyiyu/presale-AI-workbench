@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Personal Workbench Standalone",
+  "version": "0.4.0",
+  "identifier": "com.workbench.personal.standalone",
+  "build": {
+    "frontendDist": "./standalone-placeholder"
+  },
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://ipc.localhost ipc:; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    },
+    "resources": {
+      "resources/node.exe": "node.exe",
+      "resources/server.mjs": "server.mjs",
+      "resources/schema.sql": "schema.sql",
+      "resources/web/index.html": "web/index.html",
+      "resources/web/favicon.svg": "web/favicon.svg",
+      "resources/web/assets/*": "web/assets/",
+      "resources/cli/wb.mjs": "cli/wb.mjs",
+      "resources/plugins/wb-mcp.mjs": "plugins/wb-mcp.mjs",
+      "resources/skills/agent-workbench/SKILL.md": "skills/agent-workbench/SKILL.md",
+      "resources/skills/agent-workbench/README.md": "skills/agent-workbench/README.md",
+      "resources/skills/agent-workbench/icon.png": "skills/agent-workbench/icon.png",
+      "resources/skills/agent-workbench/scripts/wb.mjs": "skills/agent-workbench/scripts/wb.mjs",
+      "resources/skills/agent-workbench/references/*": "skills/agent-workbench/references/"
+    }
+  }
+}

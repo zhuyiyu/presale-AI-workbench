@@ -1,0 +1,88 @@
+# Personal Workbench V3.0 — production single-container example (WP3.2)
+#
+# Usage:
+#   1. Copy this file to your deployment directory (or run it in place) and adjust paths/port.
+#   2. Build + start:
+#        docker compose -f deploy/compose.v3.example.yaml up -d --build
+#   3. Optional offline build (when Docker Hub is unreachable):
+#        WB_BASE_IMAGE=workdashboard-api:local docker compose -f deploy/compose.v3.example.yaml up -d --build
+#
+# Compatibility & hardening notes:
+# - Reuses the V2.5 volume layout: /data (SQLite DB), /snapshots (SQLite VACUUM INTO backups),
+#   and ../news-feed/feed:/news (JSON news feed drop directory written by the retained
+#   plugins/news-reader/collect.py with WB_NEWS_STATE_DIR=./news-feed).
+# - Runs as non-root 1000:1000 with a read-only root filesystem, all capabilities dropped,
+#   no-new-privileges, 480 MB memory cap and 0.85 CPU quota.
+# - Zero secrets are stored in this file. Set WB_RELAY_AGENT_TOKEN via an untracked .env or
+#   environment variable if an external AI relay worker is used.
+services:
+  workbench-v3:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: "${WB_BASE_IMAGE:-node:22-slim}"
+    image: personal-workbench-v3:local
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    mem_limit: 480m
+    cpus: 0.85
+    pids_limit: 96
+    tmpfs:
+      - "/tmp:size=32m,noexec,nosuid"
+    ports:
+      - "127.0.0.1:${WB_PUBLISHED_PORT:-18088}:8080"
+      # Optional dedicated internal relay port for external AI workers.
+      # Set WB_RELAY_PORT=8081 below and map ONLY to a loopback/Tailnet IP to
+      # physically isolate /take, /reply, /catalog, /status from the Web port.
+      # Leave WB_RELAY_PORT empty to keep the legacy single-port /api/relay/* mode.
+      # - "127.0.0.1:${WB_RELAY_PUBLISHED_PORT:-18089}:8081"
+    environment:
+      TZ: "Asia/Shanghai"
+      WB_HOST: "0.0.0.0"
+      WB_PORT: "8080"
+      WB_EDITION: "${WB_EDITION:-personal}"
+      WB_DB_PATH: "/data/workbench-v3.sqlite"
+      WB_STATIC_DIR: "/app/web"
+      WB_BACKUP_DIR: "/snapshots"
+      NEWS_DIR: "/news"
+      WB_LEGACY_APP_DIR: "/app/legacy"
+      WB_RELAY_AGENT_TOKEN: "${WB_RELAY_AGENT_TOKEN:-}"
+      # Dedicated internal relay listener (defaults to 127.0.0.1 outside Docker).
+      # Set WB_RELAY_PORT=8081 + map only to a loopback/Tailnet IP to physically
+      # isolate /take, /reply, /catalog, /status from the Web port; leave empty
+      # to keep the single-port /api/relay/* mode.
+      WB_RELAY_HOST: "${WB_RELAY_HOST:-0.0.0.0}"
+      WB_RELAY_PORT: "${WB_RELAY_PORT:-}"
+      WB_NEWS_DELIVERY: "${WB_NEWS_DELIVERY:-enabled}"
+      NODE_OPTIONS: "--max-old-space-size=320"
+    volumes:
+      - wb_v3_data:/data
+      - wb_v3_snapshots:/snapshots
+      # Repo-root news feed directory (collect.py writes $WB_NEWS_STATE_DIR/feed with
+      # WB_NEWS_STATE_DIR=./news-feed; V3.2 reads *.json from NEWS_DIR=/news).
+      - ../news-feed/feed:/news
+      # Retained legacy adapter modules from repo-root app/ (connectors.mjs, http-adapters.mjs)
+      # mounted read-only so V3.2 SiYuan / external calendar sync works out of the box:
+      - ../app:/app/legacy:ro
+      # Optional: mount external sync config read-only (siyuan / calendar credentials):
+      # - /run/wb-sync/sync.json:/run/wb-sync/sync.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + (process.env.WB_PORT || '8080') + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  wb_v3_data:
+  wb_v3_snapshots:

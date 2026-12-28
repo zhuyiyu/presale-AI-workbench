@@ -1,0 +1,18 @@
+[[permission]]
+identifier = "allow-desktop-commands"
+description = "Allows widget and main workbench windows (including local loopback sidecar) to invoke custom desktop shell commands."
+commands.allow = [
+  "get_desktop_mode",
+  "check_sidecar_health",
+  "restart_sidecar",
+  "pick_local_agent_program",
+  "clear_local_agent_program",
+  "save_pairing_token",
+  "load_pairing_token",
+  "clear_pairing_token",
+  "open_main_window",
+  "send_desktop_notification",
+  "set_widget_pinned",
+  "set_widget_collapsed",
+  "start_widget_drag",
+]
