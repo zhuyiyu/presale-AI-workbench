@@ -2,9 +2,21 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { computeActorCapabilities, type Actor } from '@workbench/shared';
+import {
+  computeActorCapabilities,
+  DeployerVerifyRequestSchema,
+  type Actor,
+  type BootstrapMode,
+} from '@workbench/shared';
 import { DomainError, getUserById } from '../db/repositories.js';
 import type { AuthProvider } from '../extensions/contracts.js';
+import {
+  BootstrapDeployerGate,
+  bootstrapOwnerAccount,
+  inspectBootstrapStatus,
+  previewAssistBootstrapDraft,
+  type BootstrapOptions,
+} from './bootstrap.js';
 import { hashPassword, timingSafeStringEqual, verifyPassword } from './crypto.js';
 import {
   authenticatePasswordLogin,
@@ -37,6 +49,7 @@ export interface AuthMiddlewareOptions {
   edition?: WorkbenchEdition;
   onLogout?: (userId: string) => void;
   authProviders?: AuthProvider[];
+  bootstrap?: BootstrapOptions;
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -302,6 +315,70 @@ const LoginBodySchema = z.object({
 export function createAuthRoutes(options: AuthMiddlewareOptions): Hono<AuthEnv> {
   const app = new Hono<AuthEnv>();
   const { db } = options;
+  const bootstrapMode: BootstrapMode = options.standaloneDesktop ? 'standalone' : 'cloud';
+  const deployerGate =
+    bootstrapMode === 'cloud' ? new BootstrapDeployerGate(options.bootstrap) : undefined;
+  const replyDomainErr = (c: Context, err: unknown) => {
+    if (err instanceof DomainError) {
+      return c.json({ ok: false, code: err.code, error: err.message }, err.status as 400);
+    }
+    throw err;
+  };
+
+  app.get('/bootstrap-status', (c) => {
+    return c.json(inspectBootstrapStatus(db, { mode: bootstrapMode, edition: options.edition ?? 'personal', deployerGate }));
+  });
+
+  app.post('/bootstrap/deployer-verify', async (c) => {
+    if (bootstrapMode !== 'cloud' || !deployerGate) {
+      return c.json({ ok: false, code: 'validation_error', error: '单机离线模式无需云端部署者验证' }, 400);
+    }
+    const parsed = DeployerVerifyRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ ok: false, code: 'validation_error', error: '请输入部署者验证码' }, 400);
+    }
+    try {
+      return c.json({ ok: true, ...deployerGate.verifyCode(db, parsed.data.code, parsed.data.instanceId) });
+    } catch (err) {
+      return replyDomainErr(c, err);
+    }
+  });
+
+  app.post('/bootstrap/cancel', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const ticket =
+      raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>).bootstrapTicket === 'string'
+        ? ((raw as Record<string, unknown>).bootstrapTicket as string)
+        : undefined;
+    return c.json({ ok: true, cancelled: deployerGate ? deployerGate.cancelTicket(ticket) : false });
+  });
+
+  app.post('/bootstrap/assist-preview', async (c) => {
+    try {
+      return c.json({
+        ok: true,
+        ...previewAssistBootstrapDraft(db, await c.req.json().catch(() => null), { mode: bootstrapMode, deployerGate }),
+      });
+    } catch (err) {
+      return replyDomainErr(c, err);
+    }
+  });
+
+  app.post('/bootstrap', async (c) => {
+    try {
+      const result = bootstrapOwnerAccount(db, await c.req.json().catch(() => null), {
+        mode: bootstrapMode,
+        edition: options.edition ?? 'personal',
+        userAgent: c.req.header('user-agent') ?? '',
+        deployerGate,
+      });
+      setSessionCookie(c, result.sessionId, result.expiresAt);
+      const { sessionId: _omit, ...body } = result;
+      return c.json({ ok: true, ...body }, 201);
+    } catch (err) {
+      return replyDomainErr(c, err);
+    }
+  });
 
   app.get('/mode', (c) => {
     const edition: WorkbenchEdition = options.edition ?? 'personal';

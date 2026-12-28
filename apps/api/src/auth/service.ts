@@ -147,7 +147,7 @@ export function createUser(db: DatabaseSync, input: CreateUserInput): User {
   return mapUserRow(row);
 }
 
-function persistStandaloneOwnerBinding(db: DatabaseSync, userId: string): void {
+export function persistStandaloneOwnerBinding(db: DatabaseSync, userId: string): void {
   const ts = nowIso();
   db.prepare('DELETE FROM user_settings WHERE setting_key = ?').run(STANDALONE_OWNER_BINDING_KEY);
   db.prepare(

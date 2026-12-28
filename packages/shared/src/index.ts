@@ -1,4 +1,5 @@
 export * from './schema/entities.js';
+export * from './schema/bootstrap.js';
 export * from './rbac/permissions.js';
 export * from './actions/contracts.js';
 export * from './calendar/index.js';

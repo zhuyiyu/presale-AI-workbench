@@ -31,6 +31,7 @@ import {
   type AuthEnv,
   type WorkbenchEdition,
 } from './auth/middleware.js';
+import type { BootstrapOptions } from './auth/bootstrap.js';
 import {
   DomainError,
   listVisibleProjects,
@@ -183,6 +184,7 @@ export interface CreateApiAppOptions {
   getSchedulerStatus?: () => SchedulerStatusSnapshot | null;
   localAgentDeployment?: LocalAgentDeploymentPolicy;
   outboundPolicy?: OutboundUrlPolicy;
+  bootstrap?: BootstrapOptions;
 }
 
 export interface ApiAppInstance {
@@ -501,6 +503,7 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
       standaloneHandshakeSecret: options.standaloneHandshakeSecret,
       edition,
       authProviders: options.authProviders,
+      bootstrap: options.bootstrap,
       onLogout: () => {
         localAgentBridge.clearAllVerifications();
       },
