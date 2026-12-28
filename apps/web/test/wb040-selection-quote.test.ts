@@ -475,3 +475,105 @@ test('wb040-s4b r2: 409 恢复路径双点检查未决引用提交，原生项�
   assert.ok(projects.split('className="select-text"').length - 1 >= 2, 'ProjectsView 桌面列表与移动卡片项目名按钮内须启用 select-text');
   assert.ok(notes.includes('className="select-text"'), 'NotesView 关联项目按钮内须启用 select-text');
 });
+
+test('wb040-s4c: 日历全部渲染形态显式登记 title 正文与边界、真实 masterId、零 inline style 与隔离标志', () => {
+  const calView = readSrc('views/CalendarView.tsx');
+  const month = readSrc('components/calendar/CalendarMonthGrid.tsx');
+  const pool = readSrc('components/calendar/CalendarPoolDrawer.tsx');
+  const modals = readSrc('components/calendar/CalendarModals.tsx');
+  for (const [name, src] of [['CalendarView', calView], ['CalendarMonthGrid', month], ['CalendarPoolDrawer', pool]] as const) {
+    assert.ok(src.includes('data-quote-boundary'), `${name} 日历条目/卡片须加 data-quote-boundary`);
+    assert.ok(src.includes('quoteBodyAttrs') || src.includes('QuotableText'), `${name} 标题须显式登记正文`);
+    assert.ok(src.includes('select-text'), `${name} 标题须启用 select-text`);
+    assert.ok(!src.includes('data-quote-isolated'), `${name} 严禁写客户端隔离标志`);
+    assert.ok(!/style\s*=\s*\{/.test(src), `${name} 严禁 inline style=`);
+    assert.match(src, /field:\s*['"]title['"]/, `${name} 须登记 field: 'title'`);
+  }
+  for (const src of [calView, month, pool, modals]) assert.ok(!src.includes('data-quote-isolated'));
+  assert.match(calView, /it\.kind === 'task_block' \? 'task' : 'event'/, 'CalendarView 须区分 task_block(task) 与 event');
+  assert.match(month, /it\.kind === 'task_block' \? 'task' : 'event'/, '月单日条须区分 task_block(task) 与 event');
+  assert.ok(calView.includes('entityId: it.masterId') && month.includes('entityId: it.masterId'), 'CalendarItem 须用 masterId 作为实体 ID');
+  assert.ok(calView.includes('entityId: it.masterId') && calView.split('data-quote-boundary').length >= 3, '周/日全天条与定时块均须登记边界');
+  assert.match(pool, /entityType:\s*'task'/, '待排期卡真实实体类型为 task');
+  assert.ok(pool.includes('entityId: t.id') && pool.includes('version: t.version') && pool.includes('t.project_id ?? null'), '待排期卡须登记 task.id/版本/项目归属');
+  assert.ok(!pool.includes('task_block:'), '待排期卡不得把 task_block: 前缀当 task.id');
+  assert.ok(modals.includes('getSelection') && modals.includes('[data-quote-body]'), '共用守卫须同时读选区并识别正文区');
+});
+
+test('wb040-s4c: HTML5 拖拽让位标题选文守卫——正文按下临时关闭外层 draggable、非正文保持可拖', async () => {
+  const mod = await import('../src/components/calendar/CalendarModals');
+  const fn = (mod as Record<string, unknown>).handleQuoteDraggableMouseDown as
+    | ((e: { currentTarget: { draggable: boolean }; target: { closest: (s: string) => unknown } }, canDrag: boolean) => void)
+    | undefined;
+  assert.equal(typeof fn, 'function', 'CalendarModals 须导出 handleQuoteDraggableMouseDown');
+  const mk = (inQuote: boolean, initial = true) => {
+    const currentTarget = { draggable: initial };
+    const target = { closest: (s: string) => (inQuote && s === '[data-quote-body]' ? currentTarget : null) };
+    fn!({ currentTarget, target }, true);
+    return currentTarget.draggable;
+  };
+  assert.equal(mk(true), false, '按在标题正文上须临时关闭外层 HTML5 draggable');
+  assert.equal(mk(false), true, '按在正文外手柄区须保持 HTML5 draggable=true');
+  const readOnlyEl = { draggable: true };
+  fn!({ currentTarget: readOnlyEl, target: { closest: () => null } }, false);
+  assert.equal(readOnlyEl.draggable, false, '只读对象 canDrag=false 不得被改为可拖');
+});
+
+test('wb040-s4c: 月跨天原轨迹/反向/条内/跨周分段仲裁与跨实体中性/隔离保护', () => {
+  const isoEvent = reg({ entityType: 'event', entityId: 'e_iso_allday', projectId: 'p_iso', field: 'title', version: 1 });
+  const p = policies({ p_norm: 'normal', p_iso: 'isolated' });
+  const title = mel('span', quoteBodyAttrs(isoEvent), ['ISOMULTI777777']);
+  const bar = mel('div', { 'data-quote-boundary': 'true' }, [title]);
+  const band = mel('div', { class: 'cal-multiday-band' }, [bar, mel('span', {}, ['   '])]);
+  domTree(band);
+  const titleText = domTree(title)[0];
+  const tailText = domTree(band)[1];
+  const mkRange = (sn: any, so: number, en: any, eo: number, common: any, rs: number, re: number) => ({
+    startContainer: sn, startOffset: so, endContainer: en, endOffset: eo, commonAncestorContainer: common,
+    comparePoint: (n: any, off: number) => (n._start + off < rs ? -1 : n._start + off > re ? 1 : 0),
+    intersectsNode: (n: any) => (n._end ?? n._start) >= rs && (n._start ?? 0) <= re,
+  });
+  // 原轨迹：标题内按下 -> 拖到条右界外（endContainer 为 band 元素、offset 落在 bar 之后 tail 之前）
+  const orig = mkRange(titleText, 1, band, 1, band, titleText._start + 1, bar._end);
+  const vOrig = resolveSelectionQuote(msel([orig], { anchorNode: titleText, focusNode: band }), p);
+  assert.equal(vOrig.kind, 'verified');
+  if (vOrig.kind === 'verified') { assert.equal(vOrig.text, 'SOMULTI777777'); assert.deepEqual(vOrig.source, isoEvent); }
+  // 反向：从条右界外拖回标题内（anchorNode 在条外 band，focusNode 在标题文本）
+  const rev = mkRange(titleText, 1, band, 1, band, titleText._start + 1, bar._end);
+  const vRev = resolveSelectionQuote(msel([rev], { anchorNode: band, focusNode: titleText }), p);
+  assert.deepEqual(vRev, vOrig);
+  // 条内结束
+  const vInside = resolveSelectionQuote(msel([mrange(titleText, 0, titleText, 12)]), p);
+  assert.equal(vInside.kind, 'verified');
+  if (vInside.kind === 'verified') assert.equal(vInside.text, 'ISOMULTI7777');
+  // 边界落到外层空白文本（仅空白）仍按实选标题认定；未登记非空白日期数字混入普通选区则不得归首尾
+  const normSpan = mel('span', quoteBodyAttrs(reg({ entityType: 'event', entityId: 'e_norm_day', projectId: 'p_norm' })), ['NORM-DAY881102']);
+  const dateText = mel('span', {}, ['28']);
+  const cell = mel('div', { 'data-quote-boundary': 'true' }, [normSpan, dateText]);
+  domTree(cell);
+  const nt = domTree(normSpan)[0]; const dt = domTree(dateText)[0];
+  assert.equal(resolveSelectionQuote(msel([mrange(nt, 0, dt, 2)]), p).kind, 'unverified');
+  const cleanToTail = mkRange(titleText, 2, tailText, 2, band, titleText._start + 2, tailText._start + 2);
+  assert.equal(resolveSelectionQuote(msel([cleanToTail]), p).kind, 'verified');
+  // 跨周分段：同一 event/version 两分段中间仅空白布局分隔可合并为同一来源
+  const xReg = reg({ entityType: 'event', entityId: 'e_iso_xweek', projectId: 'p_iso', field: 'title', version: 2 });
+  const s1 = mel('span', quoteBodyAttrs(xReg), ['ISOWK']);
+  const s2 = mel('span', quoteBodyAttrs(xReg), ['881109']);
+  const w1 = mel('div', { 'data-quote-boundary': 'true' }, [s1]);
+  const w2 = mel('div', { 'data-quote-boundary': 'true' }, [s2]);
+  const wrap = mel('div', {}, [w1, mel('span', {}, [' ']), w2]);
+  domTree(wrap);
+  const xt = textsOf(wrap);
+  const vX = resolveSelectionQuote(msel([mrange(xt[0], 0, xt[2], xt[2].textContent.length)]), p);
+  assert.equal(vX.kind, 'verified');
+  if (vX.kind === 'verified') { assert.equal(vX.text, 'ISOWK 881109'); assert.equal(vX.source.entityId, 'e_iso_xweek'); assert.equal(vX.source.version, 2); }
+  // 跨周真实跨两个不同实体正文绝不合并：两普通实体 -> unverified；隔离夹其他正文 -> 受保护且不外发整段
+  const otherNorm = reg({ entityType: 'event', entityId: 'e_norm_other', projectId: 'p_norm', field: 'title', version: 1 });
+  assert.equal(arbitrateSelectionQuote([frag('跨天A', isoEvent), frag('日期28', null)], p).kind, 'blocked_mixed_isolated');
+  assert.equal(arbitrateSelectionQuote([frag('普通甲', reg({ entityId: 'n1', projectId: 'p_norm' })), frag('普通乙', otherNorm)], p).kind, 'unverified');
+  const oSpan = mel('span', quoteBodyAttrs(otherNorm), ['OTHER']);
+  const twoWrap = mel('div', {}, [cell, oSpan]);
+  domTree(twoWrap);
+  const crossTwo = resolveSelectionQuote(msel([mrange(nt, 0, domTree(oSpan)[0], 5)]), p);
+  assert.equal(crossTwo.kind, 'unverified', '两个不同普通 event 正文跨选必须中性拦截而非归首尾');
+});

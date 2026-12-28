@@ -20,6 +20,7 @@ const RUNTIME_DIR = join(OUT_DIR, 'runtime');
 const NEUTRAL_NOTICE = '无法确认选文来源，请重新选择。';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDaysYmd = (ymd, n) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 const hashPwd = (pwd) => {
   const salt = randomBytes(16).toString('hex');
   const derived = scryptSync(pwd, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
@@ -80,10 +81,14 @@ async function main() {
   const relayToken = `wb040_s4a_${randomBytes(8).toString('hex')}`;
   const dbPath = join(RUNTIME_DIR, `wb040-s4a-${Date.now()}.sqlite`);
   const TODAY = localYmd();
+  const DAY2 = addDaysYmd(TODAY, 2);
+  const MONDAY = addDaysYmd(TODAY, 1 - (new Date(`${TODAY}T00:00:00Z`).getUTCDay() || 7));
+  const D_PILL = MONDAY === TODAY ? addDaysYmd(MONDAY, 1) : MONDAY;
   const M = {
     isoProject: 'S4A隔离项目-9001', normProject: 'S4A普通项目-9002',
     isoTask: 'S4A-ISO-TASK-9101', normTask: 'S4A-NORM-TASK-9102',
     histGlobal: 'HIST-GLOBAL-S4A-9201', histProject: 'HIST-PROJECT-S4A-9202',
+    calMulti: 'S4C-MULTI-9501', calPool: 'S4C-POOL-9502', calTimed: 'S4C-TIMED-9503', calPill: 'S4C-PILL-9504',
   };
   const account = { username: 'wb040_s4a', password: 'SyntheticPass!040' };
   const serverLogs = [];
@@ -157,6 +162,10 @@ async function main() {
     seed(`INSERT INTO projects (id, owner_id, name, client, progress_summary, next_step, status, visibility, ai_scope_policy, created_at, updated_at) VALUES ('p_norm_s4a', ?, ?, '合成普通客户', 'S4A普通进展文字', '普通下一步', 'active', 'private', 'normal', ?, ?)`, userId, M.normProject, ts, ts);
     seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_iso_s4a', ?, 'p_iso_s4a', ?, 'todo', '高', ?, ?, ?, ?)`, userId, M.isoTask, TODAY, TODAY, ts, ts);
     seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, pinned_top3_date, created_at, updated_at) VALUES ('t_norm_s4a', ?, 'p_norm_s4a', ?, 'todo', '中', ?, ?, ?, ?)`, userId, M.normTask, TODAY, TODAY, ts, ts);
+    seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, created_at, updated_at) VALUES ('e_s4c_multi', ?, 'p_iso_s4a', ?, ?, ?, '', '', 1, ?, ?)`, userId, M.calMulti, TODAY, DAY2, ts, ts);
+    seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, created_at, updated_at) VALUES ('e_s4c_pill', ?, 'p_norm_s4a', ?, ?, ?, '', '', 1, ?, ?)`, userId, M.calPill, D_PILL, D_PILL, ts, ts);
+    seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, created_at, updated_at) VALUES ('e_s4c_timed', ?, 'p_norm_s4a', ?, ?, ?, '15:00', '16:00', 0, ?, ?)`, userId, M.calTimed, TODAY, TODAY, ts, ts);
+    seed(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, due_date, scheduled_date, created_at, updated_at) VALUES ('t_s4c_pool', ?, 'p_iso_s4a', ?, 'todo', '高', ?, '', ?, ?)`, userId, M.calPool, TODAY, ts, ts);
     for (const [scope, text] of [['global', M.histGlobal], ['project:p_norm_s4a', M.histProject]]) {
       seed(`INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)`, userId, scope, `${text}-USER`, ts);
       seed(`INSERT INTO chat_messages (user_id, scope_id, role, content, attachments_json, created_at) VALUES (?, ?, 'assistant', ?, '[]', ?)`, userId, scope, `${text}-ASSISTANT`, ts);
@@ -595,6 +604,163 @@ async function main() {
       await page.keyboard.press('Escape'); await sleep(200);
       await link.click();
       await page.waitForSelector('.assistant-scope-btn:not([disabled])', { timeout: 5000 });
+    });
+    // 13-16. 片 4c 日历划词与编辑/拖拽排期/缩放共存（真实鼠标轨迹 + SQLite 落库核对）
+    const queryRow = (sql, ...args) => {
+      const d = new DatabaseSync(dbPath, { readOnly: true });
+      try { return d.prepare(sql).get(...args); } finally { d.close(); }
+    };
+    const waitRow = async (sql, pred, args, label) => {
+      const deadline = Date.now() + 4500;
+      let row = null;
+      while (Date.now() < deadline) { row = queryRow(sql, ...args); if (row && pred(row)) return row; await sleep(120); }
+      throw new Error(`timeout waiting ${label}: ${JSON.stringify(row)}`);
+    };
+    const clearSel = async () => {
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      await sleep(150);
+    };
+    const dragQuoteTitle = async (loc, ratio = 0.55) => {
+      await loc.scrollIntoViewIfNeeded(); await sleep(80);
+      const box = await loc.boundingBox();
+      if (!box) throw new Error('calendar title box missing');
+      return (await dragRect(page, { ...box, width: Math.max(20, Math.min(box.width * ratio, 64)) })).trim();
+    };
+    const assertNoDialog = async (label) => {
+      const n = await page.locator('.modal-backdrop[role="dialog"]').count();
+      if (n !== 0) throw new Error(`${label}: unexpected modal opened (${n})`);
+    };
+    const closeEventDetail = async () => {
+      const dlg = page.locator('.modal-backdrop[aria-label="日程详情"]');
+      await dlg.waitFor({ state: 'visible', timeout: 3000 });
+      await dlg.locator('.modal-head .icon-btn').first().click();
+      await dlg.waitFor({ state: 'hidden', timeout: 3000 });
+    };
+    await check('s4c-month-multiday-original-reverse-drag-vs-click', async () => {
+      await reloadHome(); await goView('日历');
+      await page.locator('[aria-label="月视图"]').first().click(); await sleep(500);
+      const bar = page.locator('.cal-multiday-bar').filter({ hasText: M.calMulti }).first();
+      const title = bar.locator('.cal-multiday-title');
+      await title.waitFor({ state: 'visible', timeout: 4000 });
+      for (const [k, v] of [['data-quote-entity-type', 'event'], ['data-quote-entity-id', 'e_s4c_multi'], ['data-quote-project-id', 'p_iso_s4a'], ['data-quote-field', 'title']]) {
+        if ((await title.getAttribute(k)) !== v) throw new Error(`multiday title ${k} mismatch`);
+      }
+      if ((await title.getAttribute('data-quote-isolated')) !== null || (await bar.getAttribute('data-quote-isolated')) !== null) throw new Error('client isolated flag present');
+      const tb = await title.boundingBox(), bb = await bar.boundingBox();
+      const y = tb.y + tb.height / 2;
+      await page.mouse.move(tb.x + 10, y); await page.mouse.down();
+      await page.mouse.move(bb.x + bb.width + 12, y, { steps: 14 }); await page.mouse.up(); await sleep(300);
+      const sel1 = (await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim();
+      if (!sel1 || !M.calMulti.includes(sel1)) throw new Error(`original overshoot invalid selection: ${JSON.stringify(sel1)}`);
+      await page.locator('.quote-toolbar-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+      await assertNoDialog('month multiday original overshoot');
+      await clearSel();
+      await page.mouse.move(bb.x + bb.width + 12, y); await page.mouse.down();
+      await page.mouse.move(tb.x + 3, y, { steps: 14 }); await page.mouse.up(); await sleep(300);
+      const sel2 = (await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim();
+      if (!sel2 || !M.calMulti.includes(sel2)) throw new Error(`reverse selection invalid: ${JSON.stringify(sel2)}`);
+      await assertNoDialog('month multiday reverse');
+      await clearSel();
+      await title.click();
+      await closeEventDetail();
+    });
+    await check('s4c-pool-card-select-click-and-real-drag-schedule', async () => {
+      try {
+        await page.setViewportSize({ width: 1680, height: 1000 });
+        await reloadHome(); await goView('日历');
+        await page.locator('[aria-label="月视图"]').first().click(); await sleep(450);
+        if (!(await page.locator('.cal-pool-pane').isVisible().catch(() => false))) {
+          await page.locator('.cal-pool-toggle').first().click();
+          await page.locator('.cal-pool-pane').waitFor({ state: 'visible', timeout: 4000 });
+        }
+        await sleep(200);
+        const card = page.locator('.cal-pool-card[data-pool-task-id="t_s4c_pool"]').first();
+        const title = card.locator('.cal-pool-title');
+        const sel = await dragQuoteTitle(title, 0.6);
+        if (!sel || !M.calPool.includes(sel)) throw new Error(`pool title drag selection invalid: ${JSON.stringify(sel)}`);
+        await assertNoDialog('pool title drag');
+        if ((await card.getAttribute('draggable')) !== 'true') throw new Error('pool card draggable not restored after text drag');
+        const rowAfterTextDrag = queryRow('SELECT scheduled_date FROM tasks WHERE id = ?', 't_s4c_pool');
+        if (!rowAfterTextDrag || rowAfterTextDrag.scheduled_date !== '') throw new Error(`text drag unexpectedly scheduled pool task: ${JSON.stringify(rowAfterTextDrag)}`);
+        await clearSel();
+        await title.click();
+        const schedDlg = page.locator('[role="dialog"][aria-label="排入日程时段"]');
+        await schedDlg.waitFor({ state: 'visible', timeout: 3000 });
+        await schedDlg.locator('.modal-foot button').filter({ hasText: '取消' }).first().click();
+        await schedDlg.waitFor({ state: 'hidden', timeout: 3000 });
+        await clearSel();
+        const dropDate = addDaysYmd(TODAY, 4);
+        const cell = page.locator(`.cal-month-cell[data-date="${dropDate}"]`).first();
+        await cell.scrollIntoViewIfNeeded(); await sleep(100);
+        const metaBox = await card.locator('.task-meta').first().boundingBox();
+        const cb = await cell.boundingBox();
+        await page.mouse.move(metaBox.x + 4, metaBox.y + metaBox.height / 2); await page.mouse.down();
+        await page.mouse.move(metaBox.x + 18, metaBox.y + 4, { steps: 4 });
+        await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2, { steps: 24 });
+        await page.mouse.up();
+        await waitRow('SELECT scheduled_date FROM tasks WHERE id = ?', (r) => r.scheduled_date === dropDate, ['t_s4c_pool'], `pool drag to ${dropDate}`);
+        await assertNoDialog('pool drag-and-drop');
+      } finally {
+        await page.setViewportSize({ width: 1440, height: 900 });
+      }
+    });
+    await check('s4c-week-timed-select-click-resize-and-real-drag-move', async () => {
+      await reloadHome(); await goView('日历');
+      await page.locator('[aria-label="周视图"]').first().click(); await sleep(500);
+      const block = page.locator('.cal-time-block[data-entity-id="e_s4c_timed"]').first();
+      const title = block.locator('.cal-time-block-title');
+      const sel = await dragQuoteTitle(title, 0.6);
+      if (!sel || !M.calTimed.includes(sel)) throw new Error(`timed title selection invalid: ${JSON.stringify(sel)}`);
+      await assertNoDialog('week timed title drag');
+      const before = queryRow('SELECT start_date, start_time, end_time FROM events WHERE id = ?', 'e_s4c_timed');
+      if (!before || before.start_date !== TODAY || before.start_time !== '15:00' || before.end_time !== '16:00') throw new Error(`text selection mutated event: ${JSON.stringify(before)}`);
+      if ((await block.getAttribute('draggable')) !== 'true') throw new Error('timed block draggable not restored');
+      await clearSel();
+      await title.click();
+      await closeEventDetail();
+      // 缩放共存：底部手柄下拖 2 个 15min 槽位 -> 16:30
+      const handle = block.locator('[data-resize-handle="bottom"]');
+      await handle.scrollIntoViewIfNeeded(); await sleep(80);
+      const hb = await handle.boundingBox();
+      const colBox = await page.locator(`.cal-day-column[data-col-date="${TODAY}"]`).first().boundingBox();
+      const slotPx = colBox.height / 96;
+      await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2); await page.mouse.down();
+      await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2 + slotPx * 2, { steps: 8 });
+      await page.mouse.up();
+      await waitRow('SELECT end_time FROM events WHERE id = ?', (r) => r.end_time === '16:30', ['e_s4c_timed'], 'resize to 16:30');
+      await assertNoDialog('resize handle');
+      // 非标题时间元信息手柄拖拽改期到 11:00（标题与落点同时在滚动视口内）
+      await page.evaluate(() => { const s = document.querySelector('.cal-time-scroll'); if (s) s.scrollTop = 44 * 14 - 60; });
+      await sleep(200);
+      const metaBox = await block.locator('.cal-time-block-meta').first().boundingBox();
+      const cb2 = await page.locator(`.cal-day-column[data-col-date="${TODAY}"]`).first().boundingBox();
+      const scBox = await page.locator('.cal-time-scroll').boundingBox();
+      const targetY = cb2.y + 44 * slotPx + slotPx * 0.3;
+      if (metaBox.y < scBox.y || metaBox.y > scBox.y + scBox.height || targetY < scBox.y || targetY > scBox.y + scBox.height) throw new Error('drag endpoints outside scroll viewport');
+      await page.mouse.move(metaBox.x + 8, metaBox.y + metaBox.height / 2); await page.mouse.down();
+      await page.mouse.move(metaBox.x + 20, metaBox.y - 6, { steps: 4 });
+      await page.mouse.move(cb2.x + cb2.width / 2, targetY, { steps: 20 });
+      await page.mouse.up();
+      await waitRow('SELECT start_time FROM events WHERE id = ?', (r) => r.start_time === '11:00', ['e_s4c_timed'], 'timed block move to 11:00');
+      await assertNoDialog('timed block drag move');
+    });
+    await check('s4c-month-pill-and-week-all-day-select-vs-click', async () => {
+      await reloadHome(); await goView('日历');
+      await page.locator('[aria-label="月视图"]').first().click(); await sleep(500);
+      const pillTitle = page.locator(`.cal-month-cell[data-date="${D_PILL}"] .cal-month-pill`).filter({ hasText: M.calPill }).first().locator('.cal-month-pill-title');
+      const sel1 = await dragQuoteTitle(pillTitle, 0.7);
+      if (!sel1 || !M.calPill.includes(sel1)) throw new Error(`month pill selection invalid: ${JSON.stringify(sel1)}`);
+      await assertNoDialog('month single-day pill drag');
+      await clearSel();
+      await pillTitle.click(); await closeEventDetail();
+      await page.locator('[aria-label="周视图"]').first().click(); await sleep(500);
+      const adTitle = page.locator('.cal-allday-row .cal-month-pill').filter({ hasText: M.calPill }).first().locator('.cal-month-pill-title');
+      const sel2 = await dragQuoteTitle(adTitle, 0.7);
+      if (!sel2 || !M.calPill.includes(sel2)) throw new Error(`week all-day selection invalid: ${JSON.stringify(sel2)}`);
+      await assertNoDialog('week all-day bar drag');
+      await clearSel();
+      await adTitle.click(); await closeEventDetail();
     });
     results.checks = checks;
     results.summary = { total: checks.length, passed: checks.filter((c) => c.ok).length, failed: checks.filter((c) => !c.ok).length, pageErrors: results.pageErrors.length };

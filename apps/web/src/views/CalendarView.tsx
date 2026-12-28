@@ -10,6 +10,7 @@ import {
   sortTasksByCriticalDate,
 } from '@workbench/shared';
 import { apiFetch, todayYmdLocal } from '../lib/api';
+import { quoteBodyAttrs } from '../lib/selection-quote';
 import {
   buildMonthGrid,
   buildWeekDays,
@@ -35,11 +36,13 @@ import {
   addMinutesToTime,
   calcTimeDiffMinutes,
   formatDurationLabel,
+  handleQuoteDraggableMouseDown,
   hasRecognizedSchedule,
   itemSourceLabel,
   resolveSlotConflictTitle,
   resolveTimeConflictTitle,
   slotToTime,
+  useCalendarQuoteSelectionGuard,
 } from '../components/calendar/CalendarModals';
 import type {
   CalendarDragPayload,
@@ -126,6 +129,7 @@ export function CalendarView() {
   const manualTimeOverrideRef = useRef(false);
   const resizeStateRef = useRef<ResizeState | null>(null);
   const suppressClickUntilRef = useRef(0);
+  const isSelectionDragClick = useCalendarQuoteSelectionGuard();
   const dragRafRef = useRef<number | null>(null);
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
@@ -1315,10 +1319,20 @@ export function CalendarView() {
                           <div
                             key={`${it.id}-${d.ymd}`}
                             data-readonly={it.readOnly ? 'true' : undefined}
+                            data-quote-boundary="true"
                             className={`cal-month-pill ${eventAccentClass(it)}`}
-                            onClick={() => openItem(it)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isSelectionDragClick()) return;
+                              openItem(it);
+                            }}
                           >
-                            <span className="cal-month-pill-title">{it.title}</span>
+                            <span
+                              className="cal-month-pill-title select-text"
+                              {...quoteBodyAttrs({ entityType: it.kind === 'task_block' ? 'task' : 'event', entityId: it.masterId, projectId: it.projectId ?? null, field: 'title', version: it.version })}
+                            >
+                              {it.title}
+                            </span>
                             {it.readOnly ? <LockIcon /> : null}
                           </div>
                         ))}
@@ -1469,7 +1483,9 @@ export function CalendarView() {
                               data-entity-id={it.masterId}
                               data-readonly={it.readOnly ? 'true' : undefined}
                               data-allday-task={pos.isAllDayTask ? 'true' : undefined}
+                              data-quote-boundary="true"
                               draggable={!it.readOnly && !isResizing}
+                              onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, !it.readOnly && !isResizing)}
                               tabIndex={0}
                               onDragStart={(e) => {
                                 if (it.readOnly || isResizing) {
@@ -1509,6 +1525,7 @@ export function CalendarView() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 if (Date.now() < suppressClickUntilRef.current) return;
+                                if (isSelectionDragClick()) return;
                                 openItem(it);
                               }}
                             >
@@ -1524,7 +1541,12 @@ export function CalendarView() {
                                       {isDone ? '✓' : ''}
                                     </button>
                                   ) : null}
-                                  <span className="cal-time-block-title">{it.title}</span>
+                                  <span
+                                    className="cal-time-block-title select-text"
+                                    {...quoteBodyAttrs({ entityType: it.kind === 'task_block' ? 'task' : 'event', entityId: it.masterId, projectId: projectId ?? null, field: 'title', version: it.version })}
+                                  >
+                                    {it.title}
+                                  </span>
                                   {it.readOnly ? <LockIcon /> : null}
                                 </div>
                                 <div className="cal-time-block-meta tabular-nums">

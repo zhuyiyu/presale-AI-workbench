@@ -26,6 +26,44 @@ export interface CalendarDropPreview {
   spanSlots: number;
 }
 
+/** 日历条目划词点击守卫：区分真实拖选与纯单击，拖选松手后的合成 click 不打开编辑/排期弹窗。 */
+export function useCalendarQuoteSelectionGuard(): () => boolean {
+  const dragRef = React.useRef(false);
+  const downRef = React.useRef<{ x: number; y: number } | null>(null);
+  React.useEffect(() => {
+    const onDown = (e: MouseEvent) => { downRef.current = { x: e.clientX, y: e.clientY }; dragRef.current = false; };
+    const onMove = (e: MouseEvent) => { if (downRef.current && Math.hypot(e.clientX - downRef.current.x, e.clientY - downRef.current.y) > 4) dragRef.current = true; };
+    const onUp = () => { downRef.current = null; };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+    };
+  }, []);
+  return () => {
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0) || dragRef.current;
+  };
+}
+
+/** 标题正文按下时临时关闭外层 HTML5 draggable（draggable 容器 UA 样式禁选文本且抢占拖选），松手恢复，非正文区仍走原拖拽排期。 */
+export function handleQuoteDraggableMouseDown(e: React.MouseEvent<HTMLElement>, canDrag: boolean): void {
+  const el = e.currentTarget;
+  const fromQuote = Boolean((e.target as HTMLElement | null)?.closest?.('[data-quote-body]'));
+  el.draggable = canDrag && !fromQuote;
+  if (el.draggable || typeof window === 'undefined') return;
+  const restore = () => {
+    el.draggable = canDrag;
+    window.removeEventListener('mouseup', restore, true);
+    window.removeEventListener('dragend', restore, true);
+  };
+  window.addEventListener('mouseup', restore, true);
+  window.addEventListener('dragend', restore, true);
+}
+
 export interface TaskBlockDraft {
   done: boolean;
   allDay: boolean;

@@ -161,12 +161,22 @@ async function dragRect(page, rect, overshootRight = false) {
   const y = rect.y + rect.height / 2;
   const startX = rect.startX ?? rect.x + 2;
   const endX = rect.endX ?? (overshootRight ? rect.x + rect.width + 12 : rect.x + Math.max(20, rect.width - 2));
-  await page.mouse.move(startX, y);
+  const startY = rect.startY ?? y;
+  const endY = rect.endY ?? y;
+  await page.mouse.move(startX, startY);
   await page.mouse.down();
-  await page.mouse.move(endX, y, { steps: 14 });
+  await page.mouse.move(endX, endY, { steps: rect.steps ?? 14 });
   await page.mouse.up();
   await sleep(300);
   return page.evaluate(() => window.getSelection()?.toString() ?? '');
+}
+function hasTitleFragment(selected, title, minChars) {
+  const compactSel = String(selected || '').replace(/\s+/g, '');
+  const t = String(title || '').replace(/\s+/g, '');
+  for (let n = Math.min(t.length, Math.max(minChars, 4)); n >= minChars; n -= 1) {
+    for (let i = 0; i + n <= t.length; i += 1) if (compactSel.includes(t.slice(i, i + n))) return true;
+  }
+  return false;
 }
 async function findVisibleTextRect(page, marker) {
   return page.evaluate((needle) => {
@@ -199,12 +209,26 @@ async function main() {
   const dbPath = join(RUNTIME_DIR, `wb040-${Date.now()}.sqlite`);
   const TODAY = localYmd();
   const DAY2 = addDaysYmd(TODAY, 2);
+  const isoMondayOf = (ymd) => { const wd = new Date(`${ymd}T00:00:00Z`).getUTCDay() || 7; return addDaysYmd(ymd, 1 - wd); };
+  const MONDAY = isoMondayOf(TODAY);
+  const GRID_START = isoMondayOf(`${TODAY.slice(0, 7)}-01`);
+  const OTHER_WEEK_DAYS = [0, 1, 2, 3, 4, 5].map((i) => addDaysYmd(MONDAY, i)).filter((d) => d !== TODAY);
+  const D_MSINGLE = OTHER_WEEK_DAYS[0];
+  const D_CTASK = OTHER_WEEK_DAYS[1];
+  const D_WALL = OTHER_WEEK_DAYS[2];
+  const XW_START = addDaysYmd(GRID_START, 18);
+  const XW_END = addDaysYmd(GRID_START, 23);
+  const N_MULTI_START = addDaysYmd(MONDAY, 4);
+  const N_MULTI_END = addDaysYmd(MONDAY, 5);
   const M = {
     isoTask: 'ISO-TASK-LIST-777001', isoNote: 'ISO-NOTE-777002', isoProject: '隔离项目ISO-PRJ-777000',
     isoProgress: 'SUMMARY-iso-ABCDE123456789', isoMulti: 'ISOMULTI777777', normTask: 'NORM-TASK-777009',
     normEvent: 'NORM-EVENT-777010', normLoc: 'NORM-LOC-777011', normNote: 'NORM-EVENT-NOTE-777012',
     normPlainNote: 'NORM-PLAIN-NOTE-777013', normProject: '普通项目NORM-PRJ-777008',
     normProgress: 'SUMMARY-norm-XYZ987654321', isoClient: '合成隔离客户', normClient: '合成普通客户',
+    isoSingle: 'ISO-DAY881101', normSingle: 'NORM-DAY881102', isoCalTask: 'ISOT881103', normCalTask: 'NRMT881104',
+    isoPool: 'ISO-POOL881105', normPool: 'NORM-POOL881106', isoTimed: 'ISO-TIME881107', normTimed: 'NORM-TIME881108',
+    isoXWeek: 'ISOWK881109', normWAll: 'NORM-WALL881110', normMulti: 'NORM-MULTI-881112',
   };
   const accountA = { username: 'wb040_alpha', password: 'SyntheticPass!040' };
   const accountB = { username: 'wb040_beta', password: 'SyntheticPass!040' };
@@ -257,6 +281,21 @@ async function main() {
     seed(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, location, note, created_at, updated_at) VALUES ('e_norm_today', ?, 'p_norm', ?, ?, ?, '09:00', '10:00', 0, ?, ?, ?, ?)`, userIdA, M.normEvent, TODAY, TODAY, M.normLoc, M.normNote, ts, ts);
     seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_iso', ?, 'p_iso', '其他', ?, 0, ?, ?)`, userIdA, M.isoNote, ts, ts);
     seed(`INSERT INTO notes (id, owner_id, project_id, category, content, pinned, created_at, updated_at) VALUES ('n_norm_plain', ?, NULL, '其他', ?, 0, ?, ?)`, userIdA, M.normPlainNote, ts, ts);
+    const seedEvent = db.prepare(`INSERT INTO events (id, owner_id, project_id, title, start_date, end_date, start_time, end_time, all_day, location, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`);
+    const calEvent = (id, pid, title, s, e, st, et, allDay) => seedEvent.run(id, userIdA, pid, title, s, e, st, et, allDay, ts, ts);
+    calEvent('e_iso_xweek', 'p_iso', M.isoXWeek, XW_START, XW_END, '', '', 1);
+    calEvent('e_iso_single', 'p_iso', M.isoSingle, D_MSINGLE, D_MSINGLE, '', '', 1);
+    calEvent('e_norm_single', 'p_norm', M.normSingle, D_MSINGLE, D_MSINGLE, '10:00', '11:00', 0);
+    calEvent('e_iso_timed', 'p_iso', M.isoTimed, TODAY, TODAY, '15:00', '16:00', 0);
+    calEvent('e_norm_timed', 'p_norm', M.normTimed, TODAY, TODAY, '16:00', '17:00', 0);
+    calEvent('e_norm_wallday', 'p_norm', M.normWAll, D_WALL, D_WALL, '', '', 1);
+    calEvent('e_norm_multi', 'p_norm', M.normMulti, N_MULTI_START, N_MULTI_END, '', '', 1);
+    const seedTask = db.prepare(`INSERT INTO tasks (id, owner_id, project_id, title, status, priority, scheduled_date, scheduled_start, scheduled_end, due_date, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)`);
+    const calTask = (id, pid, title, pri, sd, ss, se) => seedTask.run(id, userIdA, pid, title, pri, sd, ss, se, sd || TODAY, ts, ts);
+    calTask('t_iso_cal', 'p_iso', M.isoCalTask, '高', D_CTASK, '14:00', '15:00');
+    calTask('t_norm_cal', 'p_norm', M.normCalTask, '中', D_CTASK, '11:00', '11:45');
+    calTask('t_iso_pool', 'p_iso', M.isoPool, '高', '', '', '');
+    calTask('t_norm_pool', 'p_norm', M.normPool, '中', '', '', '');
     db.close();
     // 2) 重启绑定合成账号甲为 relay owner，启动回环助手。
     serverProc.kill('SIGTERM');
@@ -315,9 +354,75 @@ async function main() {
       const box = await loc.boundingBox();
       return box ? { rect: { ...box, width: Math.max(16, box.width * 0.8) }, overshootRight: false, targetKind } : null;
     };
+    // 日历实选助手：按标题文本节点精确字符 Range 取像素，确保只拖选真实标题字符而非时间/日期/空串。
+    const evSrc = (id, projectId) => ({ entityType: 'event', entityId: id, projectId, field: 'title', version: 1 });
+    const taskSrc = (id, projectId) => ({ entityType: 'task', entityId: id, projectId, field: 'title', version: 1 });
+    const titleRangeBox = (loc, from, to) => loc.evaluate((el, args) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let tn = walker.nextNode();
+      while (tn && !tn.textContent) tn = walker.nextNode();
+      if (!tn || !tn.textContent) return null;
+      const len = tn.textContent.length;
+      const eb = el.getBoundingClientRect();
+      const r = document.createRange();
+      let end = Math.min(len, args.to);
+      while (end > args.from + 1) {
+        r.setStart(tn, Math.max(args.from, end - 1)); r.setEnd(tn, end);
+        const cb = r.getBoundingClientRect();
+        if (cb.width > 0 && cb.right <= eb.right - 2) break;
+        end -= 1;
+      }
+      r.setStart(tn, Math.min(args.from, end)); r.setEnd(tn, end);
+      const b = r.getBoundingClientRect();
+      return { x: b.x, y: b.y, width: Math.max(0, Math.min(b.right, eb.right - 1) - b.x), height: b.height };
+    }, { from, to });
+    const titleTarget = (selector, marker, targetKind) => async () => {
+      const loc = page.locator(selector).filter({ hasText: marker }).first();
+      await loc.waitFor({ state: 'visible', timeout: 8000 });
+      await loc.scrollIntoViewIfNeeded();
+      await sleep(100);
+      const r = await titleRangeBox(loc, 0, Math.min(10, marker.length));
+      if (!r || r.width < 8) return null;
+      const startX = r.x + 1, endX = r.x + r.width - 1, y = r.y + r.height / 2;
+      return { rect: { x: r.x, y: r.y, width: Math.max(16, endX - startX), height: r.height, startX, endX, startY: y, endY: y }, overshootRight: false, targetKind };
+    };
+    const openCalMode = async (ariaLabel) => {
+      await goView('日历');
+      await page.locator(`[aria-label="${ariaLabel}"]`).first().click();
+      await sleep(450);
+    };
+    const openPoolCal = async () => {
+      await openCalMode('周视图');
+      if (!(await page.locator('.cal-pool-pane').isVisible().catch(() => false))) {
+        await page.locator('.cal-pool-toggle').first().click();
+        await page.locator('.cal-pool-pane').waitFor({ state: 'visible', timeout: 5000 });
+      }
+      await sleep(250);
+    };
+    const openDayAt = async (ymd) => {
+      await openCalMode('日视图');
+      const diff = Math.round((Date.parse(`${ymd}T00:00:00Z`) - Date.parse(`${TODAY}T00:00:00Z`)) / 86400000);
+      const btn = page.locator(`[aria-label="${diff >= 0 ? '下一周期' : '上一周期'}"]`).first();
+      for (let i = 0; i < Math.abs(diff); i += 1) { await btn.click(); await sleep(70); }
+      await page.locator('section[aria-label="日视图时间轴"]').waitFor({ state: 'visible', timeout: 5000 });
+      await sleep(400);
+    };
+    const MONTH_MULTI_TITLE = '.cal-multiday-bar .cal-multiday-title';
+    const MONTH_PILL_TITLE = '.cal-month-cell .cal-month-pill .cal-month-pill-title';
+    const ALLDAY_TITLE = '.cal-allday-row .cal-month-pill-title';
+    const WEEK_TIMED_TITLE = '.cal-time-body.is-week .cal-time-block .cal-time-block-title';
+    const DAY_TIMED_TITLE = '.cal-time-body.is-day .cal-time-block .cal-time-block-title';
+    const POOL_TITLE = '.cal-pool-card .cal-pool-title';
+    const calSc = (id, label, marker, entity, extra = {}) => ({
+      id, label, marker, isolated: entity.projectId === 'p_iso', dragNoEdit: true,
+      expectedTitle: marker, expectedEntity: entity, cleanOnly: true, minTitleChars: 4,
+      ...(entity.projectId !== 'p_iso' ? { expectedSourcePrefix: `${entity.entityType}:${entity.entityId}@${entity.version}#${entity.field}` } : {}),
+      ...extra,
+    });
     const scenarios = [
       {
         id: 'month-cross-day', label: '日历月视图跨天全天条', marker: M.isoMulti, isolated: true,
+        dragNoEdit: true, expectedTitle: M.isoMulti, expectedEntity: evSrc('e_iso_allday', 'p_iso'), cleanOnly: false, minTitleChars: 4,
         prepare: async () => {
           await goView('日历');
           await page.locator('[aria-label="月视图"]').first().click();
@@ -334,6 +439,106 @@ async function main() {
           return { rect: { x: box.x, y: box.y, width: box.width, height: box.height, startX: box.x + 10, endX: barBox.x + barBox.width + 12 }, targetKind: 'cal-multiday-title' };
         },
       },
+      calSc('month-cross-day-reverse', '月跨天反向拖选（条右界外拖回标题）', M.isoMulti, evSrc('e_iso_allday', 'p_iso'), {
+        cleanOnly: false, minTitleChars: 5,
+        prepare: async () => openCalMode('月视图'),
+        target: async () => {
+          const title = page.locator(MONTH_MULTI_TITLE).filter({ hasText: M.isoMulti }).first();
+          await title.waitFor({ state: 'visible', timeout: 8000 });
+          await title.scrollIntoViewIfNeeded(); await sleep(100);
+          const barBox = await title.locator('..').boundingBox();
+          const r = await titleRangeBox(title, 0, 10);
+          if (!barBox || !r) return null;
+          const y = r.y + r.height / 2;
+          return { rect: { x: r.x, y: r.y, width: barBox.x + barBox.width + 12 - r.x, height: r.height, startX: barBox.x + barBox.width + 12, startY: y, endX: r.x + 2, endY: y }, overshootRight: false, targetKind: 'cal-multiday-reverse' };
+        },
+      }),
+      calSc('month-cross-day-inside', '月跨天条内拖选结束', M.isoMulti, evSrc('e_iso_allday', 'p_iso'), {
+        prepare: async () => openCalMode('月视图'),
+        target: titleTarget(MONTH_MULTI_TITLE, M.isoMulti, 'cal-multiday-inside'),
+      }),
+      calSc('month-cross-day-xweek', '月跨天跨周分段实选同一 event', M.isoXWeek, evSrc('e_iso_xweek', 'p_iso'), {
+        cleanOnly: false, minTitleChars: 6, minSegments: 2,
+        prepare: async () => { await openCalMode('月视图'); await page.evaluate(() => window.scrollTo(0, 0)); await sleep(150); },
+        target: async () => {
+          const bars = page.locator('.cal-multiday-bar').filter({ hasText: M.isoXWeek });
+          const segCount = await bars.count();
+          if (segCount < 2) return null;
+          const t0 = bars.nth(0).locator('.cal-multiday-title');
+          const t1 = bars.nth(1).locator('.cal-multiday-title');
+          await t0.scrollIntoViewIfNeeded(); await t1.scrollIntoViewIfNeeded();
+          let r0 = await titleRangeBox(t0, 0, 10), r1 = await titleRangeBox(t1, 0, 10);
+          if (!r0 || !r1) return null;
+          if (r0.y < 60 || r1.y + r1.height > 820) {
+            await page.evaluate((mid) => window.scrollBy(0, mid - window.innerHeight / 2), (r0.y + r1.y) / 2);
+            await sleep(150);
+            r0 = await titleRangeBox(t0, 0, 10); r1 = await titleRangeBox(t1, 0, 10);
+          }
+          if (!r0 || !r1 || r0.y < 0 || r1.y + r1.height > 900 || r1.y <= r0.y) return null;
+          const readReg = (loc) => loc.evaluate((el) => ({ entityType: el.getAttribute('data-quote-entity-type'), entityId: el.getAttribute('data-quote-entity-id'), projectId: el.getAttribute('data-quote-project-id') || null, field: el.getAttribute('data-quote-field'), version: Number(el.getAttribute('data-quote-version')) }));
+          const segmentEntities = [await readReg(t0), await readReg(t1)];
+          const startY = r0.y + r0.height / 2, endY = r1.y + r1.height / 2;
+          return { segmentCount: segCount, segmentEntities, targetKind: 'cal-multiday-xweek', overshootRight: false,
+            rect: { x: r0.x, y: r0.y, width: Math.max(30, Math.abs(r1.x - r0.x) + 30), height: Math.max(16, r1.y - r0.y), startX: r0.x + 2, startY, endX: r1.x + r1.width - 2, endY, steps: 20 } };
+        },
+      }),
+      calSc('month-cross-day-normal', '月跨天普通事件对照', M.normMulti, evSrc('e_norm_multi', 'p_norm'), {
+        prepare: async () => openCalMode('月视图'), target: titleTarget(MONTH_MULTI_TITLE, M.normMulti, 'cal-multiday-normal'),
+      }),
+      calSc('month-single-event-iso', '月单日条隔离 event', M.isoSingle, evSrc('e_iso_single', 'p_iso'), {
+        prepare: async () => openCalMode('月视图'), target: titleTarget(MONTH_PILL_TITLE, M.isoSingle, 'month-single-event-iso'),
+      }),
+      calSc('month-single-event-normal', '月单日条普通 event 对照', M.normSingle, evSrc('e_norm_single', 'p_norm'), {
+        prepare: async () => openCalMode('月视图'), target: titleTarget(MONTH_PILL_TITLE, M.normSingle, 'month-single-event-normal'),
+      }),
+      calSc('month-single-task-iso', '月单日条隔离 task 时间块', M.isoCalTask, taskSrc('t_iso_cal', 'p_iso'), {
+        prepare: async () => openCalMode('月视图'), target: titleTarget(MONTH_PILL_TITLE, M.isoCalTask, 'month-single-task-iso'),
+      }),
+      calSc('month-single-task-normal', '月单日条普通 task 时间块对照', M.normCalTask, taskSrc('t_norm_cal', 'p_norm'), {
+        prepare: async () => openCalMode('月视图'), target: titleTarget(MONTH_PILL_TITLE, M.normCalTask, 'month-single-task-normal'),
+      }),
+      calSc('pool-task-isolated', '待排期卡隔离 task 标题', M.isoPool, taskSrc('t_iso_pool', 'p_iso'), {
+        prepare: openPoolCal, target: titleTarget(POOL_TITLE, M.isoPool, 'pool-task-iso'),
+      }),
+      calSc('pool-task-normal', '待排期卡普通 task 标题对照', M.normPool, taskSrc('t_norm_pool', 'p_norm'), {
+        prepare: openPoolCal, target: titleTarget(POOL_TITLE, M.normPool, 'pool-task-normal'),
+      }),
+      calSc('week-timed-event-iso', '周定时块隔离 event 标题', M.isoTimed, evSrc('e_iso_timed', 'p_iso'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(WEEK_TIMED_TITLE, M.isoTimed, 'week-timed-iso'),
+      }),
+      calSc('week-timed-event-normal', '周定时块普通 event 标题对照', M.normTimed, evSrc('e_norm_timed', 'p_norm'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(WEEK_TIMED_TITLE, M.normTimed, 'week-timed-normal'),
+      }),
+      calSc('week-timed-task-iso', '周定时块隔离 task 标题', M.isoCalTask, taskSrc('t_iso_cal', 'p_iso'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(WEEK_TIMED_TITLE, M.isoCalTask, 'week-timed-task-iso'),
+      }),
+      calSc('week-timed-task-normal', '周定时块普通 task 标题对照', M.normCalTask, taskSrc('t_norm_cal', 'p_norm'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(WEEK_TIMED_TITLE, M.normCalTask, 'week-timed-task-normal'),
+      }),
+      calSc('week-all-day', '周全天条隔离 event 独立实选', M.isoMulti, evSrc('e_iso_allday', 'p_iso'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(ALLDAY_TITLE, M.isoMulti, 'week-all-day-iso'),
+      }),
+      calSc('week-all-day-normal', '周全天条普通 event 对照', M.normWAll, evSrc('e_norm_wallday', 'p_norm'), {
+        prepare: async () => openCalMode('周视图'), target: titleTarget(ALLDAY_TITLE, M.normWAll, 'week-all-day-normal'),
+      }),
+      calSc('day-all-day-iso', '日全天条隔离 event 独立实选', M.isoMulti, evSrc('e_iso_allday', 'p_iso'), {
+        prepare: async () => openDayAt(TODAY), target: titleTarget(ALLDAY_TITLE, M.isoMulti, 'day-all-day-iso'),
+      }),
+      calSc('day-all-day-normal', '日全天条普通 event 对照', M.normWAll, evSrc('e_norm_wallday', 'p_norm'), {
+        prepare: async () => openDayAt(D_WALL), target: titleTarget(ALLDAY_TITLE, M.normWAll, 'day-all-day-normal'),
+      }),
+      calSc('day-timed-iso', '日定时块隔离 event 独立实选', M.isoTimed, evSrc('e_iso_timed', 'p_iso'), {
+        prepare: async () => openDayAt(TODAY), target: titleTarget(DAY_TIMED_TITLE, M.isoTimed, 'day-timed-iso'),
+      }),
+      calSc('day-timed-normal', '日定时块普通 event 对照', M.normTimed, evSrc('e_norm_timed', 'p_norm'), {
+        prepare: async () => openDayAt(TODAY), target: titleTarget(DAY_TIMED_TITLE, M.normTimed, 'day-timed-normal'),
+      }),
+      calSc('day-timed-task-iso', '日定时块隔离 task 独立实选', M.isoCalTask, taskSrc('t_iso_cal', 'p_iso'), {
+        prepare: async () => openDayAt(D_CTASK), target: titleTarget(DAY_TIMED_TITLE, M.isoCalTask, 'day-timed-task-iso'),
+      }),
+      calSc('day-timed-task-normal', '日定时块普通 task 对照', M.normCalTask, taskSrc('t_norm_cal', 'p_norm'), {
+        prepare: async () => openDayAt(D_CTASK), target: titleTarget(DAY_TIMED_TITLE, M.normCalTask, 'day-timed-task-normal'),
+      }),
       { id: 'tasks-list', label: '全部任务标题', marker: M.isoTask, isolated: true, dragNoEdit: true, prepare: async () => goView('全部任务'), target: textTarget(M.isoTask, 'task-title', true) },
       {
         id: 'today-focus', label: '今日聚焦任务项目文字', marker: M.isoProject, isolated: true, dragNoEdit: true,
@@ -411,16 +616,20 @@ async function main() {
       const attachmentMarker = attachmentMarkerFor(scenario.id, entry);
       await reloadHome();
       await scenario.prepare();
-      const target = await scenario.target();
+      let target = null;
+      let targetError = '';
+      try { target = await scenario.target(); } catch (err) { target = null; targetError = err instanceof Error ? err.message.split('\n')[0] : String(err); }
       const cell = {
         scenario: scenario.id, label: scenario.label, isolated: scenario.isolated, entry, marker: scenario.marker,
-        targetKind: target?.targetKind ?? 'missing', selected: '', question, status: 'unknown', request: null,
+        targetKind: target?.targetKind ?? 'missing', targetError, selected: '', question, status: 'unknown', request: null,
         receiptDelta: 0, fixedNoticeDelta: 0, neutralNoticeDelta: 0, leak: null,
         pageRegistered: (await page.locator('.view-container [data-quote-body]').count()) > 0,
         attachmentMarker, attachmentLoaded: false,
       };
       if (!target) {
         cell.status = 'unverified-target-missing';
+        cell.periodLabel = await page.locator('.cal-period-label').first().innerText().catch(() => '');
+        cell.calTitles = await page.locator('.cal-time-block-title, .cal-month-pill-title, .cal-multiday-title').allInnerTexts().catch(() => []);
         results.cells.push(cell);
         return cell;
       }
@@ -441,6 +650,30 @@ async function main() {
         cell.status = 'unverified-empty-selection';
         results.cells.push(cell);
         return cell;
+      }
+      if (scenario.expectedEntity) {
+        const selInfo = await page.evaluate(() => {
+          const sel = window.getSelection();
+          const srcOf = (n) => {
+            const el = n && n.nodeType === 3 ? n.parentElement : n;
+            const body = el && el.closest ? el.closest('[data-quote-body]') : null;
+            if (!body) return null;
+            return { entityType: body.getAttribute('data-quote-entity-type'), entityId: body.getAttribute('data-quote-entity-id'), projectId: body.getAttribute('data-quote-project-id') || null, field: body.getAttribute('data-quote-field'), version: Number(body.getAttribute('data-quote-version')) };
+          };
+          return {
+            domSource: sel && sel.rangeCount ? srcOf(sel.getRangeAt(0).startContainer) || srcOf(sel.anchorNode) : null,
+            isolatedAttrCount: document.querySelectorAll('.view-container [data-quote-body][data-quote-isolated]').length,
+          };
+        });
+        Object.assign(cell, selInfo, { segmentCount: target.segmentCount ?? 0, segmentEntities: target.segmentEntities ?? null });
+        const exp = scenario.expectedEntity;
+        const sameSrc = (ds) => Boolean(ds && ds.entityType === exp.entityType && ds.entityId === exp.entityId && (ds.projectId || null) === (exp.projectId ?? null) && ds.field === exp.field && ds.version === exp.version);
+        if (!sameSrc(cell.domSource)) cell.evidenceFail = 'fail-dom-source-mismatch';
+        else if (cell.isolatedAttrCount !== 0) cell.evidenceFail = 'fail-client-isolated-flag';
+        else if (!hasTitleFragment(selected, scenario.expectedTitle, scenario.minTitleChars ?? 4)) cell.evidenceFail = 'fail-title-fragment-missing';
+        else if (scenario.cleanOnly && !scenario.expectedTitle.includes(selected)) cell.evidenceFail = 'fail-selection-not-clean-title';
+        else if (scenario.minSegments && (cell.segmentCount < scenario.minSegments || !cell.segmentEntities || cell.segmentEntities.length < scenario.minSegments || !cell.segmentEntities.every(sameSrc))) cell.evidenceFail = 'fail-cross-week-segments';
+        else cell.evidenceFail = null;
       }
       const fixedBefore = await page.locator(`text=${ISOLATED_NOTICE}`).count();
       const neutralBefore = await page.locator(`text=${NEUTRAL_NOTICE}`).count();
@@ -504,6 +737,12 @@ async function main() {
         cell.receiptHasVerifiedSource = hasSourceTag && (!scenario.expectedSourcePrefix || receiptText.includes(`（来源：${scenario.expectedSourcePrefix}`));
         cell.status = evaluateNormalCell(cell);
       }
+      if ((cell.status === 'pass-normal' || (cell.status === 'pass' && cell.request?.uiContext?.selectedQuoteSource)) && scenario.expectedEntity) {
+        const qs = cell.request?.uiContext?.selectedQuoteSource;
+        const exp = scenario.expectedEntity;
+        if (!qs || qs.entityType !== exp.entityType || qs.entityId !== exp.entityId || qs.field !== exp.field || qs.version !== exp.version || (qs.projectId ?? null) !== (exp.projectId ?? null)) cell.status = 'fail-request-source-mismatch';
+      }
+      if ((cell.status === 'pass' || cell.status === 'pass-normal') && cell.evidenceFail) cell.status = cell.evidenceFail;
       results.cells.push(cell);
       return cell;
     }

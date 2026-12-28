@@ -7,9 +7,12 @@ import {
   type MonthDayCell,
 } from '../../lib/calendar-grid';
 import type { CalendarItem } from '../../lib/types';
+import { quoteBodyAttrs } from '../../lib/selection-quote';
 import {
   LockIcon,
   WEEKDAY_HEADERS,
+  handleQuoteDraggableMouseDown,
+  useCalendarQuoteSelectionGuard,
   type CalendarDragPayload,
 } from './CalendarModals';
 
@@ -44,6 +47,7 @@ export function CalendarMonthGrid({
   startDrag,
   endDragCleanup,
 }: CalendarMonthGridProps) {
+  const isSelectionDragClick = useCalendarQuoteSelectionGuard();
   return (
     <section className="cal-month-shell" aria-label="月视图日历">
       <div className="cal-weekdays-row">
@@ -75,12 +79,18 @@ export function CalendarMonthGrid({
                     <div
                       key={`${ev.id}-w${wIdx}`}
                       data-readonly={ev.readOnly ? 'true' : undefined}
+                      data-quote-boundary="true"
                       className={`cal-multiday-bar ${eventAccentClass(ev)} cal-col-start-${span.colStart} cal-col-span-${span.colSpan}`}
-                      onClick={() => onOpenItem(ev)}
+                      onClick={() => { if (isSelectionDragClick()) return; onOpenItem(ev); }}
                       title={ev.title}
                     >
                       {ev.readOnly ? <LockIcon /> : null}
-                      <span className="cal-multiday-title">{ev.title}</span>
+                      <span
+                        className="cal-multiday-title select-text"
+                        {...quoteBodyAttrs({ entityType: 'event', entityId: ev.masterId, projectId: ev.projectId ?? null, field: 'title', version: ev.version })}
+                      >
+                        {ev.title}
+                      </span>
                     </div>
                   );
                 })}
@@ -109,7 +119,7 @@ export function CalendarMonthGrid({
                       if (dropTargetKey === dropKey) onSetDropTargetKey(null);
                     }}
                     onDrop={(e) => onDropOnDate(e, cell.ymd)}
-                    onClick={() => onQuickCreate(cell.ymd)}
+                    onClick={() => { if (isSelectionDragClick()) return; onQuickCreate(cell.ymd); }}
                   >
                     <div className="cal-month-cell-head">
                       <div className="cal-month-cell-head-left">
@@ -163,7 +173,9 @@ export function CalendarMonthGrid({
                           key={it.id}
                           data-entity-id={it.masterId}
                           data-readonly={it.readOnly ? 'true' : undefined}
+                          data-quote-boundary="true"
                           draggable={!it.readOnly}
+                          onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, !it.readOnly)}
                           onDragStart={(e) => {
                             if (it.readOnly) return;
                             startDrag(e, {
@@ -184,6 +196,7 @@ export function CalendarMonthGrid({
                           }${highlightedId === it.masterId ? ' pulse-highlight' : ''}`}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (isSelectionDragClick()) return;
                             onOpenItem(it);
                           }}
                         >
@@ -200,7 +213,12 @@ export function CalendarMonthGrid({
                           {it.startTime ? (
                             <span className="tabular-nums muted">{it.startTime}</span>
                           ) : null}
-                          <span className="cal-month-pill-title">{it.title}</span>
+                          <span
+                            className="cal-month-pill-title select-text"
+                            {...quoteBodyAttrs({ entityType: it.kind === 'task_block' ? 'task' : 'event', entityId: it.masterId, projectId: it.projectId ?? null, field: 'title', version: it.version })}
+                          >
+                            {it.title}
+                          </span>
                           {it.readOnly ? <LockIcon /> : null}
                         </div>
                       );

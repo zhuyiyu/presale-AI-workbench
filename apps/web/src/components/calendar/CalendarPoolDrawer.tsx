@@ -1,7 +1,8 @@
 import React from 'react';
 import { computeCriticalDate } from '@workbench/shared';
 import type { ProjectItem, TaskItem } from '../../lib/types';
-import type { CalendarDragPayload } from './CalendarModals';
+import { quoteBodyAttrs } from '../../lib/selection-quote';
+import { handleQuoteDraggableMouseDown, useCalendarQuoteSelectionGuard, type CalendarDragPayload } from './CalendarModals';
 
 export interface CalendarPoolDrawerProps {
   open: boolean;
@@ -24,6 +25,7 @@ export function CalendarPoolDrawer({
   endDragCleanup,
   onScheduleTask,
 }: CalendarPoolDrawerProps) {
+  const isSelectionDragClick = useCalendarQuoteSelectionGuard();
   if (!open) return null;
 
   const aside = (
@@ -61,6 +63,8 @@ export function CalendarPoolDrawer({
                 className="cal-pool-card"
                 draggable
                 data-pool-task-id={t.id}
+                data-quote-boundary="true"
+                onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, true)}
                 onDragStart={(e) =>
                   startDrag(e, {
                     kind: 'pool_task',
@@ -74,7 +78,17 @@ export function CalendarPoolDrawer({
                 onDragEnd={endDragCleanup}
               >
                 <div className="cal-pool-card-body">
-                  <div className="task-title cal-pool-title">{t.title}</div>
+                  <div
+                    className="task-title cal-pool-title select-text"
+                    {...quoteBodyAttrs({ entityType: 'task', entityId: t.id, projectId: t.project_id ?? null, field: 'title', version: t.version })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isSelectionDragClick()) return;
+                      onScheduleTask(t);
+                    }}
+                  >
+                    {t.title}
+                  </div>
                   <div className="task-meta">
                     {proj ? <span className="pill">{proj.name}</span> : null}
                     <span
