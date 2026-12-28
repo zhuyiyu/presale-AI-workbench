@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { MarkdownView } from '../components/MarkdownView';
+import { HighlightedNewsText, NewsHighlightsPanel, NewsKnowledgeArchive, VaultDraftModal, type VaultSavedDraft } from '../components/NewsKnowledgeArchive';
 import { apiFetch } from '../lib/api';
+import { validateBodySelection, type NewsHighlight, type NewsKnowledgeValue } from '../lib/news-highlights';
 import type { NewsArticleItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
@@ -9,9 +11,8 @@ type NewsSort = 'recommended' | 'latest' | 'hot';
 type BilingualMode = 'compare' | 'translation' | 'original';
 
 type NewsArticleExt = NewsArticleItem & {
-  titleZh?: string;
-  originalTitle?: string;
-  translation?: string;
+  titleZh?: string; originalTitle?: string; translation?: string;
+  highlights?: NewsHighlight[]; vaultDraftPath?: string; vaultSavedAt?: string; knowledgeValue?: NewsKnowledgeValue | null;
 };
 
 const DEFAULT_CATEGORIES = ['科技与职业', '兴趣与生活', '全球与社会', '财经与商业'];
@@ -51,6 +52,21 @@ export function NewsView() {
   const [chatSending, setChatSending] = useState(false);
   const [chatError, setChatError] = useState('');
   const [bilingualMode, setBilingualMode] = useState<BilingualMode>('compare');
+  const [highlightText, setHighlightText] = useState('');
+  const [highlightNote, setHighlightNote] = useState('');
+  const [highlightSaving, setHighlightSaving] = useState(false);
+  const [highlightError, setHighlightError] = useState('');
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [vaultDraft, setVaultDraft] = useState('');
+  const [vaultNotice, setVaultNotice] = useState('');
+  const [vaultLoading, setVaultLoading] = useState(false);
+  const [vaultSaving, setVaultSaving] = useState(false);
+  const [vaultError, setVaultError] = useState('');
+  const [savedDraft, setSavedDraft] = useState<VaultSavedDraft | null>(null);
+  const [savedLoading, setSavedLoading] = useState(false);
+  const [savedError, setSavedError] = useState('');
+  const [valueBusy, setValueBusy] = useState(false);
+  const [valueError, setValueError] = useState('');
 
   const categories = useMemo(() => {
     const set = new Set<string>(['全部', ...DEFAULT_CATEGORIES]);
@@ -95,6 +111,10 @@ export function NewsView() {
     setChatInput('');
     setChatError('');
     setBilingualMode('compare');
+    setHighlightText(''); setHighlightNote(''); setHighlightSaving(false); setHighlightError('');
+    setVaultModalOpen(false); setVaultDraft(''); setVaultNotice(''); setVaultLoading(false);
+    setVaultSaving(false); setVaultError(''); setSavedDraft(null); setSavedLoading(false);
+    setSavedError(''); setValueBusy(false); setValueError('');
     // Only re-seed drafts when switching articles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
@@ -174,6 +194,71 @@ export function NewsView() {
       setChatSending(false);
     }
   };
+  const handleSaveHighlight = async (itemId: string) => {
+    const text = highlightText.trim();
+    if (!text) { setHighlightError('请先填写摘录正文'); return; }
+    setHighlightSaving(true); setHighlightError('');
+    try {
+      await apiFetch(`/api/news/${encodeURIComponent(itemId)}/state`, { method: 'POST', body: { addHighlight: { text, note: highlightNote.trim() } } });
+      await refreshSlice('news'); setHighlightText(''); setHighlightNote(''); showToast('摘录已保存');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '保存摘录失败';
+      setHighlightError(`保存摘录失败：${msg}`); showToast(`保存摘录失败：${msg}`, 'error');
+    } finally { setHighlightSaving(false); }
+  };
+  const handleDeleteHighlight = async (itemId: string, highlightId: string) => {
+    try {
+      await apiFetch(`/api/news/${encodeURIComponent(itemId)}/state`, { method: 'POST', body: { deleteHighlightId: highlightId } });
+      await refreshSlice('news'); showToast('摘录已删除');
+    } catch (err) { showToast(err instanceof Error ? err.message : '删除摘录失败', 'error'); }
+  };
+  const captureSelection = () => {
+    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    const toEl = (node: Node | null): Element | null => (!node ? null : node.nodeType === 1 ? node as Element : node.parentElement);
+    const anchorEl = toEl(sel?.anchorNode ?? null);
+    const focusEl = toEl(sel?.focusNode ?? anchorEl);
+    const scope = anchorEl?.closest('[data-news-capture-scope]') ?? null;
+    const result = validateBodySelection({ text: sel ? String(sel) : '', anchorInside: Boolean(scope), focusInside: Boolean(focusEl && scope && scope.contains(focusEl)) });
+    if (!result.ok) { setHighlightError(result.message); showToast(result.message, 'warning'); return; }
+    setHighlightError('');
+    setHighlightText(result.text);
+  };
+  const handleEvaluateValue = async (itemId: string) => {
+    setValueBusy(true); setValueError('');
+    try {
+      await apiFetch<{ ok: boolean; value?: NewsKnowledgeValue }>(`/api/news/${encodeURIComponent(itemId)}/value`, { method: 'POST', body: {} });
+      await refreshSlice('news'); showToast('已完成知识价值评估');
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'status' in err ? (err as { status?: number }).status : 0;
+      setValueError(status === 503 ? '助手暂时不可用，无法评估知识价值。' : `评估失败：${err instanceof Error ? err.message : '助手不可用'}`);
+    } finally { setValueBusy(false); }
+  };
+  const openVaultModal = async (itemId: string) => {
+    setVaultModalOpen(true); setVaultLoading(true); setVaultError(''); setVaultDraft(''); setVaultNotice('');
+    try {
+      const res = await apiFetch<{ draft?: string; notice?: string }>(`/api/news/${encodeURIComponent(itemId)}/vault/draft`);
+      setVaultDraft(res.draft ?? ''); setVaultNotice(res.notice ?? '');
+    } catch (err) { setVaultError(err instanceof Error ? err.message : '生成草稿失败，请稍后重试'); }
+    finally { setVaultLoading(false); }
+  };
+  const closeVaultModal = () => { setVaultModalOpen(false); setVaultError(''); setVaultSaving(false); };
+  const confirmVault = async (itemId: string) => {
+    if (vaultLoading || vaultSaving || !vaultDraft.trim()) return;
+    setVaultSaving(true); setVaultError('');
+    try {
+      await apiFetch(`/api/news/${encodeURIComponent(itemId)}/vault/confirm`, { method: 'POST', body: { confirmed: true, draft: vaultDraft } });
+      await refreshSlice('news'); setVaultModalOpen(false); setSavedDraft(null); showToast('已存入知识库草稿');
+    } catch (err) { setVaultError(err instanceof Error ? err.message : '写入本地草稿目录失败'); }
+    finally { setVaultSaving(false); }
+  };
+  const handleViewSaved = async (itemId: string) => {
+    setSavedLoading(true); setSavedError('');
+    try {
+      const res = await apiFetch<{ path?: string; content?: string }>(`/api/news/${encodeURIComponent(itemId)}/vault/saved`);
+      setSavedDraft({ path: res.path ?? '', content: res.content ?? '' });
+    } catch (err) { setSavedDraft(null); setSavedError(err instanceof Error ? err.message : '读取已存草稿失败'); }
+    finally { setSavedLoading(false); }
+  };
 
   const resetFilters = () => {
     setCategory('全部');
@@ -195,6 +280,10 @@ export function NewsView() {
     const originalTitle =
       ext.titleZh && ext.titleZh !== item.title ? item.title : ext.originalTitle || '';
     const hasBilingual = Boolean(body && translation);
+    const highlights = (ext.highlights ?? []) as NewsHighlight[];
+    const vaultDraftPath = ext.vaultDraftPath ?? ''; const vaultSavedAt = ext.vaultSavedAt ?? '';
+    const knowledgeValue = ext.knowledgeValue ?? null;
+    const renderBodyText = (text: string) => highlights.length > 0 ? <HighlightedNewsText text={text} highlights={highlights} /> : <MarkdownView markdown={text} />;
 
     const bodyBlock =
       body || translation ? (
@@ -226,32 +315,32 @@ export function NewsView() {
           ) : null}
           {hasBilingual ? (
             bilingualMode === 'translation' ? (
-              <div className="news-body-single news-article-body news-body-text">
-                <MarkdownView markdown={translation} />
+              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+                {renderBodyText(translation)}
               </div>
             ) : bilingualMode === 'original' ? (
-              <div className="news-body-single news-article-body news-body-text">
-                <MarkdownView markdown={body} />
+              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+                {renderBodyText(body)}
               </div>
             ) : (
               <div className="news-bilingual">
                 <div className="news-bilingual-col">
                   <h3>原文</h3>
-                  <div className="news-article-body news-body-text">
-                    <MarkdownView markdown={body} />
+                  <div className="news-article-body news-body-text" data-news-capture-scope>
+                    {renderBodyText(body)}
                   </div>
                 </div>
                 <div className="news-bilingual-col">
                   <h3>中文译文</h3>
-                  <div className="news-article-body news-body-text">
-                    <MarkdownView markdown={translation} />
+                  <div className="news-article-body news-body-text" data-news-capture-scope>
+                    {renderBodyText(translation)}
                   </div>
                 </div>
               </div>
             )
           ) : (
-            <div className="news-body-single news-article-body news-body-text">
-              <MarkdownView markdown={body || translation} />
+            <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+              {renderBodyText(body || translation)}
             </div>
           )}
         </section>
@@ -348,9 +437,9 @@ export function NewsView() {
           <div className="news-section-head">
             <h2>AI 摘要与要点</h2>
           </div>
-          <div className="news-overview news-body-text">
+          <div className="news-overview news-body-text" data-news-capture-scope>
             {overview ? (
-              <MarkdownView markdown={overview} />
+              renderBodyText(overview)
             ) : (
               <p className="news-overview-pending">暂无摘要</p>
             )}
@@ -367,6 +456,8 @@ export function NewsView() {
         </section>
 
         {bodyBlock}
+
+        <NewsHighlightsPanel highlights={highlights} text={highlightText} note={highlightNote} saving={highlightSaving} error={highlightError} onTextChange={setHighlightText} onNoteChange={setHighlightNote} onCapture={captureSelection} onSave={() => void handleSaveHighlight(item.id)} onDelete={(id) => void handleDeleteHighlight(item.id, id)} />
 
         <section className="card card-pad news-section">
           <div className="news-section-head">
@@ -390,6 +481,8 @@ export function NewsView() {
             </button>
           </div>
         </section>
+
+        <NewsKnowledgeArchive archived={Boolean(item.archived)} vaultDraftPath={vaultDraftPath} vaultSavedAt={vaultSavedAt} knowledgeValue={knowledgeValue} valueBusy={valueBusy} valueError={valueError} savedLoading={savedLoading} savedError={savedError} savedDraft={savedDraft} onOpenVault={() => void openVaultModal(item.id)} onViewSaved={() => void handleViewSaved(item.id)} onEvaluate={() => void handleEvaluateValue(item.id)} />
 
         <section className="card card-pad news-section news-chat-section">
           <div className="news-section-head">
@@ -450,6 +543,10 @@ export function NewsView() {
             </button>
           </form>
         </section>
+
+        {vaultModalOpen ? (
+          <VaultDraftModal draft={vaultDraft} notice={vaultNotice} saving={vaultSaving} loading={vaultLoading} error={vaultError} onConfirm={() => void confirmVault(item.id)} onCancel={closeVaultModal} />
+        ) : null}
       </div>
     );
   }
