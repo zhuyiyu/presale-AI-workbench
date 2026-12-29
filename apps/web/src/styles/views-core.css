@@ -4700,3 +4700,62 @@ svg .review-bar-added.is-zero {
 .widget-section[aria-label="本周待办"] .widget-group-sep { display: none; }
 .widget-section[aria-label="本周待办"] .widget-group-count { margin-left: auto; padding: 0 7px; border-radius: var(--radius-pill); background: var(--surface-subtle); font-size: 11px; font-weight: 600; line-height: 18px; }
 .widget-section[aria-label="本周待办"] .widget-progress { height: 5px; border-radius: var(--radius-pill); background: var(--surface-subtle); }
+
+/* R11: 管理后台、每日一知、应用导航与登录配对双视口校准 */
+.admin-page .card-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-faint);
+  margin-bottom: 12px;
+}
+.admin-policy-grid {
+  gap: 12px;
+}
+.admin-policy-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-faint);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas-alt);
+  min-width: 0;
+}
+.admin-policy-cell .settings-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.admin-policy-cell .settings-row-title {
+  white-space: nowrap;
+}
+.admin-policy-cell .toolbar-group {
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+.audit-details .table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+.audit-details .data-table th {
+  white-space: nowrap;
+}
+.learn-siblings {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+@media (max-width: 760px) {
+  .admin-page .btn-sm,
+  .admin-page .select-sm,
+  .apps-bar .btn,
+  .learn-quiz-actions .btn,
+  .learn-rating-bar .btn,
+  .login-card .btn-sm,
+  .widget-connect-box .btn-sm {
+    min-height: 36px;
+  }
+  .learn-opt {
+    min-height: 40px;
+  }
+}

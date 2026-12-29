@@ -88,7 +88,7 @@ export function AdminView() {
   };
 
   return (
-    <div className="section-stack">
+    <div className="section-stack admin-page">
       <div className="toolbar">
         <div>
           <h2 className="card-title">账号、模块权限与 AI 策略管理</h2>
@@ -176,8 +176,8 @@ export function AdminView() {
                 </div>
 
                 {/* Per-user Module Switches + AI Policy */}
-                <div className="form-row-2">
-                  <div className="settings-row">
+                <div className="form-row-2 admin-policy-grid">
+                  <div className="admin-policy-cell">
                     <div className="settings-row-info">
                       <div className="settings-row-title">功能模块电闸</div>
                     </div>
@@ -210,7 +210,7 @@ export function AdminView() {
                     </div>
                   </div>
 
-                  <div className="settings-row">
+                  <div className="admin-policy-cell">
                     <div className="settings-row-info">
                       <div className="settings-row-title">AI 对话与配额</div>
                       <div className="settings-row-desc">
