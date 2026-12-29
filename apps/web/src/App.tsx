@@ -1,17 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { resolveModuleEnabled } from '@workbench/shared';
+import { todayYmdLocal } from './lib/api';
 import {
   checkSidecarHealth,
   initialSidecarStatusState,
   isTauriDesktop,
   openDesktopMainWindow,
   restartSidecar,
+  sendDesktopNotification,
   transitionSidecarStatus,
 } from './lib/desktop';
 import { AssistantPanel } from './components/AssistantPanel';
 import { CloudPairingGuide } from './components/CloudPairingGuide';
 import { SelectionQuoteToolbar } from './components/SelectionQuoteToolbar';
-import { DailyShutdownModal } from './components/DailyShutdownModal';
+import {
+  DailyShutdownModal,
+  isShutdownCommitted,
+  isShutdownDismissed,
+  markShutdownDismissed,
+  shouldAutoOpenShutdown,
+} from './components/DailyShutdownModal';
 import { DesktopCloseConfirmHost } from './components/DesktopCloseConfirmModal';
 import { FirstUseOnboarding } from './components/FirstUseOnboarding';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
@@ -165,6 +173,49 @@ function WorkbenchShell() {
 
   const [sidecarState, setSidecarState] = useState(initialSidecarStatusState);
   const [checkingSidecar, setCheckingSidecar] = useState(false);
+  const eodAutoDismissedRef = useRef<string | null>(null);
+  const eodDesktopNotifiedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!actor || booting) return;
+    const checkEveningShutdown = () => {
+      const today = todayYmdLocal();
+      const userKey = `${actor.userId}:${today}`;
+      const now = new Date();
+      const nowMinutes = now.getHours() * 60 + now.getMinutes();
+      const committedToday = isShutdownCommitted(actor.userId, today);
+      const dismissedThisSession =
+        eodAutoDismissedRef.current === userKey || isShutdownDismissed(actor.userId, today);
+      const decision = shouldAutoOpenShutdown({
+        loggedIn: true,
+        booting: false,
+        patrolPrefsRaw: settings.patrol_prefs,
+        nowMinutes,
+        committedToday,
+        dismissedThisSession,
+        modalOpen: globalModal !== null,
+      });
+      if (!decision.pastEodTime || committedToday) return;
+      if (globalModal !== 'daily_shutdown' && eodDesktopNotifiedRef.current !== userKey) {
+        const rawNotif = settings.desktop_notifications;
+        const notifPrefs =
+          rawNotif && typeof rawNotif === 'object' ? (rawNotif as Record<string, unknown>) : {};
+        if (notifPrefs.enabled !== false && notifPrefs.eodReady !== false) {
+          eodDesktopNotifiedRef.current = userKey;
+          void sendDesktopNotification(
+            '下班总结时间到了',
+            '可以打开工作台一键确认今日未完成任务与明日重点'
+          );
+        }
+      }
+      if (decision.shouldOpen) {
+        setGlobalModal('daily_shutdown');
+      }
+    };
+    checkEveningShutdown();
+    const timer = window.setInterval(checkEveningShutdown, 60_000);
+    return () => window.clearInterval(timer);
+  }, [actor, booting, globalModal, setGlobalModal, settings.desktop_notifications, settings.patrol_prefs]);
 
   const applySidecarCheck = (res: Awaited<ReturnType<typeof checkSidecarHealth>>) => {
     setSidecarState((prev) =>
@@ -514,7 +565,17 @@ function WorkbenchShell() {
         <QuickCaptureModal key={`${accountGeneration}:quick_capture`} onClose={() => setGlobalModal(null)} />
       ) : null}
       {globalModal === 'daily_shutdown' ? (
-        <DailyShutdownModal key={`${accountGeneration}:daily_shutdown`} onClose={() => setGlobalModal(null)} />
+        <DailyShutdownModal
+          key={`${accountGeneration}:daily_shutdown`}
+          onClose={() => {
+            const today = todayYmdLocal();
+            if (actor) {
+              eodAutoDismissedRef.current = `${actor.userId}:${today}`;
+              markShutdownDismissed(actor.userId, today);
+            }
+            setGlobalModal(null);
+          }}
+        />
       ) : null}
 
       {/* Global mouse-selection 问 AI toolbar, shared with Ctrl/⌘+I */}

@@ -2398,6 +2398,22 @@
   font-weight: 600;
 }
 
+.news-translate-btn {
+  border-color: var(--signal-blue-border);
+  background: var(--signal-blue-soft);
+  color: var(--signal-cobalt-deep);
+  font-weight: 500;
+}
+
+.news-translate-btn:hover:not(:disabled) {
+  border-color: var(--signal-blue);
+  color: var(--ink-primary);
+}
+
+.news-translate-error {
+  margin-bottom: 12px;
+}
+
 .news-bilingual {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

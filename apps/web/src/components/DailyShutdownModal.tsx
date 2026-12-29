@@ -1,7 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { normalizePatrolPrefs, timeToMinutesShared } from '@workbench/shared';
 import { apiFetch, todayYmdLocal } from '../lib/api';
 import { useWorkbench } from '../store/useWorkbenchStore';
-import { VoiceTextarea } from './VoiceInput';
+
+export type ShutdownDecisionAction =
+  | 'defer_tomorrow'
+  | 'to_waiting'
+  | 'keep_today'
+  | 'complete'
+  | 'drop';
+
+export type ShutdownPlanSource = 'agent' | 'rule';
 
 interface ShutdownUnfinishedItem {
   id: string;
@@ -14,28 +23,24 @@ interface ShutdownUnfinishedItem {
   waitingFor?: string;
   followUpDate?: string;
   version: number;
-  postponeImpact: {
+  recommendedAction?: ShutdownDecisionAction;
+  recommendedReason?: string;
+  recommendedWaitingFor?: string;
+  recommendedFollowUpDate?: string;
+  postponeImpact?: {
     hasRisks: boolean;
     riskLevel: string;
     summaryZh: string;
   };
 }
 
-interface ShutdownProgressDraft {
-  projectId: string | null;
-  projectName: string;
-  completedCount: number;
-  noteCount: number;
-  draftContent: string;
-}
-
 interface ShutdownPreviewResponse {
   ok: true;
   date: string;
   tomorrowDate: string;
+  planSource?: ShutdownPlanSource;
   unfinishedTasks: ShutdownUnfinishedItem[];
   completedTodayCount: number;
-  progressDrafts: ShutdownProgressDraft[];
   tomorrowTop3: Array<{
     taskId: string;
     title: string;
@@ -43,61 +48,168 @@ interface ShutdownPreviewResponse {
     projectName: string;
     dueDate: string;
   }>;
-  tomorrowBlocks: Array<{
-    taskId: string;
-    title: string;
-    date: string;
-    start: string;
-    end: string;
-    projectName: string;
-  }>;
 }
 
-type TaskDispositionChoice =
-  | 'keep'
-  | 'postpone_tomorrow'
-  | 'reschedule'
-  | 'to_waiting'
-  | 'done'
-  | 'drop_today'
-  | 'cancel';
-
-interface WaitReceipt {
+interface CommitReceipt {
   batchId: string | null;
-  waitingFor: string;
-  followUpDate: string;
+  date: string;
+  counts: {
+    defer_tomorrow: number;
+    to_waiting: number;
+    keep_today: number;
+    complete: number;
+    drop: number;
+    tomorrowTop3: number;
+  };
+}
+
+const VALID_ACTIONS = new Set<ShutdownDecisionAction>([
+  'defer_tomorrow',
+  'to_waiting',
+  'keep_today',
+  'complete',
+  'drop',
+]);
+
+export const SHUTDOWN_ACTION_LABELS: Record<ShutdownDecisionAction, string> = {
+  defer_tomorrow: '顺延明日',
+  to_waiting: '转为等待',
+  keep_today: '保持今日',
+  complete: '标为完成',
+  drop: '放弃',
+};
+
+export const SHUTDOWN_COMMITTED_KEY_PREFIX = 'wb_eod_committed_';
+export const SHUTDOWN_DISMISSED_KEY_PREFIX = 'wb_eod_dismissed_';
+
+function normalizeAction(raw?: string): ShutdownDecisionAction {
+  if (raw && VALID_ACTIONS.has(raw as ShutdownDecisionAction)) {
+    return raw as ShutdownDecisionAction;
+  }
+  return 'defer_tomorrow';
+}
+
+function readLocal(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage?.getItem(key) ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(key: string, value: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function readSession(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage?.getItem(key) ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key: string, value: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export function markShutdownCommitted(userId: string | null | undefined, date: string): void {
+  if (!userId) return;
+  writeLocal(`${SHUTDOWN_COMMITTED_KEY_PREFIX}${userId}`, date);
+}
+
+export function clearShutdownCommitted(userId: string | null | undefined): void {
+  if (!userId) return;
+  writeLocal(`${SHUTDOWN_COMMITTED_KEY_PREFIX}${userId}`, null);
+}
+
+export function isShutdownCommitted(userId: string | null | undefined, date: string): boolean {
+  if (!userId) return false;
+  return readLocal(`${SHUTDOWN_COMMITTED_KEY_PREFIX}${userId}`) === date;
+}
+
+export function markShutdownDismissed(userId: string | null | undefined, date: string): void {
+  if (!userId) return;
+  writeSession(`${SHUTDOWN_DISMISSED_KEY_PREFIX}${userId}`, date);
+}
+
+export function isShutdownDismissed(userId: string | null | undefined, date: string): boolean {
+  if (!userId) return false;
+  return readSession(`${SHUTDOWN_DISMISSED_KEY_PREFIX}${userId}`) === date;
+}
+
+export interface AutoOpenShutdownInput {
+  loggedIn: boolean;
+  booting: boolean;
+  patrolPrefsRaw: unknown;
+  nowMinutes: number;
+  committedToday: boolean;
+  dismissedThisSession: boolean;
+  modalOpen: boolean;
+}
+
+export function shouldAutoOpenShutdown(input: AutoOpenShutdownInput): {
+  pastEodTime: boolean;
+  shouldOpen: boolean;
+  eodTime: string;
+} {
+  const rawObj =
+    input.patrolPrefsRaw && typeof input.patrolPrefsRaw === 'object'
+      ? (input.patrolPrefsRaw as Record<string, unknown>)
+      : null;
+  const prefs = normalizePatrolPrefs(input.patrolPrefsRaw);
+  const hasExplicitEodTime =
+    typeof rawObj?.eodTime === 'string' && /^\d{2}:\d{2}$/.test(rawObj.eodTime.trim());
+  const eodTime = hasExplicitEodTime ? (rawObj!.eodTime as string).trim() : '17:30';
+  const parsedMinutes = timeToMinutesShared(eodTime);
+  const eodMinutes = typeof parsedMinutes === 'number' && Number.isFinite(parsedMinutes) ? parsedMinutes : 17 * 60 + 30;
+  const pastEodTime =
+    input.loggedIn && !input.booting && prefs.eodEnabled !== false && input.nowMinutes >= eodMinutes;
+  const shouldOpen =
+    pastEodTime &&
+    !input.committedToday &&
+    !input.dismissedThisSession &&
+    !input.modalOpen;
+  return { pastEodTime, shouldOpen, eodTime };
 }
 
 interface DailyShutdownModalProps {
   onClose: () => void;
+  onCommitted?: (date: string) => void;
 }
 
-export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
+export function DailyShutdownModal({ onClose, onCommitted }: DailyShutdownModalProps) {
   const { runAction, dismissEodReadyNotice, showToast, getAccountSession } = useWorkbench();
-  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [committing, setCommitting] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [preview, setPreview] = useState<ShutdownPreviewResponse | null>(null);
-  const mountSessionRef = useRef(getAccountSession());
+  const [receipt, setReceipt] = useState<CommitReceipt | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const [dispositions, setDispositions] = useState<Record<string, TaskDispositionChoice>>({});
-  const [rescheduleDates, setRescheduleDates] = useState<Record<string, string>>({});
-  const [waitFormTaskId, setWaitFormTaskId] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, ShutdownDecisionAction>>({});
   const [waitForDrafts, setWaitForDrafts] = useState<Record<string, string>>({});
   const [waitDateDrafts, setWaitDateDrafts] = useState<Record<string, string>>({});
-  const [waitPrevChoice, setWaitPrevChoice] = useState<Record<string, TaskDispositionChoice>>({});
-  const [waitBusyTaskId, setWaitBusyTaskId] = useState<string | null>(null);
-  const [waitError, setWaitError] = useState<string | null>(null);
-  const [waitReceipts, setWaitReceipts] = useState<Record<string, WaitReceipt>>({});
-  const [taskVersions, setTaskVersions] = useState<Record<string, number>>({});
-  const [progressEnabled, setProgressEnabled] = useState<Record<string, boolean>>({});
-  const [progressTexts, setProgressTexts] = useState<Record<string, string>>({});
   const [selectedTop3, setSelectedTop3] = useState<Record<string, boolean>>({});
-  const [selectedBlocks, setSelectedBlocks] = useState<Record<string, boolean>>({});
+
+  const mountSessionRef = useRef(getAccountSession());
   const mountedRef = useRef(true);
-  const waitBusyRef = useRef(false);
   const committingRef = useRef(false);
-  const isActionBusy = Boolean(waitBusyTaskId) || committing;
+  const undoingRef = useRef(false);
+  const isActionBusy = committing || undoing;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -105,6 +217,59 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       mountedRef.current = false;
     };
   }, []);
+
+  const isCurrentSession = useCallback(() => {
+    if (!mountedRef.current) return false;
+    const cur = getAccountSession();
+    const start = mountSessionRef.current;
+    return cur.generation === start.generation && cur.userId === start.userId;
+  }, [getAccountSession]);
+
+  const loadPreview = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    setActionError(null);
+    const today = todayYmdLocal();
+    try {
+      const res = await apiFetch<ShutdownPreviewResponse>(
+        `/api/shutdown/preview?date=${encodeURIComponent(today)}`
+      );
+      if (!isCurrentSession()) return;
+      setPreview(res);
+
+      const initDecisions: Record<string, ShutdownDecisionAction> = {};
+      const initWaitFor: Record<string, string> = {};
+      const initWaitDate: Record<string, string> = {};
+      for (const t of res.unfinishedTasks) {
+        initDecisions[t.id] = normalizeAction(t.recommendedAction);
+        initWaitFor[t.id] = t.recommendedWaitingFor ?? t.waitingFor ?? '';
+        initWaitDate[t.id] = t.recommendedFollowUpDate ?? t.followUpDate ?? res.tomorrowDate;
+      }
+      setDecisions(initDecisions);
+      setWaitForDrafts(initWaitFor);
+      setWaitDateDrafts(initWaitDate);
+
+      const initTop3: Record<string, boolean> = {};
+      for (const item of res.tomorrowTop3.slice(0, 3)) {
+        const act = initDecisions[item.taskId];
+        if (act !== 'complete' && act !== 'drop') {
+          initTop3[item.taskId] = true;
+        }
+      }
+      setSelectedTop3(initTop3);
+    } catch (err) {
+      if (!isCurrentSession()) return;
+      const msg = err instanceof Error ? err.message : '加载下班总结失败，请稍后重试';
+      setLoadError(msg);
+      showToast(msg, 'error');
+    } finally {
+      if (isCurrentSession()) setLoading(false);
+    }
+  }, [isCurrentSession, showToast]);
+
+  useEffect(() => {
+    void loadPreview();
+  }, [loadPreview]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -116,676 +281,411 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isActionBusy, onClose]);
 
-  useEffect(() => {
-    let active = true;
-    const startSession = mountSessionRef.current;
-    const isCurrent = () => {
-      if (!active) return false;
-      const cur = getAccountSession();
-      return cur.generation === startSession.generation && cur.userId === startSession.userId;
-    };
-    const today = todayYmdLocal();
-    void apiFetch<ShutdownPreviewResponse>(`/api/shutdown/preview?date=${encodeURIComponent(today)}`)
-      .then((res) => {
-        if (!isCurrent()) return;
-        setPreview(res);
-        const initDisp: Record<string, TaskDispositionChoice> = {};
-        const initRescheduleDates: Record<string, string> = {};
-        const initWaitFor: Record<string, string> = {};
-        const initWaitDates: Record<string, string> = {};
-        const initVersions: Record<string, number> = {};
-        for (const t of res.unfinishedTasks) {
-          initDisp[t.id] = 'postpone_tomorrow';
-          initRescheduleDates[t.id] = res.tomorrowDate;
-          initWaitFor[t.id] = t.waitingFor ?? '';
-          initWaitDates[t.id] = t.followUpDate || res.tomorrowDate;
-          initVersions[t.id] = t.version;
+  const handleToggleTop3 = (taskId: string, checked: boolean) => {
+    if (isActionBusy) return;
+    setSelectedTop3((prev) => {
+      if (checked) {
+        const currentCount = Object.values(prev).filter(Boolean).length;
+        if (currentCount >= 3) {
+          showToast('明日重点最多勾选 3 项', 'warning');
+          return prev;
         }
-        setDispositions(initDisp);
-        setRescheduleDates(initRescheduleDates);
-        setWaitForDrafts(initWaitFor);
-        setWaitDateDrafts(initWaitDates);
-        setTaskVersions(initVersions);
-
-        const initPE: Record<string, boolean> = {};
-        const initPT: Record<string, string> = {};
-        for (const p of res.progressDrafts) {
-          const k = p.projectId ?? '__general__';
-          initPE[k] = true;
-          initPT[k] = p.draftContent;
-        }
-        setProgressEnabled(initPE);
-        setProgressTexts(initPT);
-
-        const initTop3: Record<string, boolean> = {};
-        for (const item of res.tomorrowTop3) initTop3[item.taskId] = true;
-        setSelectedTop3(initTop3);
-
-        const initBlocks: Record<string, boolean> = {};
-        for (const blk of res.tomorrowBlocks) initBlocks[blk.taskId] = true;
-        setSelectedBlocks(initBlocks);
-      })
-      .catch((err) => {
-        if (!isCurrent()) return;
-        showToast(err instanceof Error ? err.message : '加载下班总结预览失败，请稍后重试', 'error');
-      })
-      .finally(() => {
-        if (isCurrent()) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [getAccountSession, showToast]);
-
-  const openWaitForm = (t: ShutdownUnfinishedItem, explicitPrevChoice?: TaskDispositionChoice) => {
-    if (waitBusyRef.current || committingRef.current) return;
-    setWaitError(null);
-    const currentChoice = explicitPrevChoice ?? (dispositions[t.id] ?? 'postpone_tomorrow');
-    if (currentChoice !== 'to_waiting') {
-      setWaitPrevChoice((prev) => ({ ...prev, [t.id]: currentChoice }));
-    }
-    setDispositions((prev) => {
-      const next: Record<string, TaskDispositionChoice> = { ...prev, [t.id]: 'to_waiting' };
-      if (waitFormTaskId && waitFormTaskId !== t.id && next[waitFormTaskId] === 'to_waiting') {
-        next[waitFormTaskId] = waitPrevChoice[waitFormTaskId] ?? 'postpone_tomorrow';
       }
-      return next;
+      return { ...prev, [taskId]: checked };
     });
-    setWaitForDrafts((prev) => ({ ...prev, [t.id]: prev[t.id] ?? t.waitingFor ?? '' }));
-    setWaitDateDrafts((prev) => ({
-      ...prev,
-      [t.id]: prev[t.id] ?? (t.followUpDate || preview?.tomorrowDate || ''),
-    }));
-    setWaitFormTaskId(t.id);
-  };
-
-  const cancelWaitForm = (taskId: string) => {
-    if (waitBusyRef.current || committingRef.current) return;
-    setWaitError(null);
-    setWaitFormTaskId((cur) => (cur === taskId ? null : cur));
-    setDispositions((prev) => {
-      if (prev[taskId] !== 'to_waiting') return prev;
-      return { ...prev, [taskId]: waitPrevChoice[taskId] ?? 'postpone_tomorrow' };
-    });
-  };
-
-  const findUnconfirmedWaitTaskId = (): string | null => {
-    if (waitFormTaskId) return waitFormTaskId;
-    if (!preview) return null;
-    const pending = preview.unfinishedTasks.find((t) => dispositions[t.id] === 'to_waiting');
-    return pending ? pending.id : null;
-  };
-
-  const guardStepLeave = (targetStep: 1 | 2 | 3) => {
-    if (waitBusyRef.current || committingRef.current) return;
-    if (targetStep !== 1) {
-      const unconfirmedId = findUnconfirmedWaitTaskId();
-      if (unconfirmedId) {
-        setWaitFormTaskId(unconfirmedId);
-        setStep(1);
-        const msg = '请先点击「确认转等待」或「取消」，再继续下班收口';
-        setWaitError(msg);
-        showToast(msg, 'error');
-        return;
-      }
-    }
-    setWaitError(null);
-    setStep(targetStep);
-  };
-
-  const handleConfirmWait = async (e: React.FormEvent, t: ShutdownUnfinishedItem) => {
-    e.preventDefault();
-    if (waitBusyRef.current || committingRef.current) return;
-    const waitingFor = (waitForDrafts[t.id] ?? '').trim();
-    const followUpDate = (waitDateDrafts[t.id] ?? '').trim();
-    if (!waitingFor) {
-      const msg = '请填写等待对象';
-      setWaitError(msg);
-      showToast(msg, 'error');
-      return;
-    }
-    const startSession = mountSessionRef.current;
-    const isCurrent = () => {
-      if (!mountedRef.current) return false;
-      const cur = getAccountSession();
-      return cur.generation === startSession.generation && cur.userId === startSession.userId;
-    };
-    if (!isCurrent()) return;
-    waitBusyRef.current = true;
-    setWaitBusyTaskId(t.id);
-    setWaitError(null);
-    try {
-      const payload: Record<string, unknown> = {
-        id: t.id,
-        waitingFor,
-        followUpDate,
-      };
-      const res = await runAction<{ task?: { version?: number } }>(
-        'task.to_waiting',
-        payload,
-        {
-          baseVersion: taskVersions[t.id] ?? t.version,
-          toastMessage: '已转为等待，可一键撤销',
-        }
-      );
-      if (!isCurrent()) return;
-      const nextVersion = res.data?.task?.version;
-      if (typeof nextVersion === 'number') {
-        setTaskVersions((prev) => ({ ...prev, [t.id]: nextVersion }));
-      }
-      setWaitReceipts((prev) => ({
-        ...prev,
-        [t.id]: {
-          batchId: res.batchId ?? null,
-          waitingFor,
-          followUpDate,
-        },
-      }));
-      setDispositions((prev) => ({ ...prev, [t.id]: 'keep' }));
-      setWaitFormTaskId((cur) => (cur === t.id ? null : cur));
-    } catch (err) {
-      if (isCurrent()) {
-        setWaitError(err instanceof Error ? err.message : '转为等待失败，请稍后重试');
-      }
-    } finally {
-      waitBusyRef.current = false;
-      if (isCurrent()) setWaitBusyTaskId(null);
-    }
-  };
-
-  const handleUndoWait = async (t: ShutdownUnfinishedItem) => {
-    const receipt = waitReceipts[t.id];
-    if (!receipt?.batchId || waitBusyRef.current || committingRef.current) return;
-    const startSession = mountSessionRef.current;
-    const isCurrent = () => {
-      if (!mountedRef.current) return false;
-      const cur = getAccountSession();
-      return cur.generation === startSession.generation && cur.userId === startSession.userId;
-    };
-    if (!isCurrent()) return;
-    waitBusyRef.current = true;
-    setWaitBusyTaskId(t.id);
-    setWaitError(null);
-    try {
-      await runAction(
-        'inbox.undo',
-        { batchId: receipt.batchId },
-        { toastMessage: '已撤销转等待' }
-      );
-      if (!isCurrent()) return;
-      setWaitReceipts((prev) => {
-        const next = { ...prev };
-        delete next[t.id];
-        return next;
-      });
-      setTaskVersions((prev) => ({
-        ...prev,
-        [t.id]: (prev[t.id] ?? t.version) + 1,
-      }));
-      setDispositions((prev) => ({
-        ...prev,
-        [t.id]: waitPrevChoice[t.id] ?? 'postpone_tomorrow',
-      }));
-    } catch (err) {
-      if (isCurrent()) {
-        setWaitError(err instanceof Error ? err.message : '撤销转等待失败，请稍后重试');
-      }
-    } finally {
-      waitBusyRef.current = false;
-      if (isCurrent()) setWaitBusyTaskId(null);
-    }
   };
 
   const handleCommit = async () => {
-    if (!preview || committingRef.current || waitBusyRef.current) return;
-    const startSession = mountSessionRef.current;
-    const isCurrent = () => {
-      if (!mountedRef.current) return false;
-      const cur = getAccountSession();
-      return cur.generation === startSession.generation && cur.userId === startSession.userId;
-    };
-    if (!isCurrent()) return;
-    const unconfirmedId = findUnconfirmedWaitTaskId();
-    if (unconfirmedId) {
-      setWaitFormTaskId(unconfirmedId);
-      setStep(1);
-      const msg = '请先点击「确认转等待」或「取消」，再继续下班收口';
-      setWaitError(msg);
-      showToast(msg, 'error');
-      return;
+    if (!preview || committingRef.current || undoingRef.current) return;
+    if (!isCurrentSession()) return;
+
+    // Validate waitingFor for any to_waiting task before submitting
+    for (const t of preview.unfinishedTasks) {
+      const act = decisions[t.id] ?? 'defer_tomorrow';
+      if (act === 'to_waiting' && !(waitForDrafts[t.id] ?? '').trim()) {
+        setActionError(`请为「${t.title}」填写等待对象后再提交`);
+        return;
+      }
     }
+
     committingRef.current = true;
     setCommitting(true);
-    setWaitError(null);
-    try {
-      const taskDispositions = preview.unfinishedTasks
-        .filter((t) => dispositions[t.id] && dispositions[t.id] !== 'keep')
-        .map((t) => {
-          const action = dispositions[t.id] as Exclude<TaskDispositionChoice, 'keep'>;
-          return {
-            taskId: t.id,
-            action,
-            baseVersion: taskVersions[t.id] ?? t.version,
-            ...(action === 'reschedule'
-              ? { dueDate: rescheduleDates[t.id] || preview.tomorrowDate }
-              : {}),
-            ...(action === 'to_waiting'
-              ? {
-                  waitingFor: (waitForDrafts[t.id] ?? '').trim(),
-                  followUpDate: (waitDateDrafts[t.id] ?? '').trim(),
-                }
-              : {}),
-          };
-        });
+    setActionError(null);
 
-      const progressNotes = preview.progressDrafts
-        .filter((p) => {
-          const k = p.projectId ?? '__general__';
-          return progressEnabled[k] && (progressTexts[k] ?? '').trim().length > 0;
-        })
-        .map((p) => {
-          const k = p.projectId ?? '__general__';
-          return {
-            projectId: p.projectId,
-            content: (progressTexts[k] ?? '').trim(),
-            category: '进展沉淀',
-          };
-        });
+    try {
+      const counts = {
+        defer_tomorrow: 0,
+        to_waiting: 0,
+        keep_today: 0,
+        complete: 0,
+        drop: 0,
+        tomorrowTop3: 0,
+      };
+
+      const decisionItems = preview.unfinishedTasks.map((t) => {
+        const action = decisions[t.id] ?? 'defer_tomorrow';
+        counts[action] += 1;
+        return {
+          taskId: t.id,
+          action,
+          baseVersion: t.version,
+          ...(action === 'to_waiting'
+            ? {
+                waitingFor: (waitForDrafts[t.id] ?? '').trim(),
+                followUpDate: (waitDateDrafts[t.id] ?? '').trim(),
+              }
+            : {}),
+        };
+      });
 
       const tomorrowTop3Ids = preview.tomorrowTop3
-        .filter((t) => selectedTop3[t.taskId])
-        .map((t) => t.taskId)
+        .filter((item) => {
+          const act = decisions[item.taskId];
+          return Boolean(selectedTop3[item.taskId]) && act !== 'complete' && act !== 'drop';
+        })
+        .map((item) => item.taskId)
         .slice(0, 3);
+      counts.tomorrowTop3 = tomorrowTop3Ids.length;
 
-      const tomorrowBlocks = preview.tomorrowBlocks
-        .filter((b) => selectedBlocks[b.taskId])
-        .map((b) => ({
-          taskId: b.taskId,
-          date: b.date,
-          start: b.start,
-          end: b.end,
-        }));
-
-      await runAction(
+      const res = await runAction<{ batchId?: string }>(
         'shutdown.commit',
         {
           date: preview.date,
           tomorrowDate: preview.tomorrowDate,
-          taskDispositions,
-          progressNotes,
+          decisions: decisionItems,
+          taskDispositions: [],
+          progressNotes: [],
           tomorrowTop3Ids,
-          tomorrowBlocks,
+          tomorrowBlocks: [],
         },
-        { toastMessage: '下班总结已提交，可一键撤销' }
+        { toastMessage: '下班总结已确认，可随时撤销' }
       );
-      if (!isCurrent()) return;
+      if (!isCurrentSession()) return;
+
+      const userId = getAccountSession().userId;
+      markShutdownCommitted(userId, preview.date);
       dismissEodReadyNotice();
-      onClose();
+      onCommitted?.(preview.date);
+      setReceipt({
+        batchId: res.batchId ?? null,
+        date: preview.date,
+        counts,
+      });
     } catch (err) {
-      if (isCurrent()) {
-        setWaitError(err instanceof Error ? err.message : '提交下班总结失败，请稍后重试');
+      if (isCurrentSession()) {
+        const msg = err instanceof Error ? err.message : '提交下班总结失败，请重试';
+        setActionError(msg);
       }
     } finally {
       committingRef.current = false;
-      if (isCurrent()) setCommitting(false);
+      if (isCurrentSession()) setCommitting(false);
     }
   };
 
+  const handleUndoCommit = async () => {
+    if (!receipt?.batchId || undoingRef.current || committingRef.current) return;
+    if (!isCurrentSession()) return;
+    undoingRef.current = true;
+    setUndoing(true);
+    setActionError(null);
+    try {
+      await runAction(
+        'inbox.undo',
+        { batchId: receipt.batchId },
+        { toastMessage: '已撤销本次下班总结' }
+      );
+      if (!isCurrentSession()) return;
+      clearShutdownCommitted(getAccountSession().userId);
+      setReceipt(null);
+      await loadPreview();
+    } catch (err) {
+      if (isCurrentSession()) {
+        setActionError(err instanceof Error ? err.message : '撤销本次总结失败，请重试');
+      }
+    } finally {
+      undoingRef.current = false;
+      if (isCurrentSession()) setUndoing(false);
+    }
+  };
+
+  const planSource: ShutdownPlanSource = preview?.planSource === 'agent' ? 'agent' : 'rule';
+  const planBannerText =
+    planSource === 'agent' ? 'AI 助手已为你选好方案' : '助手离线，已按规则预选方案';
+
+  const receiptParts: string[] = [];
+  if (receipt) {
+    if (receipt.counts.defer_tomorrow > 0) receiptParts.push(`顺延明日 ${receipt.counts.defer_tomorrow} 项`);
+    if (receipt.counts.to_waiting > 0) receiptParts.push(`转为等待 ${receipt.counts.to_waiting} 项`);
+    if (receipt.counts.complete > 0) receiptParts.push(`标为完成 ${receipt.counts.complete} 项`);
+    if (receipt.counts.keep_today > 0) receiptParts.push(`保持今日 ${receipt.counts.keep_today} 项`);
+    if (receipt.counts.drop > 0) receiptParts.push(`放弃 ${receipt.counts.drop} 项`);
+    if (receipt.counts.tomorrowTop3 > 0) receiptParts.push(`明日重点 ${receipt.counts.tomorrowTop3} 项`);
+  }
+
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="下班 2 分钟收口仪式">
-      <div className="modal-card v31-modal-lg">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="下班总结"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isActionBusy) onClose();
+      }}
+    >
+      <div className="modal-card modal-card-wide modal-card-flex v31-shutdown-modal">
         <div className="modal-head">
-          <div>
-            <h3 className="modal-title">下班 2 分钟收口仪式</h3>
-            <p className="muted small">
-              {preview
-                ? `${preview.date} · 今日已完成 ${preview.completedTodayCount} 项 · 明日（${preview.tomorrowDate}）预演`
-                : '正在汇总今日进度与明日空档…'}
-            </p>
+          <div className="v31-shutdown-head-title">
+            <h2>下班总结</h2>
+            {preview ? (
+              <span className="muted small tabular-nums">
+                {preview.date} · 今日已完成 {preview.completedTodayCount} 项
+              </span>
+            ) : null}
           </div>
           <button
             type="button"
             className="icon-btn"
+            aria-label="关闭"
             disabled={isActionBusy}
             onClick={() => {
               if (!isActionBusy) onClose();
             }}
-            aria-label="关闭下班收口"
           >
             ✕
           </button>
         </div>
 
-        <div className="v31-stepper" role="tablist" aria-label="下班收口三步向导">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={step === 1}
-            className={`v31-step-tab ${step === 1 ? 'is-active' : ''}`}
-            disabled={isActionBusy}
-            onClick={() => guardStepLeave(1)}
-          >
-            1. 未完清账（{preview?.unfinishedTasks.length ?? 0}）
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={step === 2}
-            className={`v31-step-tab ${step === 2 ? 'is-active' : ''}`}
-            disabled={isActionBusy}
-            onClick={() => guardStepLeave(2)}
-          >
-            2. 进展沉淀（{preview?.progressDrafts.length ?? 0}）
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={step === 3}
-            className={`v31-step-tab ${step === 3 ? 'is-active' : ''}`}
-            disabled={isActionBusy}
-            onClick={() => guardStepLeave(3)}
-          >
-            3. 明日预演
-          </button>
-        </div>
-
-        <div className="v31-modal-scroll">
-          {waitError ? (
-            <div className="eod-wait-error" role="alert" data-eod-wait-error="true">
-              {waitError}
-            </div>
-          ) : null}
+        <div className="modal-body v31-shutdown-body">
           {loading ? (
-            <div className="muted small">正在准备收口清单…</div>
-          ) : !preview ? (
-            <div className="empty-state">无法获取收口预览，请稍后重试。</div>
-          ) : step === 1 ? (
-            preview.unfinishedTasks.length === 0 ? (
-              <div className="empty-state">
-                <strong>今日到期任务已全部清零</strong>
+            <div className="muted small v31-shutdown-loading">正在整理今日任务与明日重点…</div>
+          ) : loadError || !preview ? (
+            <div className="v31-shutdown-error-box">
+              <div className="eod-wait-error" role="alert" data-shutdown-error="true">
+                {loadError || '无法加载下班总结，请稍后重试。'}
               </div>
-            ) : (
-              preview.unfinishedTasks.map((t) => {
-                const choice = dispositions[t.id] ?? 'postpone_tomorrow';
-                const waitFormOpen = waitFormTaskId === t.id;
-                const waitReceipt = waitReceipts[t.id];
-                const rowBusy = waitBusyTaskId === t.id;
-                return (
-                  <div key={t.id} className="v31-shutdown-row" data-shutdown-task-id={t.id}>
-                    <div className="v31-shutdown-row-head">
-                      <div className="v31-shutdown-row-info">
-                        <strong>{t.title}</strong>
-                        <div className="muted small v31-shutdown-row-meta">
-                          {t.projectName ? `${t.projectName} · ` : ''}优先级 {t.priority}
-                        </div>
-                      </div>
-                      <div className="toolbar-group v31-shutdown-row-controls">
-                        <select
-                          className="select select-sm"
-                          aria-label={`处理方式：${t.title}`}
-                          value={choice}
-                          disabled={isActionBusy}
-                          onChange={(e) => {
-                            const prevChoice = choice;
-                            const next = e.target.value as TaskDispositionChoice;
-                            if (next === 'to_waiting') {
-                              openWaitForm(t, prevChoice);
-                            } else {
-                              setWaitError(null);
-                              setDispositions((prev) => ({
-                                ...prev,
-                                [t.id]: next,
-                              }));
-                              if (waitFormTaskId === t.id) {
-                                setWaitFormTaskId(null);
-                              }
-                            }
-                          }}
-                        >
-                          <option value="postpone_tomorrow">顺延明天（{preview.tomorrowDate}）</option>
-                          <option value="reschedule">改期</option>
-                          <option value="to_waiting">转为等待</option>
-                          <option value="done">标记已完成</option>
-                          <option value="drop_today">移出今日聚焦</option>
-                          <option value="cancel">放弃 / 取消</option>
-                          <option value="keep">暂不调整</option>
-                        </select>
-                        {choice === 'reschedule' ? (
-                          <input
-                            type="date"
-                            className="input input-sm"
-                            aria-label={`改期日期：${t.title}`}
-                            disabled={isActionBusy}
-                            value={rescheduleDates[t.id] ?? preview.tomorrowDate}
-                            onChange={(e) =>
-                              setRescheduleDates((prev) => ({ ...prev, [t.id]: e.target.value }))
-                            }
-                          />
-                        ) : null}
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost eod-wait-open-btn"
-                          data-action="eod-wait-open"
-                          disabled={isActionBusy}
-                          onClick={() => (waitFormOpen ? cancelWaitForm(t.id) : openWaitForm(t))}
-                        >
-                          转等待
-                        </button>
-                      </div>
-                    </div>
-                    {waitFormOpen ? (
-                      <form
-                        className="eod-wait-inline"
-                        data-form="eod-wait-form"
-                        onSubmit={(e) => void handleConfirmWait(e, t)}
-                      >
-                        <input
-                          type="text"
-                          className="input input-sm eod-wait-input"
-                          name="waitingFor"
-                          maxLength={200}
-                          placeholder="等待对象（如：客户/厂商）"
-                          aria-label={`等待对象：${t.title}`}
-                          disabled={isActionBusy}
-                          value={waitForDrafts[t.id] ?? ''}
-                          onChange={(e) =>
-                            setWaitForDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
-                          }
-                          required
-                          autoFocus
-                        />
-                        <input
-                          type="date"
-                          className="input input-sm tabular-nums eod-wait-date"
-                          name="followUpDate"
-                          aria-label={`跟进日期：${t.title}`}
-                          disabled={isActionBusy}
-                          value={waitDateDrafts[t.id] ?? preview.tomorrowDate}
-                          onChange={(e) =>
-                            setWaitDateDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
-                          }
-                        />
-                        <div className="eod-wait-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            data-action="eod-wait-cancel"
-                            disabled={isActionBusy}
-                            onClick={() => cancelWaitForm(t.id)}
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="submit"
-                            className="btn btn-sm btn-primary"
-                            data-action="eod-wait-confirm"
-                            disabled={isActionBusy}
-                          >
-                            {rowBusy ? '保存中…' : '确认转等待'}
-                          </button>
-                        </div>
-                      </form>
-                    ) : null}
-                    {waitReceipt ? (
-                      <div className="eod-wait-receipt" role="status" data-eod-wait-receipt="true">
-                        <span>
-                          已转等待 · 对象：{waitReceipt.waitingFor}
-                          {waitReceipt.followUpDate ? ` · 跟进 ${waitReceipt.followUpDate}` : ''}
-                        </span>
-                        {waitReceipt.batchId ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost btn-danger"
-                            data-action="eod-wait-undo"
-                            disabled={isActionBusy}
-                            onClick={() => void handleUndoWait(t)}
-                          >
-                            撤销
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {choice === 'postpone_tomorrow' && t.postponeImpact.hasRisks ? (
-                      <div
-                        className={`v31-impact-hint ${t.postponeImpact.riskLevel === 'high' ? 'is-high' : ''}`}
-                      >
-                        明日冲突预检：{t.postponeImpact.summaryZh}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })
-            )
-          ) : step === 2 ? (
-            preview.progressDrafts.length === 0 ? (
-              <div className="empty-state">
-                <strong>今日暂无已完成的任务或随手记</strong>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void loadPreview()}
+              >
+                重新加载
+              </button>
+            </div>
+          ) : receipt ? (
+            <div className="v31-shutdown-receipt" data-shutdown-receipt="true">
+              <div className="v31-shutdown-receipt-head">
+                <span className="status-dot online" aria-hidden="true" />
+                <strong>今日下班总结已确认</strong>
               </div>
-            ) : (
-              preview.progressDrafts.map((p) => {
-                const k = p.projectId ?? '__general__';
-                return (
-                  <div key={k} className="v31-shutdown-row">
-                    <label className="toolbar-group">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(progressEnabled[k])}
-                        onChange={(e) =>
-                          setProgressEnabled((prev) => ({ ...prev, [k]: e.target.checked }))
-                        }
-                      />
-                      <strong>{p.projectName}</strong>
-                      <span className="muted small">
-                        完成 {p.completedCount} 项 · 记录 {p.noteCount} 条
-                      </span>
-                    </label>
-                    <VoiceTextarea
-                      rows={3}
-                      value={progressTexts[k] ?? ''}
-                      onChange={(nextVal) =>
-                        setProgressTexts((prev) => ({ ...prev, [k]: nextVal }))
-                      }
-                      projectId={p.projectId}
-                      aria-label={`${p.projectName}当日进展草稿`}
-                    />
-                  </div>
-                );
-              })
-            )
+              <p className="v31-shutdown-receipt-summary">
+                {receiptParts.length > 0
+                  ? `已处理：${receiptParts.join(' · ')}`
+                  : '今日无待调整条目，已记录完成。'}
+              </p>
+              {actionError ? (
+                <div className="eod-wait-error" role="alert" data-shutdown-error="true">
+                  {actionError}
+                </div>
+              ) : null}
+              <div className="v31-shutdown-receipt-actions">
+                {receipt.batchId ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-action="shutdown-undo"
+                    disabled={isActionBusy}
+                    onClick={() => void handleUndoCommit()}
+                  >
+                    {undoing ? '撤销中…' : '撤销本次总结'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={isActionBusy}
+                  onClick={onClose}
+                >
+                  完成
+                </button>
+              </div>
+            </div>
           ) : (
-            <div className="form-grid">
-              <div className="v31-shutdown-row">
-                <strong>明日建议 TOP 3（{preview.tomorrowDate}）</strong>
-                {preview.tomorrowTop3.length === 0 ? (
-                  <span className="muted small">暂无待补位任务</span>
-                ) : (
-                  preview.tomorrowTop3.map((item) => (
-                    <label key={item.taskId} className="toolbar-group small">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedTop3[item.taskId])}
-                        onChange={(e) =>
-                          setSelectedTop3((prev) => ({ ...prev, [item.taskId]: e.target.checked }))
-                        }
-                      />
-                      <span>
-                        {item.title}
-                        {item.projectName ? `（${item.projectName}）` : ''} · 优先级 {item.priority}
-                      </span>
-                    </label>
-                  ))
-                )}
+            <div className="v31-shutdown-sheet">
+              <div
+                className={`v31-shutdown-plan-bar is-${planSource}`}
+                data-plan-source={planSource}
+                role="status"
+              >
+                <span className={`status-dot ${planSource === 'agent' ? 'online' : 'amber'}`} aria-hidden="true" />
+                <span>{planBannerText}</span>
               </div>
 
-              <div className="v31-shutdown-row">
-                <strong>明日建议专注时间块</strong>
-                {preview.tomorrowBlocks.length === 0 ? (
-                  <span className="muted small">暂无可排入的时间块</span>
+              {actionError ? (
+                <div className="eod-wait-error" role="alert" data-shutdown-error="true" data-eod-wait-error="true">
+                  {actionError}
+                </div>
+              ) : null}
+
+              <section className="v31-shutdown-section" data-shutdown-section="unfinished">
+                <div className="v31-shutdown-section-head">
+                  <h3>今日未完成任务</h3>
+                  <span className="muted small tabular-nums">
+                    共 {preview.unfinishedTasks.length} 项
+                  </span>
+                </div>
+
+                {preview.unfinishedTasks.length === 0 ? (
+                  <div className="v31-shutdown-empty">
+                    今日任务已全部清空，可以直接确认结束今天。
+                  </div>
                 ) : (
-                  preview.tomorrowBlocks.map((blk) => (
-                    <label key={blk.taskId} className="toolbar-group small">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedBlocks[blk.taskId])}
-                        onChange={(e) =>
-                          setSelectedBlocks((prev) => ({ ...prev, [blk.taskId]: e.target.checked }))
-                        }
-                      />
-                      <span className="tabular-nums">
-                        {blk.start}–{blk.end} · {blk.title}
-                        {blk.projectName ? `（${blk.projectName}）` : ''}
-                      </span>
-                    </label>
-                  ))
+                  <div className="v31-shutdown-list">
+                    {preview.unfinishedTasks.map((t) => {
+                      const currentAction = decisions[t.id] ?? 'defer_tomorrow';
+                      return (
+                        <div
+                          key={t.id}
+                          className="v31-shutdown-row"
+                          data-shutdown-task-id={t.id}
+                        >
+                          <div className="v31-shutdown-row-head">
+                            <div className="v31-shutdown-row-info">
+                              <div className="v31-shutdown-task-title">{t.title}</div>
+                              <div className="muted small v31-shutdown-row-meta">
+                                <span>{t.projectName || '日常事务'}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">{t.priority}</span>
+                                {t.dueDate ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="tabular-nums">截止 {t.dueDate}</span>
+                                  </>
+                                ) : null}
+                              </div>
+                              {t.recommendedReason ? (
+                                <div className="v31-shutdown-reason" data-shutdown-reason="true">
+                                  {t.recommendedReason}
+                                </div>
+                              ) : null}
+                            </div>
+
+                            <div className="toolbar-group v31-shutdown-row-controls">
+                              <select
+                                className="select"
+                                aria-label={`处置 ${t.title}`}
+                                value={currentAction}
+                                disabled={isActionBusy}
+                                onChange={(e) => {
+                                  const next = normalizeAction(e.target.value);
+                                  setActionError(null);
+                                  setDecisions((prev) => ({ ...prev, [t.id]: next }));
+                                  if (next === 'complete' || next === 'drop') {
+                                    setSelectedTop3((prev) => (prev[t.id] ? { ...prev, [t.id]: false } : prev));
+                                  }
+                                }}
+                              >
+                                <option value="defer_tomorrow">顺延明日</option>
+                                <option value="to_waiting">转为等待</option>
+                                <option value="keep_today">保持今日</option>
+                                <option value="complete">标为完成</option>
+                                <option value="drop">放弃</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {currentAction === 'to_waiting' ? (
+                            <div className="eod-wait-inline" data-form="eod-wait-form">
+                              <input
+                                type="text"
+                                className="input eod-wait-input"
+                                value={waitForDrafts[t.id] ?? ''}
+                                onChange={(e) => {
+                                  setActionError(null);
+                                  setWaitForDrafts((prev) => ({ ...prev, [t.id]: e.target.value }));
+                                }}
+                                placeholder="等待对象（如：客户张工）"
+                                aria-label={`等待对象：${t.title}`}
+                                disabled={isActionBusy}
+                              />
+                              <input
+                                type="date"
+                                className="input eod-wait-date"
+                                value={waitDateDrafts[t.id] ?? ''}
+                                onChange={(e) =>
+                                  setWaitDateDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                                }
+                                aria-label={`预计跟进日期：${t.title}`}
+                                disabled={isActionBusy}
+                              />
+                            </div>
+                          ) : null}
+
+                          {currentAction === 'defer_tomorrow' && t.postponeImpact?.hasRisks ? (
+                            <div className="v31-impact-hint">{t.postponeImpact.summaryZh}</div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
-              </div>
+              </section>
+
+              <section className="v31-shutdown-section" data-shutdown-section="tomorrow-top3">
+                <div className="v31-shutdown-section-head">
+                  <h3>明日重点预览</h3>
+                  <span className="muted small tabular-nums">
+                    {preview.tomorrowDate} · 已选 {Object.values(selectedTop3).filter(Boolean).length}/3
+                  </span>
+                </div>
+
+                {preview.tomorrowTop3.length === 0 ? (
+                  <div className="v31-shutdown-empty">暂无明日重点候选</div>
+                ) : (
+                  <div className="v31-shutdown-top3-list">
+                    {preview.tomorrowTop3.map((item) => (
+                      <label key={item.taskId} className="v31-shutdown-top3-item">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedTop3[item.taskId])}
+                          disabled={isActionBusy}
+                          onChange={(e) => handleToggleTop3(item.taskId, e.target.checked)}
+                        />
+                        <span className="v31-shutdown-top3-title">{item.title}</span>
+                        <span className="muted small v31-shutdown-top3-meta">
+                          {item.projectName || '日常事务'} · {item.priority}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>
 
-        <div className="modal-foot modal-foot-split">
-          <button
-            type="button"
-            className="btn"
-            disabled={isActionBusy}
-            onClick={() => {
-              if (!isActionBusy) onClose();
-            }}
-          >
-            稍后再收
-          </button>
-          <div className="toolbar-group">
-            {step > 1 ? (
-              <button
-                type="button"
-                className="btn"
-                disabled={isActionBusy}
-                onClick={() => guardStepLeave(step === 3 ? 2 : 1)}
-              >
-                上一步
-              </button>
-            ) : null}
-            {step < 3 ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isActionBusy}
-                onClick={() => guardStepLeave(step === 1 ? 2 : 3)}
-              >
-                下一步
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isActionBusy || loading}
-                onClick={() => void handleCommit()}
-              >
-                {committing ? '提交中…' : '完成收口（可一键撤销）'}
-              </button>
-            )}
+        {!receipt ? (
+          <div className="modal-foot modal-foot-split">
+            <button
+              type="button"
+              className="btn"
+              disabled={isActionBusy}
+              onClick={() => {
+                if (!isActionBusy) onClose();
+              }}
+            >
+              稍后再收
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-action="shutdown-commit"
+              disabled={isActionBusy || loading || !preview}
+              onClick={() => void handleCommit()}
+            >
+              {committing ? '提交中…' : '一键确认并结束今天'}
+            </button>
           </div>
-        </div>
+        ) : null}
       </div>
     </div>
   );

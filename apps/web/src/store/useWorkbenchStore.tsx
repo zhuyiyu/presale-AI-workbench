@@ -321,6 +321,7 @@ interface WorkbenchContextValue {
   pendingCaptureCount: number;
   recentChangeCount: number;
   newsItems: NewsArticleItem[];
+  patchNewsItem: (id: string, patch: Partial<NewsArticleItem>) => void;
   settings: Record<string, unknown>;
   voiceStatus: VoiceSttPublicView;
   updateVoiceStatus: (next: VoiceSttPublicView) => void;
@@ -506,6 +507,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [pendingCaptureCount, setPendingCaptureCount] = useState(0);
   const [eodReadyNotice, setEodReadyNotice] = useState<{ visible: boolean; message: string } | null>(null);
   const [newsItems, setNewsItems] = useState<NewsArticleItem[]>([]);
+  const patchNewsItem = useCallback((id: string, patch: Partial<NewsArticleItem>) => {
+    setNewsItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, []);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [voiceStatus, setVoiceStatus] = useState<VoiceSttPublicView>(DEFAULT_VOICE_STATUS);
   const [tokens, setTokens] = useState<ApiTokenView[]>([]);
@@ -1795,6 +1799,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       pendingCaptureCount,
       recentChangeCount,
       newsItems,
+      patchNewsItem,
       settings,
       voiceStatus,
       updateVoiceStatus,
@@ -1891,6 +1896,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       pendingCaptureCount,
       recentChangeCount,
       newsItems,
+      patchNewsItem,
       settings,
       voiceStatus,
       updateVoiceStatus,

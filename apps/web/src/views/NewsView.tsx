@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MarkdownView } from '../components/MarkdownView';
 import { HighlightedNewsText, NewsHighlightsPanel, NewsKnowledgeArchive, VaultDraftModal, type VaultSavedDraft } from '../components/NewsKnowledgeArchive';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch } from '../lib/api';
 import { validateBodySelection, type NewsHighlight, type NewsKnowledgeValue } from '../lib/news-highlights';
 import { quoteBodyAttrs } from '../lib/selection-quote';
 import type { NewsArticleItem } from '../lib/types';
@@ -40,8 +40,20 @@ function formatTime(iso: string): string {
   return iso ? iso.slice(0, 16).replace('T', ' ') : '';
 }
 
+export function isEnglishNewsBody(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const latin = (trimmed.match(/[A-Za-z]/g) ?? []).length;
+  const cjk = (trimmed.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  return latin >= 24 && latin >= cjk * 2;
+}
+
+export function shouldShowTranslateBodyButton(body: string, translation: string): boolean {
+  return Boolean(body.trim()) && !translation.trim() && isEnglishNewsBody(body);
+}
+
 export function NewsView() {
-  const { newsItems, refreshSlice, showToast, setFocusedEntity, invalidateQuoteContext } = useWorkbench();
+  const { newsItems, patchNewsItem, refreshSlice, showToast, setFocusedEntity, invalidateQuoteContext } = useWorkbench();
   const [category, setCategory] = useState('全部');
   const [filter, setFilter] = useState<NewsFilter>('all');
   const [sort, setSort] = useState<NewsSort>('recommended');
@@ -68,6 +80,9 @@ export function NewsView() {
   const [savedError, setSavedError] = useState('');
   const [valueBusy, setValueBusy] = useState(false);
   const [valueError, setValueError] = useState('');
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [translateError, setTranslateError] = useState('');
+  const translatingRef = useRef(false);
 
   const categories = useMemo(() => {
     const set = new Set<string>(['全部', ...DEFAULT_CATEGORIES]);
@@ -117,6 +132,7 @@ export function NewsView() {
     setVaultModalOpen(false); setVaultDraft(''); setVaultNotice(''); setVaultLoading(false);
     setVaultSaving(false); setVaultError(''); setSavedDraft(null); setSavedLoading(false);
     setSavedError(''); setValueBusy(false); setValueError('');
+    setTranslateError('');
     // Only re-seed drafts when switching articles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, setFocusedEntity]);
@@ -257,6 +273,56 @@ export function NewsView() {
       setValueError(status === 503 ? '助手暂时不可用，无法评估知识价值。' : `评估失败：${err instanceof Error ? err.message : '助手不可用'}`);
     } finally { setValueBusy(false); }
   };
+
+  const handleTranslateBody = async (item: NewsArticleItem) => {
+    if (translatingRef.current) return;
+    translatingRef.current = true;
+    setTranslatingId(item.id);
+    setTranslateError('');
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        cached?: boolean;
+        translation?: string;
+        titleZh?: string;
+        version?: number;
+      }>(`/api/news/${encodeURIComponent(item.id)}/translate`, {
+        method: 'POST',
+        body: {},
+      });
+      const nextTranslation = typeof res.translation === 'string' ? res.translation.trim() : '';
+      if (!nextTranslation) {
+        throw new Error('助手未返回有效译文，请稍后重试');
+      }
+      const nextPatch: Partial<NewsArticleItem> = {
+        translation: nextTranslation,
+      };
+      if (typeof res.titleZh === 'string' && res.titleZh.trim()) {
+        nextPatch.titleZh = res.titleZh.trim();
+      }
+      if (typeof res.version === 'number' && Number.isInteger(res.version) && res.version >= 1) {
+        nextPatch.version = res.version;
+      }
+      patchNewsItem(item.id, nextPatch);
+      invalidateQuoteContext();
+      setBilingualMode('compare');
+      showToast(res.cached ? '已加载缓存译文' : '正文已翻译为中文');
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      const code = err instanceof ApiError ? err.code : '';
+      const msg =
+        status === 503 || code === 'relay_offline'
+          ? '助手当前离线，暂时无法翻译正文'
+          : err instanceof Error && err.message
+            ? err.message
+            : '翻译正文失败，请稍后重试';
+      setTranslateError(msg);
+      showToast(msg, 'warning');
+    } finally {
+      translatingRef.current = false;
+      setTranslatingId((cur) => (cur === item.id ? null : cur));
+    }
+  };
   const openVaultModal = async (itemId: string) => {
     setVaultModalOpen(true); setVaultLoading(true); setVaultError(''); setVaultDraft(''); setVaultNotice('');
     try {
@@ -304,6 +370,8 @@ export function NewsView() {
     const originalTitle =
       ext.titleZh && ext.titleZh !== item.title ? item.title : ext.originalTitle || '';
     const hasBilingual = Boolean(body && translation);
+    const showTranslateBtn = shouldShowTranslateBodyButton(body, translation);
+    const isTranslating = translatingId === item.id;
     const highlights = (ext.highlights ?? []) as NewsHighlight[];
     const vaultDraftPath = ext.vaultDraftPath ?? ''; const vaultSavedAt = ext.vaultSavedAt ?? '';
     const knowledgeValue = ext.knowledgeValue ?? null;
@@ -342,8 +410,25 @@ export function NewsView() {
                   仅原文
                 </button>
               </div>
+            ) : showTranslateBtn ? (
+              <div className="news-body-controls">
+                <button
+                  type="button"
+                  className="btn small news-translate-btn"
+                  data-action="news-translate-body"
+                  disabled={isTranslating}
+                  onClick={() => void handleTranslateBody(item)}
+                >
+                  {isTranslating ? '翻译中…' : '翻译正文'}
+                </button>
+              </div>
             ) : null}
           </div>
+          {translateError ? (
+            <div className="news-warning news-translate-error" role="alert" data-news-translate-error="true">
+              {translateError}
+            </div>
+          ) : null}
           {hasBilingual ? (
             bilingualMode === 'translation' ? (
               <div className="news-body-single news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs('translation')}>
