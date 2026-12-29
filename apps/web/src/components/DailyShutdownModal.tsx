@@ -985,24 +985,47 @@ export function DailyShutdownModalView({
     if (receipt.counts.tomorrowTop3 > 0) receiptParts.push(`明日重点 ${receipt.counts.tomorrowTop3} 项`);
   }
 
+  const renderCheckIcon = () => (
+    <svg
+      className="v31-eod-check-icon"
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M3.5 8.5L6.5 11.5L12.5 4.5" />
+    </svg>
+  );
+
+  const getPriorityBadgeClass = (priority: string) => {
+    const p = (priority || '').trim().toUpperCase();
+    if (p === 'P0' || p === '高' || p === '紧急') return 'badge badge-danger';
+    if (p === 'P1' || p === '中') return 'badge badge-info';
+    return 'badge badge-muted';
+  };
+
   const renderTaskControls = (t: ShutdownUnfinishedItem, currentAction: ShutdownDecisionAction) => (
-    <>
-      <div className="toolbar-group v31-shutdown-row-controls">
-        <select
-          className="select"
-          aria-label={`处置 ${t.title}`}
-          value={currentAction}
-          disabled={isActionBusy}
-          onChange={(e) => onDecisionChange(t.id, normalizeAction(e.target.value))}
-        >
-          <option value="defer_tomorrow">顺延明日</option>
-          <option value="to_waiting">转为等待</option>
-          <option value="keep_today">保持今日</option>
-          <option value="complete">标为完成</option>
-          <option value="drop">放弃</option>
-        </select>
-      </div>
-    </>
+    <div className="toolbar-group v31-shutdown-row-controls">
+      <select
+        className={`select select-sm v31-shutdown-action-select is-${currentAction}`}
+        aria-label={`处置 ${t.title}`}
+        value={currentAction}
+        disabled={isActionBusy}
+        onChange={(e) => onDecisionChange(t.id, normalizeAction(e.target.value))}
+      >
+        <option value="defer_tomorrow">顺延明日</option>
+        <option value="to_waiting">转为等待</option>
+        <option value="keep_today">保持今日</option>
+        <option value="complete">标为完成</option>
+        <option value="drop">放弃</option>
+      </select>
+    </div>
   );
 
   const renderTaskExtras = (t: ShutdownUnfinishedItem, currentAction: ShutdownDecisionAction) => (
@@ -1011,7 +1034,7 @@ export function DailyShutdownModalView({
         <div className="eod-wait-inline" data-form="eod-wait-form">
           <input
             type="text"
-            className="input eod-wait-input"
+            className="input input-sm eod-wait-input"
             value={waitForDrafts[t.id] ?? ''}
             onChange={(e) => onWaitForChange(t.id, e.target.value)}
             placeholder="等待对象（如：客户张工）"
@@ -1020,7 +1043,7 @@ export function DailyShutdownModalView({
           />
           <input
             type="date"
-            className="input eod-wait-date"
+            className="input input-sm eod-wait-date"
             value={waitDateDrafts[t.id] ?? ''}
             onChange={(e) => onWaitDateChange(t.id, e.target.value)}
             aria-label={`预计跟进日期：${t.title}`}
@@ -1029,7 +1052,11 @@ export function DailyShutdownModalView({
         </div>
       ) : null}
       {currentAction === 'defer_tomorrow' && t.postponeImpact?.hasRisks ? (
-        <div className="v31-impact-hint">{t.postponeImpact.summaryZh}</div>
+        <div
+          className={`v31-impact-hint${t.postponeImpact.riskLevel === 'high' ? ' is-high' : ''}`}
+        >
+          {t.postponeImpact.summaryZh}
+        </div>
       ) : null}
     </>
   );
@@ -1040,10 +1067,12 @@ export function DailyShutdownModalView({
       currentAction === 'to_waiting' ? waitForDrafts[t.id] ?? '' : t.waitingFor ?? '';
     const followUpShown =
       currentAction === 'to_waiting' ? waitDateDrafts[t.id] ?? '' : t.followUpDate ?? '';
+    const isOverdue = Boolean(preview && t.dueDate && t.dueDate < preview.date);
+    const isFollowUpDue = Boolean(preview && followUpShown && followUpShown <= preview.date);
     return (
       <div
         key={t.id}
-        className="v31-shutdown-row"
+        className={`v31-shutdown-row is-action-${currentAction}`}
         data-shutdown-task-id={t.id}
         data-shutdown-group={group}
       >
@@ -1051,38 +1080,39 @@ export function DailyShutdownModalView({
           <div className="v31-shutdown-row-info">
             <div className="v31-shutdown-task-title">{t.title}</div>
             <div className="muted small v31-shutdown-row-meta">
-              <span>{t.projectName || '日常事务'}</span>
+              <span className="v31-shutdown-meta-project">{t.projectName || '日常事务'}</span>
               {group === 'waiting' ? (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span>
+                  <span className="badge badge-waiting">
                     {t.status === 'waiting' || waitingForShown
-                      ? `等待中${waitingForShown ? `（${waitingForShown}）` : ''}`
+                      ? `等待中${waitingForShown ? ` · ${waitingForShown}` : ''}`
                       : '到期跟进'}
                   </span>
                   {followUpShown ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">跟进 {followUpShown}</span>
-                    </>
+                    <span className={`tabular-nums${isFollowUpDue ? ' v31-shutdown-date-overdue' : ''}`}>
+                      跟进 {followUpShown}
+                    </span>
                   ) : null}
                 </>
               ) : (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{t.priority}</span>
+                  {t.priority ? (
+                    <span className={`${getPriorityBadgeClass(t.priority)} tabular-nums`}>
+                      {t.priority}
+                    </span>
+                  ) : null}
                   {t.dueDate ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">截止 {t.dueDate}</span>
-                    </>
+                    <span className={`tabular-nums${isOverdue ? ' v31-shutdown-date-overdue' : ''}`}>
+                      {isOverdue ? `已逾期 ${t.dueDate}` : `截止 ${t.dueDate}`}
+                    </span>
                   ) : null}
                 </>
               )}
             </div>
             {t.recommendedReason ? (
               <div className="v31-shutdown-reason" data-shutdown-reason="true">
-                {t.recommendedReason}
+                <span className="v31-shutdown-reason-dot" aria-hidden="true" />
+                <span>{t.recommendedReason}</span>
               </div>
             ) : null}
           </div>
@@ -1093,28 +1123,29 @@ export function DailyShutdownModalView({
     );
   };
 
-  const renderWaitingInfoRow = (row: ShutdownDisplayTask) => (
-    <div key={row.id} className="v31-shutdown-row v31-shutdown-row-static" data-shutdown-group="waiting">
-      <div className="v31-shutdown-row-info">
-        <div className="v31-shutdown-task-title">{row.title}</div>
-        <div className="muted small v31-shutdown-row-meta">
-          <span>{row.projectName || '日常事务'}</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {row.status === 'waiting' || row.waitingFor
-              ? `等待中${row.waitingFor ? `（${row.waitingFor}）` : ''}`
-              : '到期跟进'}
-          </span>
-          {row.followUpDate ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">跟进 {row.followUpDate}</span>
-            </>
-          ) : null}
+  const renderWaitingInfoRow = (row: ShutdownDisplayTask) => {
+    const isFollowUpDue = Boolean(preview && row.followUpDate && row.followUpDate <= preview.date);
+    return (
+      <div key={row.id} className="v31-shutdown-row v31-shutdown-row-static" data-shutdown-group="waiting">
+        <div className="v31-shutdown-row-info">
+          <div className="v31-shutdown-task-title">{row.title}</div>
+          <div className="muted small v31-shutdown-row-meta">
+            <span className="v31-shutdown-meta-project">{row.projectName || '日常事务'}</span>
+            <span className="badge badge-waiting">
+              {row.status === 'waiting' || row.waitingFor
+                ? `等待中${row.waitingFor ? ` · ${row.waitingFor}` : ''}`
+                : '到期跟进'}
+            </span>
+            {row.followUpDate ? (
+              <span className={`tabular-nums${isFollowUpDue ? ' v31-shutdown-date-overdue' : ''}`}>
+                跟进 {row.followUpDate}
+              </span>
+            ) : null}
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -1127,11 +1158,11 @@ export function DailyShutdownModalView({
       }}
     >
       <div className="modal-card modal-card-wide modal-card-flex v31-shutdown-modal">
-        <div className="modal-head">
+        <div className="modal-head v31-shutdown-modal-head">
           <div className="v31-shutdown-head-title">
             <h2>下班总结</h2>
             {preview ? (
-              <span className="muted small tabular-nums">
+              <span className="v31-shutdown-date-pill tabular-nums">
                 {preview.date} · 今日已完成 {completedItems.length} 项
               </span>
             ) : null}
@@ -1168,8 +1199,13 @@ export function DailyShutdownModalView({
           ) : receipt ? (
             <div className="v31-shutdown-receipt" data-shutdown-receipt="true">
               <div className="v31-shutdown-receipt-head">
-                <span className="status-dot online" aria-hidden="true" />
-                <strong>今日下班总结已确认</strong>
+                <span className="v31-shutdown-receipt-icon" aria-hidden="true">
+                  {renderCheckIcon()}
+                </span>
+                <div>
+                  <strong>今日下班总结已确认</strong>
+                  <div className="muted small tabular-nums">{receipt.date}</div>
+                </div>
               </div>
               <p className="v31-shutdown-receipt-summary">
                 {receiptParts.length > 0
@@ -1205,13 +1241,35 @@ export function DailyShutdownModalView({
             </div>
           ) : (
             <div className="v31-shutdown-sheet">
-              <div
-                className={`v31-shutdown-plan-bar is-${planSource}`}
-                data-plan-source={planSource}
-                role="status"
-              >
-                <span className={`status-dot ${planSource === 'agent' ? 'online' : 'amber'}`} aria-hidden="true" />
-                <span>{planBannerText}</span>
+              <div className="v31-shutdown-overview">
+                <div
+                  className={`v31-shutdown-plan-bar is-${planSource}`}
+                  data-plan-source={planSource}
+                  role="status"
+                >
+                  <span className={`status-dot ${planSource === 'agent' ? 'online' : 'amber'}`} aria-hidden="true" />
+                  <span>{planBannerText}</span>
+                </div>
+                <div className="v31-shutdown-kpis tabular-nums" aria-label="今日收口概览">
+                  <span className="v31-shutdown-kpi">
+                    <span className="v31-shutdown-kpi-label">完成</span>
+                    <strong>{completedItems.length}</strong>
+                  </span>
+                  <span className="v31-shutdown-kpi">
+                    <span className="v31-shutdown-kpi-label">待处置</span>
+                    <strong className={grouped.dueTasks.length > 0 ? 'is-warn' : undefined}>
+                      {grouped.dueTasks.length}
+                    </strong>
+                  </span>
+                  <span className="v31-shutdown-kpi">
+                    <span className="v31-shutdown-kpi-label">等待</span>
+                    <strong>{grouped.waitingTasks.length}</strong>
+                  </span>
+                  <span className="v31-shutdown-kpi">
+                    <span className="v31-shutdown-kpi-label">明日</span>
+                    <strong>{tomorrowPlan.length}</strong>
+                  </span>
+                </div>
               </div>
 
               {actionError ? (
@@ -1231,11 +1289,16 @@ export function DailyShutdownModalView({
                   <div className="v31-shutdown-empty">今天暂无已完成任务</div>
                 ) : (
                   <>
-                    <ul className="v31-eod-list">
+                    <ul className="v31-eod-list v31-eod-done-list">
                       {doneSlice.visible.map((item) => (
-                        <li key={item.taskId || item.id || item.title}>
-                          <span>{item.title}</span>
-                          <span className="muted small">（{item.projectName || '日常事务'}）</span>
+                        <li key={item.taskId || item.id || item.title} className="v31-eod-done-item">
+                          <span className="v31-eod-done-mark" aria-hidden="true">
+                            {renderCheckIcon()}
+                          </span>
+                          <span className="v31-eod-done-title">{item.title}</span>
+                          <span className="v31-eod-done-proj muted small">
+                            {item.projectName || '日常事务'}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -1295,12 +1358,18 @@ export function DailyShutdownModalView({
                   <div className="v31-shutdown-empty">今天没有随手记</div>
                 ) : (
                   <>
-                    <ul className="v31-eod-list">
+                    <ul className="v31-eod-list v31-eod-notes-list">
                       {notesSlice.visible.map((note) => (
-                        <li key={note.id}>
-                          <span className="v31-eod-note-cat">[{note.category || '其他'}]</span>{' '}
-                          <span>{note.content}</span>
-                          <span className="muted small">（{note.projectName || '日常与通用事项'}）</span>
+                        <li key={note.id} className="v31-eod-note-item">
+                          <span className="badge badge-muted v31-eod-note-cat">
+                            {note.category || '其他'}
+                          </span>
+                          <span className="v31-eod-note-body">
+                            <span>{note.content}</span>
+                            <span className="muted small v31-eod-note-proj">
+                              {note.projectName || '日常与通用事项'}
+                            </span>
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -1315,7 +1384,7 @@ export function DailyShutdownModalView({
                     明日安排
                     <span className="badge badge-info tabular-nums">{tomorrowPlan.length}</span>
                   </h3>
-                  <span className="muted small tabular-nums" data-tomorrow-focus-count="true">
+                  <span className="v31-shutdown-focus-meter muted small tabular-nums" data-tomorrow-focus-count="true">
                     {preview.tomorrowDate} · 重点 {focusSummary.effectiveFocusCount}/3
                   </span>
                 </div>
@@ -1336,7 +1405,7 @@ export function DailyShutdownModalView({
                         return (
                           <li
                             key={entry.taskId}
-                            className="v31-shutdown-tomorrow-item"
+                            className={`v31-shutdown-tomorrow-item${entry.isFocus ? ' is-focus' : ''}`}
                             data-tomorrow-task-id={entry.taskId}
                           >
                             {canSelect ? (
@@ -1348,13 +1417,27 @@ export function DailyShutdownModalView({
                                 onChange={(e) => onToggleTop3(entry.taskId, e.target.checked)}
                               />
                             ) : (
-                              <span className="v31-shutdown-tomorrow-dot" aria-hidden="true" />
+                              <span
+                                className={`v31-shutdown-tomorrow-dot${entry.isFocus ? ' is-focus' : ''}`}
+                                aria-hidden="true"
+                              />
                             )}
                             <span className="v31-shutdown-tomorrow-info">
                               <span className="v31-shutdown-task-title">{entry.title}</span>
                               <span className="muted small v31-shutdown-row-meta">
-                                {entry.projectName || '日常事务'} · {entry.priority} ·{' '}
-                                {entry.sources.join(' / ')}
+                                <span className="v31-shutdown-meta-project">
+                                  {entry.projectName || '日常事务'}
+                                </span>
+                                {entry.priority ? (
+                                  <span className={`${getPriorityBadgeClass(entry.priority)} tabular-nums`}>
+                                    {entry.priority}
+                                  </span>
+                                ) : null}
+                                {entry.sources.length > 0 ? (
+                                  <span className="v31-shutdown-source-text">
+                                    {entry.sources.join(' · ')}
+                                  </span>
+                                ) : null}
                               </span>
                             </span>
                             {entry.isFocus ? <span className="badge badge-warn">重点</span> : null}
@@ -1367,7 +1450,7 @@ export function DailyShutdownModalView({
                 )}
                 {standaloneCandidates.length > 0 ? (
                   <div className="v31-shutdown-candidate-box">
-                    <span className="muted small">也可设为明日重点</span>
+                    <span className="v31-shutdown-candidate-label muted small">也可设为明日重点</span>
                     <div className="v31-shutdown-candidate-list">
                       {standaloneCandidates.map((item) => {
                         const isChecked = activeCandidateSet.has(item.taskId);
@@ -1395,7 +1478,7 @@ export function DailyShutdownModalView({
         </div>
 
         {!receipt ? (
-          <div className="modal-foot modal-foot-split">
+          <div className="modal-foot modal-foot-split v31-shutdown-foot">
             <button
               type="button"
               className="btn"
