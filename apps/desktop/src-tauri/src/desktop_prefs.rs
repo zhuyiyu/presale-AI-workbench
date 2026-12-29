@@ -78,6 +78,47 @@ impl Default for DesktopPrefs {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum WidgetAction {
+    Pair,
+    Hide,
+    Show,
+}
+
+#[cfg(any(test, not(feature = "standalone-sidecar")))]
+pub fn cloud_widget_action(
+    address: Option<&str>,
+    raw: Option<&str>,
+    visible: bool,
+) -> WidgetAction {
+    // Match the v1 credential envelope in offline/sync-queue.ts. A saved URL alone
+    // cannot distinguish an active pairing from a failed preferences cleanup.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Binding {
+        v: u8,
+        server_url: String,
+        token: String,
+    }
+    let Some(binding) = raw.and_then(|s| serde_json::from_str::<Binding>(s).ok()) else {
+        return WidgetAction::Pair;
+    };
+    let url = address.unwrap_or_default().trim().trim_end_matches('/');
+    if binding.v != 1
+        || binding.token.trim().is_empty()
+        || binding.token.chars().any(char::is_control)
+        || binding.server_url.trim().trim_end_matches('/') != url
+        || !url::Url::parse(url)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+    {
+        WidgetAction::Pair
+    } else if visible {
+        WidgetAction::Show
+    } else {
+        WidgetAction::Hide
+    }
+}
+
 #[derive(Debug)]
 pub struct DesktopPrefsState {
     path: PathBuf,
@@ -168,6 +209,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    const BOUND: &str = r#"{"v":1,"serverUrl":"https://example.com/","token":"test"}"#;
+
+    #[test]
+    fn stale_address_never_authorizes_widget() {
+        let url = Some("https://example.com");
+        for raw in [
+            None,
+            Some(""),
+            Some("invalid"),
+            Some(r#"{"v":1,"serverUrl":"https://example.com","token":" "}"#),
+        ] {
+            assert_eq!(cloud_widget_action(url, raw, true), WidgetAction::Pair);
+        }
+        for address in [None, Some(""), Some("https://other.example.com")] {
+            assert_eq!(
+                cloud_widget_action(address, Some(BOUND), true),
+                WidgetAction::Pair
+            );
+        }
+    }
+
+    #[test]
+    fn failed_unpair_write_does_not_restore_widget_after_restart() {
+        let tmp = TempDirGuard::new();
+        let state = DesktopPrefsState::load_from_dir(&tmp.0);
+        state
+            .update(|p| p.paired_server_url = Some("https://example.com".into()))
+            .unwrap();
+        // Block the temporary file even on runners with elevated permissions.
+        fs::create_dir(state.path.with_extension("json.tmp")).unwrap();
+        assert!(state.update(|p| p.paired_server_url = None).is_err());
+        let prefs = DesktopPrefsState::load_from_dir(&tmp.0).snapshot();
+        assert!(prefs.widget_visible && prefs.paired_server_url.is_some());
+        assert_eq!(
+            cloud_widget_action(
+                prefs.paired_server_url.as_deref(),
+                None,
+                prefs.widget_visible
+            ),
+            WidgetAction::Pair
+        );
+    }
+
+    #[test]
+    fn paired_widget_respects_visibility() {
+        let url = Some("https://example.com");
+        assert_eq!(
+            cloud_widget_action(url, Some(BOUND), false),
+            WidgetAction::Hide
+        );
+        assert_eq!(
+            cloud_widget_action(url, Some(BOUND), true),
+            WidgetAction::Show
+        );
     }
 
     #[test]

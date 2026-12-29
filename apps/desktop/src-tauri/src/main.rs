@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use desktop_prefs::{
     close_decision, normalize_close_behavior, parse_confirm_close_action, CloseDecision,
-    ConfirmCloseAction, DesktopPrefs, DesktopPrefsState, CLOSE_BEHAVIOR_ASK,
+    ConfirmCloseAction, DesktopPrefs, DesktopPrefsState, WidgetAction, CLOSE_BEHAVIOR_ASK,
     DESKTOP_CLOSE_REQUEST_EVENT, DESKTOP_SHUTDOWN_REMINDER_EVENT,
 };
 use serde::Serialize;
@@ -80,8 +80,9 @@ fn acquire_single_instance_or_wake() -> Option<SingleInstanceGuard> {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
-            for title in ["个人工作台", "本周待办"] {
-                let wide_title = to_wide(title);
+            // A second process must never restore the widget outside the pairing gate.
+            {
+                let wide_title = to_wide("个人工作台");
                 let hwnd = FindWindowW(std::ptr::null(), wide_title.as_ptr());
                 if !hwnd.is_null() {
                     ShowWindow(hwnd, SW_RESTORE);
@@ -612,22 +613,18 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
         let app = window.app_handle().clone();
         ensure_shell_caller(&window)?;
         let (trimmed_url, trimmed_token) = (server_url.trim(), token.trim());
-        if !trimmed_url.is_empty() {
-            let parsed = Url::parse(trimmed_url).map_err(|_| "服务地址格式无效")?;
-            if parsed.scheme() != "http" && parsed.scheme() != "https" { return Err("服务地址仅支持 http 或 https".to_string()); }
+        if desktop_prefs::cloud_widget_action(Some(trimmed_url), Some(trimmed_token), true) == WidgetAction::Pair {
+            return Err("配对地址或绑定凭据无效".to_string());
         }
-        if trimmed_token.is_empty() || trimmed_token.chars().any(|c| c.is_control()) { return Err("访问密钥格式无效".to_string()); }
         let result: Result<(), String> = {
             #[cfg(target_os = "windows")] { pairing_entry()?.set_password(trimmed_token).map_err(|e| format!("写入系统凭据库失败: {e}")) }
             #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
         };
         result?;
-        if let Some(state) = app.try_state::<DesktopPrefsState>() {
-            let _ = state.update(|p| p.paired_server_url = Some(trimmed_url.to_string()));
-            if state.snapshot().widget_visible {
-                apply_widget_window_visibility(&app, true);
-            }
-        }
+        let saved = app.try_state::<DesktopPrefsState>().ok_or("桌面偏好状态未初始化")?
+            .update(|p| p.paired_server_url = Some(trimmed_url.to_string()));
+        apply_widget_window_visibility(&app, saved.as_ref().is_ok_and(|p| p.widget_visible));
+        saved?;
         Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
@@ -659,10 +656,8 @@ fn clear_pairing_token(window: WebviewWindow) -> Result<(), String> {
             #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
         };
         result?;
-        if let Some(state) = app.try_state::<DesktopPrefsState>() {
-            let _ = state.update(|p| p.paired_server_url = None);
-        }
         apply_widget_window_visibility(&app, false);
+        app.try_state::<DesktopPrefsState>().ok_or("桌面偏好状态未初始化")?.update(|p| p.paired_server_url = None)?;
         Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
@@ -798,13 +793,18 @@ fn send_shutdown_reminder(
     Ok(())
 }
 
-fn apply_widget_window_visibility(app: &AppHandle, visible: bool) {
+fn apply_widget_window_visibility(app: &AppHandle, visible: bool) -> WidgetAction {
+    let action = widget_action(app, visible);
     if let Some(win) = app.get_webview_window("widget") {
-        let result = if visible { win.show() } else { win.hide() };
+        let result = if action == WidgetAction::Show { win.show() } else { win.hide() };
         if let Err(e) = result {
             eprintln!("[workbench-desktop] widget visibility update failed: {e}");
         }
     }
+    if action == WidgetAction::Pair {
+        let _ = focus_main_window(app);
+    }
+    action
 }
 
 fn focus_main_window(app: &AppHandle) -> Result<(), String> {
@@ -823,33 +823,19 @@ fn exit_app(app: &AppHandle) {
 }
 
 #[cfg(not(feature = "standalone-sidecar"))]
-fn is_cloud_pairing_configured(app: &AppHandle) -> bool {
-    #[cfg(target_os = "windows")]
-    if let Ok(entry) = pairing_entry() {
-        if entry
-            .get_password()
-            .map(|t| !t.trim().is_empty())
-            .unwrap_or(false)
-        {
-            return true;
-        }
-    }
-    app.try_state::<DesktopPrefsState>()
-        .and_then(|state| state.snapshot().paired_server_url)
-        .map(|u| !u.trim().is_empty())
-        .unwrap_or(false)
+fn widget_action(app: &AppHandle, visible: bool) -> WidgetAction {
+    let address = app.try_state::<DesktopPrefsState>()
+        .and_then(|state| state.snapshot().paired_server_url);
+    #[cfg(all(target_os = "windows", feature = "cloud-thin"))]
+    let raw = pairing_entry().ok().and_then(|entry| entry.get_password().ok());
+    #[cfg(not(all(target_os = "windows", feature = "cloud-thin")))]
+    let raw: Option<String> = None;
+    desktop_prefs::cloud_widget_action(address.as_deref(), raw.as_deref(), visible)
 }
 
-fn is_widget_launch_ready(app: &AppHandle) -> bool {
-    #[cfg(feature = "standalone-sidecar")]
-    {
-        let _ = app;
-        true
-    }
-    #[cfg(not(feature = "standalone-sidecar"))]
-    {
-        is_cloud_pairing_configured(app)
-    }
+#[cfg(feature = "standalone-sidecar")]
+fn widget_action(_app: &AppHandle, visible: bool) -> WidgetAction {
+    if visible { WidgetAction::Show } else { WidgetAction::Hide }
 }
 
 #[tauri::command]
@@ -857,8 +843,9 @@ fn set_widget_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     let state = app
         .try_state::<DesktopPrefsState>()
         .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
-    state.update(|p| p.widget_visible = visible)?;
-    apply_widget_window_visibility(&app, visible);
+    let saved = state.update(|p| p.widget_visible = visible);
+    apply_widget_window_visibility(&app, visible && saved.is_ok());
+    saved?;
     Ok(())
 }
 
@@ -1017,22 +1004,23 @@ fn is_trusted_mic_origin(app: &AppHandle, url: &Url) -> bool {
 fn toggle_widget_visibility(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("widget") {
         let next_visible = !win.is_visible().unwrap_or(false);
-        if let Some(state) = app.try_state::<DesktopPrefsState>() {
-            if state.update(|p| p.widget_visible = next_visible).is_ok() {
-                apply_widget_window_visibility(app, next_visible);
-                return;
+        if apply_widget_window_visibility(app, next_visible) != WidgetAction::Pair {
+            if let Err(e) = app.try_state::<DesktopPrefsState>()
+                .ok_or_else(|| "桌面偏好状态未初始化".to_string())
+                .and_then(|state| state.update(|p| p.widget_visible = next_visible))
+            {
+                eprintln!("[workbench-desktop] widget preference update failed: {e}");
             }
         }
-        apply_widget_window_visibility(app, next_visible);
     }
 }
 
 fn trigger_quick_voice_capture(app: &AppHandle) {
+    if apply_widget_window_visibility(app, true) != WidgetAction::Show {
+        return;
+    }
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.unminimize();
-        if !win.is_visible().unwrap_or(false) {
-            let _ = win.show();
-        }
         let _ = win.set_focus();
         let _ = app.emit_to("widget", "wb://quick-voice-capture", ());
     }
@@ -1125,12 +1113,10 @@ fn main() {
                 .try_state::<DesktopPrefsState>()
                 .map(|state| state.snapshot())
                 .unwrap_or_default();
-            let launch_ready = is_widget_launch_ready(app.handle());
             if let Some(widget_win) = app.get_webview_window("widget") {
                 dock_widget_right_edge(&widget_win, WIDGET_COLLAPSED_W, WIDGET_COLLAPSED_H);
                 let _ = desktop_embed::attach_widget_to_desktop_layer(&widget_win);
             }
-            apply_widget_window_visibility(app.handle(), launch_ready && prefs.widget_visible);
 
             // 3. Intercept main window close according to persisted close_behavior (ask / exit / tray).
             if let Some(main_win) = app.get_webview_window("main") {
@@ -1175,7 +1161,8 @@ fn main() {
 
             // Show the main workbench on normal launch, and always when pairing is not yet configured.
             let minimized_autostart = std::env::args().any(|arg| arg == "--minimized");
-            if !minimized_autostart || !launch_ready {
+            let action = apply_widget_window_visibility(app.handle(), prefs.widget_visible);
+            if !minimized_autostart && action != WidgetAction::Pair {
                 let _ = focus_main_window(app.handle());
             }
 
