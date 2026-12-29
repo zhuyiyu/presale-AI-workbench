@@ -739,7 +739,7 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
   app.route('/api/followups', createFollowupRoutes({ db, relayBridge }));
 
   app.use('/api/shutdown/*', authMw);
-  app.route('/api/shutdown', createShutdownRoutes(db));
+  app.route('/api/shutdown', createShutdownRoutes({ db, relayBridge }));
 
   app.use('/api/review/*', authMw);
   app.route('/api/review', createLedgerRoutes({ db, relayBridge }));

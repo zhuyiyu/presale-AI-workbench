@@ -6,8 +6,21 @@ import { taskActionHandlers } from './tasks.js';
 import type { ActionHandler } from './types.js';
 
 const TaskDispositionSchema = z.object({
-  taskId: z.string().min(1),
-  action: z.enum(['postpone_tomorrow', 'reschedule', 'to_waiting', 'done', 'drop_today', 'cancel']),
+  taskId: z.string().min(1).optional(),
+  id: z.string().min(1).optional(),
+  action: z.enum([
+    'postpone_tomorrow',
+    'defer_tomorrow',
+    'reschedule',
+    'to_waiting',
+    'done',
+    'complete',
+    'drop_today',
+    'drop',
+    'cancel',
+    'keep',
+    'keep_today',
+  ]),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   waitingFor: z.string().max(200).optional(),
   followUpDate: z.union([z.literal(''), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).optional(),
@@ -32,6 +45,7 @@ export const ShutdownCommitSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   tomorrowDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   taskDispositions: z.array(TaskDispositionSchema).default([]),
+  decisions: z.array(TaskDispositionSchema).default([]),
   progressNotes: z.array(ProgressNoteSchema).default([]),
   tomorrowTop3Ids: z.array(z.string().min(1)).max(3).default([]),
   tomorrowBlocks: z.array(TomorrowBlockSchema).default([]),
@@ -72,10 +86,15 @@ export const shutdownActionHandlers: Record<string, ActionHandler> = {
       return patch;
     };
 
-    for (const disp of d.taskDispositions) {
-      const patch = ensurePatch(disp.taskId);
+    for (const disp of [...d.taskDispositions, ...d.decisions]) {
+      const taskId = disp.taskId ?? disp.id;
+      if (!taskId) {
+        throw new DomainError(400, 'validation_error', '任务处置项缺少 taskId');
+      }
+      if (disp.action === 'keep' || disp.action === 'keep_today') continue;
+      const patch = ensurePatch(taskId);
       if (disp.baseVersion !== undefined) patch.baseVersion = disp.baseVersion;
-      if (disp.action === 'postpone_tomorrow') {
+      if (disp.action === 'postpone_tomorrow' || disp.action === 'defer_tomorrow') {
         patch.dueDate = tomorrow;
         patch.pinnedTop3Date = '';
       } else if (disp.action === 'reschedule') {
@@ -91,7 +110,7 @@ export const shutdownActionHandlers: Record<string, ActionHandler> = {
         patch.waitingFor = waitingFor;
         if (disp.followUpDate !== undefined) patch.followUpDate = disp.followUpDate;
         patch.pinnedTop3Date = '';
-      } else if (disp.action === 'done') {
+      } else if (disp.action === 'done' || disp.action === 'complete') {
         patch.status = 'done';
         patch.completedAt = ctx.ts;
       } else if (disp.action === 'cancel') {

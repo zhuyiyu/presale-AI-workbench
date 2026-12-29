@@ -407,6 +407,44 @@ export interface EffortLedger {
   };
 }
 
+export type ShutdownPlanSource = 'agent' | 'rule';
+export type ShutdownRecommendedAction =
+  | 'defer_tomorrow'
+  | 'to_waiting'
+  | 'keep_today'
+  | 'complete'
+  | 'drop';
+export type ShutdownCommitAction =
+  | 'postpone_tomorrow'
+  | 'defer_tomorrow'
+  | 'reschedule'
+  | 'to_waiting'
+  | 'done'
+  | 'complete'
+  | 'drop_today'
+  | 'drop'
+  | 'cancel'
+  | 'keep'
+  | 'keep_today';
+
+export interface ShutdownTaskPlanFields {
+  recommendedAction?: ShutdownRecommendedAction;
+  recommendedReason?: string;
+  recommendedWaitingFor?: string;
+  recommendedFollowUpDate?: string;
+}
+
+export interface ShutdownCommitDecision {
+  taskId?: string;
+  id?: string;
+  action: ShutdownCommitAction;
+  dueDate?: string;
+  waitingFor?: string;
+  followUpDate?: string;
+  scheduledDate?: string;
+  baseVersion?: number;
+}
+
 export const ChangeBatchSchema = z.object({
   id: z.string().min(1),
   userId: z.string().min(1),

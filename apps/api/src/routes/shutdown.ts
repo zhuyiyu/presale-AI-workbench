@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import type { DatabaseSync } from 'node:sqlite';
-import { computeCriticalDate, isChinaWorkday, sortTasksByCriticalDate } from '@workbench/shared';
+import { can, computeCriticalDate, isChinaWorkday, sortTasksByCriticalDate, type Actor } from '@workbench/shared';
 import { assessChangeImpact } from '../ai/intelligence.js';
+import type { RelayBridge } from '../ai/relay-bridge.js';
 import {
   computeCalendarFreeSlots,
   planSmartScheduleProposals,
@@ -14,6 +15,11 @@ import {
   listVisibleTasks,
   type DbTaskRow,
 } from '../db/repositories.js';
+import {
+  prepareRelayBypass,
+  relayIsOnline,
+  requestedCapabilityFor,
+} from './workspace-shared.js';
 
 interface DbNoteRow {
   id: string;
@@ -39,10 +45,181 @@ function isoToLocalYmd(raw: string): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-export function createShutdownRoutes(db: DatabaseSync): Hono<AuthEnv> {
+export interface CreateShutdownRoutesOptions {
+  db: DatabaseSync;
+  relayBridge?: RelayBridge;
+  planTimeoutMs?: number;
+}
+
+const DEFAULT_PLAN_TIMEOUT_MS = 7_000;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PLAN_ACTIONS = ['defer_tomorrow', 'to_waiting', 'keep_today', 'complete', 'drop'] as const;
+type PlanAction = (typeof PLAN_ACTIONS)[number];
+
+const FALLBACK_REASONS: Record<PlanAction, string> = {
+  defer_tomorrow: '今天没做完，顺延到明天',
+  to_waiting: '需要等对方回复，先转等待',
+  keep_today: '还需今天收尾，先留着',
+  complete: '今天已收尾，标为完成',
+  drop: '暂不推进，放弃今日安排',
+};
+const ACTION_ALIASES: Record<string, PlanAction> = {
+  defer_tomorrow: 'defer_tomorrow', postpone_tomorrow: 'defer_tomorrow', to_waiting: 'to_waiting',
+  keep_today: 'keep_today', keep: 'keep_today', complete: 'complete', done: 'complete',
+  drop: 'drop', drop_today: 'drop',
+};
+function normalizePlanAction(raw: unknown): PlanAction | null {
+  return typeof raw === 'string' ? ACTION_ALIASES[raw.trim()] ?? null : null;
+}
+function normalizeReason(raw: unknown, fallback: string): string {
+  const cleaned = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim() : '';
+  const text = cleaned || fallback;
+  const chars = [...text];
+  return chars.length > 24 ? `${chars.slice(0, 23).join('')}…` : text;
+}
+interface TaskPlanInput {
+  id: string; projectId: string | null; projectName: string; title: string; status: string;
+  priority: string; dueDate: string; waitingFor?: string; followUpDate?: string;
+  scheduledDate?: string; pinnedTop3Date?: string;
+}
+interface TaskRecommendation {
+  recommendedAction: PlanAction; recommendedReason: string;
+  recommendedWaitingFor?: string; recommendedFollowUpDate?: string;
+}
+function ruleRecommendation(task: TaskPlanInput, tomorrowDate: string): TaskRecommendation {
+  const waitingFor = (task.waitingFor ?? '').trim();
+  if (!waitingFor) return { recommendedAction: 'defer_tomorrow', recommendedReason: '今天没做完，顺延到明天' };
+  return {
+    recommendedAction: 'to_waiting',
+    recommendedReason: task.status === 'waiting' ? '已在等待对接人，保持等待' : '已有等待对接人，转等待',
+    recommendedWaitingFor: waitingFor.slice(0, 200),
+    recommendedFollowUpDate: YMD_RE.test(task.followUpDate ?? '') ? task.followUpDate! : tomorrowDate,
+  };
+}
+
+interface AiPlan {
+  items: Map<string, { action: PlanAction; reason: string; waitingFor?: string; followUpDate?: string }>;
+  top3Ids: string[];
+}
+function parseAiPlan(raw: string): AiPlan | null {
+  let text = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
+  if (fenced) text = fenced[1]!.trim();
+  if (!text.startsWith('{') && !text.startsWith('[')) {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) text = text.slice(start, end + 1);
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text) as unknown; } catch { return null; }
+  let listRaw: unknown;
+  let top3Raw: unknown;
+  if (Array.isArray(parsed)) listRaw = parsed;
+  else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const plan = obj.plan && typeof obj.plan === 'object' && !Array.isArray(obj.plan) ? (obj.plan as Record<string, unknown>) : null;
+    listRaw = obj.tasks ?? obj.recommendations ?? obj.decisions ?? plan?.tasks ?? plan?.recommendations;
+    top3Raw = obj.tomorrowTop3Ids ?? obj.top3TaskIds ?? obj.tomorrowTop3 ?? plan?.tomorrowTop3Ids;
+  }
+  if (!Array.isArray(listRaw)) return null;
+  const items: AiPlan['items'] = new Map();
+  for (const entry of listRaw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    const rawId = row.taskId ?? row.id ?? row.task_id;
+    const taskId = typeof rawId === 'string' ? rawId.trim() : '';
+    const action = normalizePlanAction(row.action ?? row.recommendedAction);
+    if (!taskId || !action) continue;
+    const waitRaw = row.waitingFor ?? row.recommendedWaitingFor;
+    const followRaw = row.followUpDate ?? row.recommendedFollowUpDate;
+    items.set(taskId, {
+      action,
+      reason: normalizeReason(row.reason ?? row.recommendedReason, FALLBACK_REASONS[action]),
+      ...(typeof waitRaw === 'string' && waitRaw.trim() ? { waitingFor: waitRaw.trim().slice(0, 200) } : {}),
+      ...(typeof followRaw === 'string' && YMD_RE.test(followRaw.trim()) ? { followUpDate: followRaw.trim() } : {}),
+    });
+  }
+  if (items.size === 0) return null;
+  const top3Ids = Array.isArray(top3Raw)
+    ? [...new Set(top3Raw.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean))].slice(0, 3)
+    : [];
+  return { items, top3Ids };
+}
+
+async function fetchAiPlan(params: {
+  db: DatabaseSync; relayBridge?: RelayBridge; actor: Actor; sessionId?: string;
+  today: string; tomorrowDate: string; tasks: TaskPlanInput[]; isolatedIds: Set<string>;
+  suggestedTop3: Array<{ taskId: string; title: string; priority: string }>; timeoutMs: number;
+}): Promise<AiPlan | null> {
+  const { db, relayBridge, actor, today, tomorrowDate, tasks, isolatedIds, timeoutMs } = params;
+  if (!relayBridge || !can(actor, 'ai.chat') || !relayIsOnline(relayBridge, actor)) return null;
+  const safeTasks = tasks.filter((t) => !t.projectId || !isolatedIds.has(t.projectId));
+  if (safeTasks.length === 0) return null;
+  const scopeId = `shutdown:${today}`;
+  const bypass = prepareRelayBypass({
+    db, actor, relayBridge, sessionId: params.sessionId, scopeId,
+    projectIds: safeTasks.map((t) => t.projectId).filter((id): id is string => Boolean(id)),
+  });
+  if (!bypass.ok) return null;
+  const { actor: liveActor, model, authorize } = bypass;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const reply = await Promise.race([
+      relayBridge.ask({
+        actor: liveActor, scopeId, ...(model ? { model } : {}), authorize,
+        requestedCapability: requestedCapabilityFor(liveActor), timeoutMs, signal: controller.signal,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是个人工作台的晚间收口助手。根据下面今天未完成的任务，为每条任务预选下班处理动作并给出自然简短的中文理由。只返回一个 JSON 对象，不要代码块或额外解释。格式：{"tasks":[{"taskId":"...","action":"defer_tomorrow|to_waiting|keep_today|complete|drop","reason":"不超过24字的自然中文理由","waitingFor":"仅 to_waiting 填等待对象","followUpDate":"仅 to_waiting 可选 YYYY-MM-DD"}],"tomorrowTop3Ids":["最多3个taskId"]}。动作含义：defer_tomorrow 顺延明天；to_waiting 转为等待他人；keep_today 留在今天继续；complete 标记完成；drop 放弃今日安排。理由像同事随口提醒，不要空话套话。tomorrowTop3Ids 从给定任务或候选明日重点中选择最重要的最多3项。',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              today, tomorrowDate,
+              tasks: safeTasks.map((t) => ({
+                taskId: t.id, title: t.title.slice(0, 80), projectName: t.projectName,
+                priority: t.priority, status: t.status, dueDate: t.dueDate,
+                waitingFor: t.waitingFor ?? '', followUpDate: t.followUpDate ?? '',
+                scheduledToday: t.scheduledDate === today, pinnedTop3Today: t.pinnedTop3Date === today,
+              })),
+              suggestedTomorrowTop3: params.suggestedTop3.map((x) => ({
+                taskId: x.taskId, title: x.title.slice(0, 80), priority: x.priority,
+              })),
+            }),
+          },
+        ],
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { controller.abort(); reject(new Error('ai_plan_timeout')); }, timeoutMs);
+      }),
+    ]);
+    if (!authorize({ model, stage: 'accept' }).ok) return null;
+    return parseAiPlan(reply);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function createShutdownRoutes(
+  input: DatabaseSync | CreateShutdownRoutesOptions
+): Hono<AuthEnv> {
+  const isOptions =
+    typeof input === 'object' && input !== null && 'db' in input && Boolean((input as CreateShutdownRoutesOptions).db);
+  const db = isOptions ? (input as CreateShutdownRoutesOptions).db : (input as DatabaseSync);
+  const relayBridge = isOptions ? (input as CreateShutdownRoutesOptions).relayBridge : undefined;
+  const rawTimeout = isOptions ? (input as CreateShutdownRoutesOptions).planTimeoutMs : undefined;
+  const planTimeoutMs =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)
+      ? Math.max(10, rawTimeout)
+      : DEFAULT_PLAN_TIMEOUT_MS;
   const app = new Hono<AuthEnv>();
 
-  app.get('/preview', (c) => {
+  app.get('/preview', async (c) => {
     const actor = c.get('actor');
     const today = c.req.query('date') ?? isoToLocalYmd(new Date().toISOString());
     const { holidayOverrides } = readUserScheduleConfig(db, actor.userId);
@@ -78,7 +255,7 @@ export function createShutdownRoutes(db: DatabaseSync): Hono<AuthEnv> {
       today
     ).slice(0, 20);
 
-    const unfinishedTasks = unfinishedRaw.map((t) => {
+    const unfinishedBase = unfinishedRaw.map((t) => {
       const impact = assessChangeImpact(db, actor, {
         action: 'task.update',
         payload: {
@@ -215,16 +392,92 @@ export function createShutdownRoutes(db: DatabaseSync): Hono<AuthEnv> {
       forGlobalAi: true,
     }).freeSlots;
 
+    // Step 4: Preselect per-task actions via AI when online & valid, otherwise deterministic rules.
+    const mode = (c.req.query('mode') ?? '').trim();
+    let scheduledTop3 = tomorrowTop3;
+    const aiPlan =
+      mode === 'rule'
+        ? null
+        : await fetchAiPlan({
+            db,
+            relayBridge,
+            actor,
+            sessionId: c.get('sessionId'),
+            today,
+            tomorrowDate,
+            tasks: unfinishedBase,
+            isolatedIds,
+            suggestedTop3: tomorrowTop3,
+            timeoutMs: planTimeoutMs,
+          });
+
+    let matchedCount = 0;
+    const plannedUnfinished = unfinishedBase.map((t) => {
+      const rule = ruleRecommendation(t, tomorrowDate);
+      const ai = aiPlan?.items.get(t.id);
+      let rec = rule;
+      if (ai) {
+        matchedCount += 1;
+        let action = ai.action;
+        let reason = ai.reason;
+        let waitingFor = ai.waitingFor ?? (t.waitingFor ?? '').trim();
+        let followUpDate = ai.followUpDate;
+        if (action === 'to_waiting') {
+          if (!waitingFor) {
+            action = 'defer_tomorrow';
+            reason = FALLBACK_REASONS.defer_tomorrow;
+            waitingFor = '';
+            followUpDate = undefined;
+          } else if (!followUpDate) {
+            followUpDate = YMD_RE.test(t.followUpDate ?? '') ? t.followUpDate : tomorrowDate;
+          }
+        } else {
+          waitingFor = '';
+          followUpDate = undefined;
+        }
+        rec = {
+          recommendedAction: action,
+          recommendedReason: normalizeReason(reason, FALLBACK_REASONS[action]),
+          ...(action === 'to_waiting' && waitingFor
+            ? { recommendedWaitingFor: waitingFor, recommendedFollowUpDate: followUpDate ?? tomorrowDate }
+            : {}),
+        };
+      }
+      return { ...t, ...rec };
+    });
+    const planSource: 'agent' | 'rule' = aiPlan && matchedCount > 0 ? 'agent' : 'rule';
+
+    if (planSource === 'agent' && aiPlan && aiPlan.top3Ids.length > 0) {
+      const selected: typeof tomorrowTop3 = [];
+      const seen = new Set<string>();
+      for (const id of aiPlan.top3Ids) {
+        if (selected.length >= 3 || seen.has(id)) continue;
+        const task = taskById.get(id);
+        if (!task || task.status === 'done' || task.status === 'cancelled') continue;
+        if (task.project_id && isolatedIds.has(task.project_id)) continue;
+        seen.add(id);
+        selected.push({
+          taskId: id,
+          title: task.title,
+          priority: task.priority,
+          projectName: task.project_id ? projectMap.get(task.project_id)?.name ?? '' : '',
+          dueDate: task.due_date,
+        });
+      }
+      if (selected.length > 0) scheduledTop3 = selected;
+    }
+
     return c.json({
       ok: true,
       date: today,
       tomorrowDate,
-      unfinishedTasks,
+      unfinishedTasks: plannedUnfinished,
       completedTodayCount: completedToday.length,
       progressDrafts,
-      tomorrowTop3,
+      tomorrowTop3: scheduledTop3,
       tomorrowBlocks,
       tomorrowFreeSlots,
+      planSource,
     });
   });
 
