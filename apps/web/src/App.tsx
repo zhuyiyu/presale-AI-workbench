@@ -83,7 +83,7 @@ const VIEW_META: Record<ViewId, { title: string; sub: string }> = {
   apps: { title: '应用导航', sub: '原有应用卡片与访问入口' },
   news: { title: '新闻', sub: '个性化信息中心' },
   settings: { title: '设置', sub: '调整助手与新闻整理模型' },
-  admin: { title: '管理后台', sub: '多账号权限、模块电闸与安全审计' },
+  admin: { title: '管理后台', sub: '多账号权限、功能模块开关与安全审计' },
 };
 
 const NAV_ICONS: Partial<Record<ViewId, React.ReactNode>> = {

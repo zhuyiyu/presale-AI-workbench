@@ -382,10 +382,39 @@ export function NewsView() {
     return (
       <div className="news-detail">
         <div className="news-detail-top">
-          <button type="button" className="btn small" onClick={() => setSelectedId(null)}>
+          <button type="button" className="btn small news-detail-back-btn" onClick={() => setSelectedId(null)}>
             ← 返回新闻列表
           </button>
-          <span className="muted small">新闻详情</span>
+          <div className="news-detail-top-actions">
+            <button
+              type="button"
+              className={`btn small ghost${item.favorite ? ' is-active' : ''}`}
+              aria-pressed={Boolean(item.favorite)}
+              onClick={() =>
+                void updateState(
+                  item.id,
+                  { favorite: !item.favorite },
+                  item.favorite ? '已取消收藏' : '已加入收藏'
+                )
+              }
+            >
+              {item.favorite ? '已收藏' : '收藏'}
+            </button>
+            <button
+              type="button"
+              className={`btn small ghost${item.later ? ' is-active' : ''}`}
+              aria-pressed={Boolean(item.later)}
+              onClick={() =>
+                void updateState(
+                  item.id,
+                  { later: !item.later },
+                  item.later ? '已移出稍后阅读' : '已加入稍后阅读'
+                )
+              }
+            >
+              {item.later ? '已稍后读' : '稍后阅读'}
+            </button>
+          </div>
         </div>
 
         <article className="card card-pad news-detail-card">
@@ -597,7 +626,7 @@ export function NewsView() {
               if (e.target instanceof HTMLElement && e.target.classList.contains('news-modal-backdrop')) closeVaultModal();
             }}
           >
-            <VaultDraftModal draft={vaultDraft} notice={vaultNotice} saving={vaultSaving} loading={vaultLoading} error={vaultError} onConfirm={() => void confirmVault(item.id)} onCancel={closeVaultModal} />
+            <VaultDraftModal draft={vaultDraft} notice={vaultNotice} saving={vaultSaving} loading={vaultLoading} error={vaultError} onDraftChange={setVaultDraft} onConfirm={() => void confirmVault(item.id)} onCancel={closeVaultModal} />
           </div>
         ) : null}
       </div>
@@ -706,8 +735,6 @@ export function NewsView() {
           {filtered.map((item) => {
             const extItem = item as NewsArticleExt;
             const cardTitle = extItem.titleZh || item.title;
-            const cardOriginal =
-              extItem.titleZh && extItem.titleZh !== item.title ? item.title : extItem.originalTitle || '';
             const href = safeHttpUrl(item.url);
             const summary = item.overview || item.summary || '';
             const imageUrl = typeof item.imageUrl === 'string' && item.imageUrl ? item.imageUrl : '';
@@ -749,9 +776,6 @@ export function NewsView() {
                     >
                       {cardTitle}
                     </button>
-                    {cardOriginal ? (
-                      <div className="news-card-original muted small">{cardOriginal}</div>
-                    ) : null}
                     <div className="news-card-meta">
                       <span>{item.source || '未知来源'}</span>
                       <span>·</span>

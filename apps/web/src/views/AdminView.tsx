@@ -179,7 +179,7 @@ export function AdminView() {
                 <div className="form-row-2 admin-policy-grid">
                   <div className="admin-policy-cell">
                     <div className="settings-row-info">
-                      <div className="settings-row-title">功能模块电闸</div>
+                      <div className="settings-row-title">功能模块开关</div>
                     </div>
                     <div className="toolbar-group">
                       {(

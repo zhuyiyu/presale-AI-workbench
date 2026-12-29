@@ -131,6 +131,26 @@ const DIFF_FIELD_LABELS: Record<string, string> = {
   tomorrowBlocks: '明日专注时间块',
 };
 
+const QUOTE_ENTITY_LABELS: Record<string, string> = {
+  news: '来自新闻',
+  task: '来自任务',
+  event: '来自日程',
+  note: '来自随手记',
+  project: '来自项目',
+};
+
+export function formatQuoteChipPreview(raw: string, maxChars = 64): string {
+  const normalized = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  const chars = Array.from(normalized);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : normalized;
+}
+
+export function formatQuoteChipSourceLabel(source: QuoteSourceDescriptor | null | undefined): string {
+  if (!source) return '';
+  return QUOTE_ENTITY_LABELS[source.entityType] ?? '来自页面摘录';
+}
+
 function formatCompactReceiptSummary(summaryZh: string): string {
   const cleaned = (summaryZh || '').trim().replace(/^(?:已生效|确认并生效)[：:]\s*/, '');
   return cleaned || summaryZh;
@@ -2706,10 +2726,14 @@ export function AssistantPanel() {
                 title={quoteChip.kind === 'verified' ? quoteChip.text : undefined}
               >
                 <span className="awareness-quote-text">
-                  {quoteChip.kind === 'verified' ? `引用：${quoteChip.text.slice(0, 14)}` : quoteChip.kind === 'unverified' ? QUOTE_SOURCE_UNVERIFIED_NOTICE : '引用已受保护'}
+                  {quoteChip.kind === 'verified'
+                    ? `「${formatQuoteChipPreview(quoteChip.text)}」`
+                    : quoteChip.kind === 'unverified'
+                      ? QUOTE_SOURCE_UNVERIFIED_NOTICE
+                      : '引用已受保护'}
                 </span>
                 {quoteChip.kind === 'verified' && quoteChip.source ? (
-                  <span className="awareness-quote-source">{`${quoteChip.source.entityType}:${quoteChip.source.entityId}@${quoteChip.source.version}#${quoteChip.source.field}`}</span>
+                  <span className="awareness-quote-source">{formatQuoteChipSourceLabel(quoteChip.source)}</span>
                 ) : null}
                 <button type="button" className="btn-ghost awareness-quote-clear" aria-label="清除划词引用" onClick={() => clearQuoteChip()}>×</button>
               </span>

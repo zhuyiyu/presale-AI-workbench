@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { MarkdownView } from './MarkdownView';
 import { splitHighlightSegments, type NewsHighlight, type NewsKnowledgeValue } from '../lib/news-highlights';
 const DEFAULT_VAULT_NOTICE = '当前保存在工作台本地笔记草稿目录，不会直接改动正式 Obsidian 库。';
 const LEVEL_LABELS: Record<string, string> = { high: '高', medium: '中', low: '低' };
@@ -124,9 +125,16 @@ export function NewsKnowledgeArchive({ archived, vaultDraftPath, vaultSavedAt, k
 }
 export interface VaultDraftModalProps {
   draft: string; notice: string; saving: boolean; loading?: boolean; error: string;
+  onDraftChange?: (value: string) => void;
   onConfirm: () => void; onCancel: () => void;
 }
-export function VaultDraftModal({ draft, notice, saving, loading = false, error, onConfirm, onCancel }: VaultDraftModalProps) {
+export function VaultDraftModal({ draft, notice, saving, loading = false, error, onDraftChange, onConfirm, onCancel }: VaultDraftModalProps) {
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    if (loading) setEditing(false);
+  }, [loading]);
+
   return (
     <div className="news-modal-backdrop">
       <div className="news-modal" role="dialog" aria-modal="true" aria-labelledby="news-vault-modal-title">
@@ -137,8 +145,33 @@ export function VaultDraftModal({ draft, notice, saving, loading = false, error,
         <div className="news-notice">{notice || DEFAULT_VAULT_NOTICE}</div>
         {loading ? <p className="muted">正在生成笔记草稿…</p> : (
           <>
-            <label className="news-modal-draft-label" htmlFor="news-vault-draft">待入库 Markdown 草稿</label>
-            <textarea id="news-vault-draft" className="textarea" rows={12} readOnly value={draft} />
+            <div className="news-modal-draft-head">
+              <label className="news-modal-draft-label" htmlFor={editing ? 'news-vault-draft' : undefined}>
+                待入库 Markdown 草稿
+              </label>
+              <button
+                type="button"
+                className="btn small ghost news-vault-mode-btn"
+                aria-pressed={editing}
+                onClick={() => setEditing((prev) => !prev)}
+              >
+                {editing ? '预览正文' : '编辑原文'}
+              </button>
+            </div>
+            {editing ? (
+              <textarea
+                id="news-vault-draft"
+                className="textarea"
+                rows={12}
+                readOnly={!onDraftChange}
+                value={draft}
+                onChange={onDraftChange ? (e) => onDraftChange(e.target.value) : undefined}
+              />
+            ) : (
+              <div className="news-vault-preview-box" data-vault-preview="rich">
+                <MarkdownView markdown={draft} className="news-vault-preview" emptyText="暂无草稿内容" />
+              </div>
+            )}
           </>
         )}
         {error ? <div className="news-warning" role="alert">{error}</div> : null}
