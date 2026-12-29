@@ -7,6 +7,7 @@ import type { Actor } from '@workbench/shared';
 import { createApiApp } from '../src/app.js';
 import { createUserApiToken, ensureInitialSuperAdmin } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
+import { toBusinessYmd } from '../src/routes/shutdown.js';
 
 type PreviewBody = {
   ok: boolean;
@@ -17,6 +18,9 @@ type PreviewBody = {
   notesToday: Array<{ id: string; title?: string; category: string; content: string; projectName: string }>;
   waitingTasks: Array<{ id: string; title: string; waitingFor?: string; followUpDate?: string }>;
   tomorrowTasks: Array<{ taskId: string; id: string; title: string; dueDate: string; scheduledDate?: string; followUpDate?: string }>;
+  tomorrowTop3: Array<{ taskId: string; title: string }>;
+  tomorrowFocusFixedIds?: string[];
+  tomorrowFocusHiddenCount?: number;
   unfinishedTasks: Array<{ id: string; title: string; status: string; waitingFor?: string; followUpDate?: string }>;
 };
 
@@ -190,6 +194,235 @@ test('shutdown preview returns five real-data groups with consistent counts and 
     ).json()) as PreviewBody;
     assert.ok(!afterUndo.tomorrowTasks.some((t) => t.id === dueToday.id));
     assert.ok(afterUndo.unfinishedTasks.some((t) => t.id === dueToday.id));
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('shutdown preview attributes UTC+8 boundary timestamps and date strings to a single business day without cross-day duplication', async () => {
+  assert.equal(toBusinessYmd('2026-12-28T15:30:00.000Z'), '2026-12-28');
+  assert.equal(toBusinessYmd('2026-12-28T16:30:00.000Z'), '2026-12-29');
+  assert.equal(toBusinessYmd('2026-12-29T16:30:00.000Z'), '2026-12-30');
+  assert.equal(toBusinessYmd('2026-12-29T23:45:00+08:00'), '2026-12-29');
+  assert.equal(toBusinessYmd('2026-12-29'), '2026-12-29');
+  assert.equal(toBusinessYmd('2026-12-29 09:00:00'), '2026-12-29');
+
+  const dir = mkdtempSync(join(tmpdir(), 'wb-eod-tz-'));
+  const db = openDatabase(join(dir, 'wb.sqlite'), { initSchema: true });
+  try {
+    const boot = ensureInitialSuperAdmin(db, { dataDir: dir, env: {} });
+    const { app, actionEngine } = createApiApp({ db });
+    const tok = createUserApiToken(db, {
+      userId: boot.user.id,
+      name: 'eod-tz',
+      scopes: ['full'],
+      allowDirectWrite: true,
+    });
+    const auth = {
+      Authorization: `Bearer ${tok.plainToken}`,
+      'Content-Type': 'application/json',
+    };
+    const actor: Actor = {
+      userId: boot.user.id,
+      username: boot.user.username,
+      displayName: boot.user.displayName,
+      role: boot.user.role,
+      status: 'active',
+      moduleFlags: boot.user.moduleFlags,
+      aiPolicy: { ...boot.user.aiPolicy, directWrite: true },
+      authType: 'session',
+      allowDirectWrite: true,
+    };
+
+    const createDone = (title: string, completedAt: string) => {
+      const created = actionEngine.execute({
+        actionName: 'task.create',
+        actor,
+        via: 'web',
+        payload: { title, priority: '中' },
+      }).data.task as { id: string; version: number };
+      actionEngine.execute({
+        actionName: 'task.update',
+        actor,
+        via: 'web',
+        baseVersion: created.version,
+        payload: { id: created.id, status: 'done', completedAt },
+      });
+      return created.id;
+    };
+
+    const donePrevLate = createDone('前日23:30完成', '2026-12-28T15:30:00.000Z');
+    const doneCurrEarly = createDone('当日00:30完成', '2026-12-28T16:30:00.000Z');
+    const doneCurrDateOnly = createDone('当日纯日期完成', '2026-12-29');
+    const doneCurrLateOffset = createDone('当日23:45完成', '2026-12-29T23:45:00+08:00');
+    const doneNextEarly = createDone('次日00:30完成', '2026-12-29T16:30:00.000Z');
+
+    const insertNote = (id: string, content: string, createdAt: string) => {
+      db.prepare(
+        `INSERT INTO notes (id, owner_id, project_id, category, content, pinned, version, created_at, updated_at)
+         VALUES (?, ?, NULL, '进展', ?, 0, 1, ?, ?)`
+      ).run(id, boot.user.id, content, createdAt, createdAt);
+    };
+    insertNote('n-prev-late', '前日23:30随手记', '2026-12-28T15:30:00.000Z');
+    insertNote('n-curr-early', '当日00:30随手记', '2026-12-28T16:30:00.000Z');
+    insertNote('n-curr-date', '当日纯日期随手记', '2026-12-29');
+    insertNote('n-next-early', '次日00:30随手记', '2026-12-29T16:30:00.000Z');
+
+    const fetchDay = async (ymd: string) =>
+      (await (
+        await app.fetch(new Request(`http://127.0.0.1/api/shutdown/preview?date=${ymd}&mode=rule`, { headers: auth }))
+      ).json()) as PreviewBody;
+
+    const day28 = await fetchDay('2026-12-28');
+    const day29 = await fetchDay('2026-12-29');
+    const day30 = await fetchDay('2026-12-30');
+
+    assert.deepEqual(
+      day28.completedToday.map((t) => t.taskId),
+      [donePrevLate],
+      '2026-12-28 must only include 23:30 UTC+8 task, never 00:30 next day'
+    );
+    assert.deepEqual(
+      new Set(day29.completedToday.map((t) => t.taskId)),
+      new Set([doneCurrEarly, doneCurrDateOnly, doneCurrLateOffset]),
+      '2026-12-29 must include UTC+8 00:30..23:45 and bare date string only'
+    );
+    assert.deepEqual(
+      day30.completedToday.map((t) => t.taskId),
+      [doneNextEarly],
+      '2026-12-30 must only include 00:30 UTC+8 next-day task'
+    );
+
+    assert.deepEqual(day28.notesToday.map((n) => n.id), ['n-prev-late']);
+    assert.deepEqual(new Set(day29.notesToday.map((n) => n.id)), new Set(['n-curr-early', 'n-curr-date']));
+    assert.deepEqual(day30.notesToday.map((n) => n.id), ['n-next-early']);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('shutdown preview excludes future-due scheduled-today tasks, avoids silent truncation, preserves AI input cap and project isolation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-eod-bounds-'));
+  const db = openDatabase(join(dir, 'wb.sqlite'), { initSchema: true });
+  try {
+    const boot = ensureInitialSuperAdmin(db, { dataDir: dir, env: {} });
+    let capturedTaskCount = -1;
+    let capturedPrompt = '';
+    const fakeRelayBridge = {
+      isOnline: () => true,
+      isOnlineFor: () => true,
+      getCatalog: () => [{ id: 'mock-model', name: 'Mock' }],
+      ask: async (opts: { messages: Array<{ role: string; content: string }> }) => {
+        const userMsg = opts.messages.find((m) => m.role === 'user')?.content ?? '';
+        capturedPrompt = userMsg;
+        const parsed = JSON.parse(userMsg) as { tasks: Array<{ taskId: string }> };
+        capturedTaskCount = parsed.tasks.length;
+        return JSON.stringify({
+          tasks: parsed.tasks.map((t) => ({ taskId: t.taskId, action: 'defer_tomorrow', reason: '顺延处理' })),
+          tomorrowTop3Ids: [],
+        });
+      },
+    };
+    const { app, actionEngine } = createApiApp({ db, relayBridge: fakeRelayBridge as never });
+    const tok = createUserApiToken(db, {
+      userId: boot.user.id,
+      name: 'eod-bounds',
+      scopes: ['full'],
+      allowDirectWrite: true,
+    });
+    const auth = {
+      Authorization: `Bearer ${tok.plainToken}`,
+      'Content-Type': 'application/json',
+    };
+    const actor: Actor = {
+      userId: boot.user.id,
+      username: boot.user.username,
+      displayName: boot.user.displayName,
+      role: boot.user.role,
+      status: 'active',
+      moduleFlags: boot.user.moduleFlags,
+      aiPolicy: { ...boot.user.aiPolicy, directWrite: true },
+      authType: 'session',
+      allowDirectWrite: true,
+    };
+    const now = '2026-12-29T02:00:00.000Z';
+    db.prepare(
+      `INSERT INTO projects (id, owner_id, name, visibility, ai_scope_policy, created_at, updated_at)
+       VALUES ('p_iso_bounds', ?, '隔离边界项目', 'shared', 'isolated', ?, ?)`
+    ).run(boot.user.id, now, now);
+
+    // Future-due task scheduled today must NOT be classified as due/overdue unfinished
+    const futureScheduled = actionEngine.execute({
+      actionName: 'task.create',
+      actor,
+      via: 'web',
+      payload: {
+        title: '未来到期今日排期项',
+        priority: '高',
+        dueDate: '2027-01-05',
+        scheduledDate: '2026-12-29',
+      },
+    }).data.task as { id: string };
+
+    for (let i = 1; i <= 25; i += 1) {
+      actionEngine.execute({
+        actionName: 'task.create',
+        actor,
+        via: 'web',
+        payload: { title: `到期任务${i}`, priority: '中', dueDate: '2026-12-29' },
+      });
+    }
+    actionEngine.execute({
+      actionName: 'task.create',
+      actor,
+      via: 'web',
+      payload: { projectId: 'p_iso_bounds', title: 'SECRET_ISO_BOUND_TASK', dueDate: '2026-12-29' },
+    });
+
+    // 1 visible fixed tomorrow focus + 1 isolated fixed tomorrow focus -> 1 slot left
+    const visibleFixed = actionEngine.execute({
+      actionName: 'task.create',
+      actor,
+      via: 'web',
+      payload: { title: '明日可见固定重点', priority: '高', dueDate: '2026-12-30', pinnedTop3Date: '2026-12-30' },
+    }).data.task as { id: string };
+    const isoFixed = actionEngine.execute({
+      actionName: 'task.create',
+      actor,
+      via: 'web',
+      payload: { projectId: 'p_iso_bounds', title: 'SECRET_ISO_FIXED', dueDate: '2026-12-30', pinnedTop3Date: '2026-12-30' },
+    }).data.task as { id: string };
+
+    for (let i = 1; i <= 35; i += 1) {
+      db.prepare(
+        `INSERT INTO notes (id, owner_id, project_id, category, content, pinned, version, created_at, updated_at)
+         VALUES (?, ?, NULL, '进展', ?, 0, 1, ?, ?)`
+      ).run(`note-bulk-${i}`, boot.user.id, `今日批量随手记 ${i}`, '2026-12-29T09:00:00+08:00', '2026-12-29T09:00:00+08:00');
+    }
+    db.prepare(
+      `INSERT INTO notes (id, owner_id, project_id, category, content, pinned, version, created_at, updated_at)
+       VALUES ('note-iso-bound', ?, 'p_iso_bounds', '进展', 'SECRET_ISO_BOUND_NOTE', 0, 1, ?, ?)`
+    ).run(boot.user.id, '2026-12-29T09:00:00+08:00', '2026-12-29T09:00:00+08:00');
+
+    const res = await app.fetch(new Request('http://127.0.0.1/api/shutdown/preview?date=2026-12-29', { headers: auth }));
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.ok(!text.includes('SECRET_ISO_BOUND_TASK'));
+    assert.ok(!text.includes('SECRET_ISO_FIXED'));
+    assert.ok(!text.includes('SECRET_ISO_BOUND_NOTE'));
+    assert.ok(!text.includes(isoFixed.id));
+    const body = JSON.parse(text) as PreviewBody;
+
+    assert.ok(!body.unfinishedTasks.some((t) => t.id === futureScheduled.id), 'future-due scheduled-today task must not enter due/overdue list');
+    assert.equal(body.unfinishedTasks.length, 25, 'must not silently truncate unfinishedTasks at 20');
+    assert.equal(body.notesToday.length, 35, 'must not silently truncate notesToday at 30');
+    assert.equal(capturedTaskCount, 20, 'assistant input must stay capped at 20 tasks');
+    assert.ok(!capturedPrompt.includes('SECRET_ISO'), 'assistant input must preserve project isolation');
+    assert.deepEqual(body.tomorrowFocusFixedIds, [visibleFixed.id]);
+    assert.equal(body.tomorrowFocusHiddenCount, 1);
+    assert.ok(body.tomorrowTop3.length <= 1, 'remaining focus slots must account for both visible and hidden fixed focus tasks');
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

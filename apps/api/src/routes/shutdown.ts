@@ -36,13 +36,43 @@ function addDaysYmd(ymd: string, delta: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
-function isoToLocalYmd(raw: string): string {
+const DEFAULT_WORK_TIMEZONE = 'Asia/Shanghai';
+const YMD_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+const AI_PLAN_MAX_TASKS = 20;
+
+function resolveWorkTimeZone(raw?: string): string {
+  const candidate = (raw ?? '').trim() || DEFAULT_WORK_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    return DEFAULT_WORK_TIMEZONE;
+  }
+}
+
+export function toBusinessYmd(raw: string, timeZone: string = DEFAULT_WORK_TIMEZONE): string {
   const s = (raw || '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const dt = new Date(s);
-  if (Number.isNaN(dt.getTime())) return s.slice(0, 10);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  if (YMD_RE.test(s)) return s;
+  if (YMD_PREFIX_RE.test(s) && !TZ_SUFFIX_RE.test(s)) return s.slice(0, 10);
+  const parsed = Date.parse(s);
+  if (!Number.isFinite(parsed)) return YMD_PREFIX_RE.test(s) ? s.slice(0, 10) : '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(parsed));
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fall through
+  }
+  return new Date(parsed).toISOString().slice(0, 10);
 }
 
 function readFocusPinnedIds(raw: string, ymd: string): Set<string> {
@@ -186,7 +216,9 @@ async function fetchAiPlan(params: {
 }): Promise<AiPlan | null> {
   const { db, relayBridge, actor, today, tomorrowDate, tasks, isolatedIds, timeoutMs } = params;
   if (!relayBridge || !can(actor, 'ai.chat') || !relayIsOnline(relayBridge, actor)) return null;
-  const safeTasks = tasks.filter((t) => !t.projectId || !isolatedIds.has(t.projectId));
+  const safeTasks = tasks
+    .filter((t) => !t.projectId || !isolatedIds.has(t.projectId))
+    .slice(0, AI_PLAN_MAX_TASKS);
   if (safeTasks.length === 0) return null;
   const scopeId = `shutdown:${today}`;
   const bypass = prepareRelayBypass({
@@ -254,7 +286,9 @@ export function createShutdownRoutes(
 
   app.get('/preview', async (c) => {
     const actor = c.get('actor');
-    const today = c.req.query('date') ?? isoToLocalYmd(new Date().toISOString());
+    const workTz = resolveWorkTimeZone(c.req.query('tz'));
+    const rawDate = (c.req.query('date') ?? '').trim();
+    const today = YMD_RE.test(rawDate) ? rawDate : toBusinessYmd(new Date().toISOString(), workTz);
     const { holidayOverrides } = readUserScheduleConfig(db, actor.userId);
 
     // Next workday (defaults to tomorrow if tomorrow is a workday)
@@ -274,19 +308,15 @@ export function createShutdownRoutes(
     const projectMap = new Map(visibleProjects.map((p) => [p.id, p]));
     const allTasks = listVisibleTasks(db, actor, { forGlobalAi: true });
 
-    // Step 1: Today's unfinished due / scheduled / pinned tasks + postpone impact preview
+    // Step 1: Today's unfinished due / overdue / follow-up tasks + postpone impact preview
     const unfinishedRaw = sortTasksByCriticalDate(
       allTasks.filter((t: DbTaskRow) => {
         if (t.status === 'done' || t.status === 'cancelled') return false;
         const cd = computeCriticalDate(t);
-        return (
-          t.pinned_top3_date === today ||
-          t.scheduled_date === today ||
-          (cd !== '' && cd <= today)
-        );
+        return cd !== '' && cd <= today;
       }),
       today
-    ).slice(0, 20);
+    );
 
     const unfinishedBase = unfinishedRaw.map((t) => {
       const impact = assessChangeImpact(db, actor, {
@@ -324,8 +354,7 @@ export function createShutdownRoutes(
     const completedToday = allTasks.filter(
       (t) =>
         t.status === 'done' &&
-        (isoToLocalYmd(t.completed_at || t.updated_at || '') === today ||
-          (t.completed_at || t.updated_at || '').slice(0, 10) === today)
+        toBusinessYmd(t.completed_at || t.updated_at || '', workTz) === today
     );
     const notesToday = (
       db
@@ -333,14 +362,14 @@ export function createShutdownRoutes(
           `SELECT id, project_id, category, content, created_at
            FROM notes
            WHERE owner_id = ?
-           ORDER BY created_at DESC LIMIT 100`
+           ORDER BY created_at DESC`
         )
         .all(actor.userId) as unknown as DbNoteRow[]
     ).filter(
       (n) =>
         (!n.project_id || !isolatedIds.has(n.project_id)) &&
-        (isoToLocalYmd(n.created_at) === today || n.created_at.slice(0, 10) === today)
-    ).slice(0, 30);
+        toBusinessYmd(n.created_at, workTz) === today
+    );
 
     const visibleProjectName = (projectId: string | null): string =>
       projectId ? projectMap.get(projectId)?.name ?? '' : '';
@@ -382,6 +411,46 @@ export function createShutdownRoutes(
       pinnedTop3Date: t.pinned_top3_date,
       version: t.version,
     });
+    const fixedTomorrow = new Set<string>();
+    const pinnedRows = db
+      .prepare(
+        `SELECT DISTINCT t.id FROM tasks t
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+         WHERE (t.owner_id = ? OR (p.visibility = 'shared' AND pm.user_id IS NOT NULL))
+           AND t.pinned_top3_date = ? AND t.status NOT IN ('done', 'cancelled')`
+      )
+      .all(actor.userId, actor.userId, tomorrowDate) as Array<{ id: string }>;
+    for (const row of pinnedRows) fixedTomorrow.add(row.id);
+    const focusRow = db
+      .prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'focus'`)
+      .get(actor.userId) as { value_json: string } | undefined;
+    if (focusRow) {
+      const focusIds = [...readFocusPinnedIds(focusRow.value_json, tomorrowDate)];
+      if (focusIds.length > 0) {
+        const marks = focusIds.map(() => '?').join(',');
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT t.id FROM tasks t
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
+             WHERE t.id IN (${marks})
+               AND (t.owner_id = ? OR (p.visibility = 'shared' AND m.user_id IS NOT NULL))
+               AND t.status NOT IN ('done', 'cancelled')`
+          )
+          .all(actor.userId, ...focusIds, actor.userId) as Array<{ id: string }>;
+        for (const row of rows) fixedTomorrow.add(row.id);
+      }
+    }
+    const visibleTaskIds = new Set(allTasks.map((t) => t.id));
+    const tomorrowFocusFixedIds: string[] = [];
+    let tomorrowFocusHiddenCount = 0;
+    for (const id of fixedTomorrow) {
+      if (visibleTaskIds.has(id)) tomorrowFocusFixedIds.push(id);
+      else tomorrowFocusHiddenCount += 1;
+    }
+    const visibleFixedTomorrow = new Set(tomorrowFocusFixedIds);
+
     const waitingTasks = sortTasksByCriticalDate(
       allTasks.filter(
         (t: DbTaskRow) =>
@@ -400,13 +469,15 @@ export function createShutdownRoutes(
           t.scheduled_date === tomorrowDate ||
           t.due_date === tomorrowDate ||
           (t.follow_up_date ?? '') === tomorrowDate ||
-          t.pinned_top3_date === tomorrowDate
+          t.pinned_top3_date === tomorrowDate ||
+          visibleFixedTomorrow.has(t.id)
         );
       }),
       tomorrowDate
     ).map((t) => ({
       ...toDisplayTask(t),
       taskId: t.id,
+      pinnedTop3Date: visibleFixedTomorrow.has(t.id) ? tomorrowDate : t.pinned_top3_date,
       scheduledStart: t.scheduled_start,
       scheduledEnd: t.scheduled_end,
     }));
@@ -558,37 +629,6 @@ export function createShutdownRoutes(
       const action = plannedActionById.get(id);
       return action !== 'complete' && action !== 'drop' && action !== 'to_waiting';
     };
-    const fixedTomorrow = new Set<string>();
-    const pinnedRows = db
-      .prepare(
-        `SELECT DISTINCT t.id FROM tasks t
-         LEFT JOIN projects p ON p.id = t.project_id
-         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-         WHERE (t.owner_id = ? OR (p.visibility = 'shared' AND pm.user_id IS NOT NULL))
-           AND t.pinned_top3_date = ? AND t.status NOT IN ('done', 'cancelled')`
-      )
-      .all(actor.userId, actor.userId, tomorrowDate) as Array<{ id: string }>;
-    for (const row of pinnedRows) fixedTomorrow.add(row.id);
-    const focusRow = db
-      .prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'focus'`)
-      .get(actor.userId) as { value_json: string } | undefined;
-    if (focusRow) {
-      const focusIds = [...readFocusPinnedIds(focusRow.value_json, tomorrowDate)];
-      if (focusIds.length > 0) {
-        const marks = focusIds.map(() => '?').join(',');
-        const rows = db
-          .prepare(
-            `SELECT DISTINCT t.id FROM tasks t
-             LEFT JOIN projects p ON p.id = t.project_id
-             LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
-             WHERE t.id IN (${marks})
-               AND (t.owner_id = ? OR (p.visibility = 'shared' AND m.user_id IS NOT NULL))
-               AND t.status NOT IN ('done', 'cancelled')`
-          )
-          .all(actor.userId, ...focusIds, actor.userId) as Array<{ id: string }>;
-        for (const row of rows) fixedTomorrow.add(row.id);
-      }
-    }
     const pickTop3 = (ids: string[], fixed: Set<string>): typeof tomorrowTop3 => {
       const selected: typeof tomorrowTop3 = [];
       if (fixed.size >= 3) return selected;
@@ -625,6 +665,8 @@ export function createShutdownRoutes(
       tomorrowTasks,
       progressDrafts,
       tomorrowTop3: scheduledTop3,
+      tomorrowFocusFixedIds,
+      tomorrowFocusHiddenCount,
       tomorrowBlocks,
       tomorrowFreeSlots,
       planSource,

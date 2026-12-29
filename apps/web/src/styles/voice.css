@@ -626,6 +626,11 @@
   padding: 9px 12px;
 }
 
+.v31-shutdown-expand-btn {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
 .v31-shutdown-loading {
   padding: 20px 0;
   text-align: center;
