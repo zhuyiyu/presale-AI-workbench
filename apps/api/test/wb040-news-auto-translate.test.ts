@@ -175,3 +175,68 @@ test('wb040-news translate S3: POST /api/news/:id/translate auth, offline, CSRF,
     assert.equal(fx.calls.length, 1, '重复翻译命中缓存零模型调用');
   } finally { await fx.close(); }
 });
+
+test('wb040-news translate S4: concurrent double-click single-flight calls model once, shares latest version, releases after failure', async () => {
+  const fx = fixture();
+  try {
+    seed(fx.db);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let modelCalls = 0;
+    fx.bridge.ask = async (opts) => {
+      modelCalls += 1;
+      fx.calls.push(opts);
+      await gate;
+      return JSON.stringify({ titleZh: '并发中文标题', translation: '并发中文译文正文。' });
+    };
+    const post = (id: string) => fx.api.app.request(`http://127.0.0.1/api/news/${id}/translate`, {
+      method: 'POST', headers: auth(fx.ownerToken), body: '{}',
+    });
+    const firstP = post('en_news');
+    const secondP = post('en_news');
+    const deadline = Date.now() + 2_000;
+    while (modelCalls === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modelCalls, 1, '首轮并发仅应触发一次上游调用');
+    release();
+    const [firstRes, secondRes] = await Promise.all([firstP, secondP]);
+    assert.equal(firstRes.status, 200);
+    assert.equal(secondRes.status, 200);
+    type TranslateBody = { ok: boolean; cached: boolean; translation: string; titleZh: string; version: number };
+    const first = await json<TranslateBody>(firstRes);
+    const second = await json<TranslateBody>(secondRes);
+    assert.equal(modelCalls, 1, '并发双击仅调用一次模型');
+    assert.equal(first.translation, '并发中文译文正文。');
+    assert.deepEqual(
+      [second.translation, second.titleZh, second.version],
+      [first.translation, first.titleZh, first.version]
+    );
+    assert.deepEqual([first.cached, second.cached].sort(), [false, true]);
+
+    let attempts = 0;
+    let failRelease!: () => void;
+    const failGate = new Promise<void>((resolve) => { failRelease = resolve; });
+    fx.bridge.ask = async (opts) => {
+      attempts += 1;
+      fx.calls.push(opts);
+      await failGate;
+      if (attempts === 1) throw new Error('transient translate failure');
+      return JSON.stringify({ translation: '失败后重试译文。' });
+    };
+    const failP1 = post('en_done');
+    const failP2 = post('en_done');
+    const failDeadline = Date.now() + 2_000;
+    while (attempts === 0 && Date.now() < failDeadline) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(attempts, 1);
+    failRelease();
+    const failed = await Promise.all([failP1, failP2]);
+    assert.deepEqual(failed.map((res) => res.status), [502, 502]);
+    assert.equal(attempts, 1, '失败并发仍仅调用一次模型');
+    const retryRes = await post('en_done');
+    assert.equal(retryRes.status, 200);
+    const retry = await json<{ translation: string }>(retryRes);
+    assert.equal(retry.translation, '失败后重试译文。');
+    assert.equal(attempts, 2, '失败释放占位后可正常重试');
+  } finally { await fx.close(); }
+});
