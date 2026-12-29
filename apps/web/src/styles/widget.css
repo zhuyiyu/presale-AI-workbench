@@ -302,7 +302,7 @@
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface-canvas-alt);
-  border: 1px solid transparent;
+  border: 1px solid var(--border-faint);
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
@@ -415,7 +415,7 @@
 .widget-open-btn {
   padding: 6px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(0, 85, 255, 0.25);
+  border: 1px solid var(--signal-blue-border);
   background: var(--signal-blue-soft);
   color: var(--signal-blue);
   font-size: 12px;

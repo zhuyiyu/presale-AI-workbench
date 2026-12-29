@@ -1597,6 +1597,14 @@
   .cal-time-scroll {
     max-height: calc(100vh - 210px);
     min-height: 360px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cal-time-head.is-week,
+  .cal-allday-row.is-week,
+  .cal-time-body.is-week {
+    min-width: 600px;
   }
 
   .cal-header-bar {
@@ -1609,6 +1617,10 @@
   .cal-header-left {
     width: 100%;
     gap: 8px;
+  }
+
+  .cal-header-left .btn-sm {
+    min-height: 36px;
   }
 
   .cal-period-label {
@@ -1629,11 +1641,13 @@
   }
 
   .cal-header-right .btn-sm {
-    padding: 4px 7px;
+    padding: 4px 8px;
+    min-height: 36px;
   }
 
   .cal-header-right .seg-tab {
-    padding: 4px 9px;
+    padding: 4px 10px;
+    min-height: 32px;
   }
 
   .cal-new-suffix {
@@ -1643,6 +1657,12 @@
   .cal-pool-schedule-btn {
     opacity: 1;
     pointer-events: auto;
+    min-height: 32px;
+  }
+
+  .cal-pool-close {
+    min-width: 32px;
+    min-height: 32px;
   }
 }
 
@@ -1655,6 +1675,10 @@
   .cal-month-pill {
     padding: 2px 4px;
     font-size: 10px;
+  }
+
+  .cal-month-pill > .tabular-nums.muted {
+    display: none;
   }
 }
 
