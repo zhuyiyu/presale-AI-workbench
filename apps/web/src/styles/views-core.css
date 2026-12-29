@@ -466,7 +466,10 @@
     align-items: flex-start;
   }
 
-  .task-row-v2 > .hover-actions {
+  .task-row-v2 > .hover-actions,
+  .task-row-v2:hover > .hover-actions,
+  .task-row-v2:focus-within > .hover-actions,
+  .task-row-v2.is-menu-open > .hover-actions {
     position: static;
     transform: none;
     opacity: 1;
@@ -3436,7 +3439,10 @@ button.task-proj-ref:hover {
     text-align: left;
   }
 
-  .task-row-v2 > .hover-actions {
+  .task-row-v2 > .hover-actions,
+  .task-row-v2:hover > .hover-actions,
+  .task-row-v2:focus-within > .hover-actions,
+  .task-row-v2.is-menu-open > .hover-actions {
     position: static;
     transform: none;
     opacity: 1;

@@ -818,7 +818,7 @@ export function TasksView() {
         </div>
 
         <div className="task-right">
-          {hoveredTaskId !== t.id && !menuOpen ? (
+          {hoveredTaskId !== t.id ? (
             <span className={`task-date-col ${dateMeta.cls}`}>{dateMeta.text}</span>
           ) : null}
         </div>
