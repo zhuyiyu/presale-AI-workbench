@@ -1349,11 +1349,11 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
     return (
       <div className="section-stack">
         {/* Detail Hero */}
-        <div className="toolbar detail-hero">
-          <div className="toolbar-group detail-hero-main">
+        <section className="card card-pad project-detail-hero">
+          <div className="toolbar detail-hero project-detail-topbar">
             <button
               type="button"
-              className="btn btn-sm btn-ghost"
+              className="btn btn-sm project-back-btn"
               onClick={() => {
                 setDocTaskId('');
                 setDocModalOpen(false);
@@ -1362,124 +1362,141 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             >
               ← 返回项目列表
             </button>
-            <span className="badge badge-accent">{selectedProject.type || '未分类'}</span>
-            <span className="badge badge-info">{selectedProject.stage || '待确认'}</span>
-            {selectedProject.risk ? (
-              <span className={`badge ${riskBadgeClass(selectedProject.risk)}`}>
-                风险 {selectedProject.risk}
-              </span>
-            ) : null}
-            {selectedProject.priority ? (
-              <span className="badge badge-muted">优先级 {selectedProject.priority}</span>
-            ) : null}
-            {waiting ? (
-              <span className="badge badge-waiting">
-                等待中{waitingFor ? ` · ${waitingFor}` : ''}
-              </span>
-            ) : null}
-            {selectedProject.ai_scope_policy === 'isolated' ? (
-              <span className="badge badge-muted" title="禁止带入全局 AI 上下文">
-                隐私隔离
-              </span>
-            ) : null}
-            {canShareProjects && selectedProject.visibility === 'shared' ? (
-              <span className="badge badge-muted">共享项目</span>
-            ) : null}
-            {archived ? <span className="badge badge-muted">已归档</span> : null}
-          </div>
-          <div className="toolbar-group detail-actions">
-            {canManageProjectShare ? (
-              <button type="button" className="btn btn-sm" onClick={() => void openShareModal()}>
-                共享成员 ({members.length})
+            <div className="toolbar-group detail-actions">
+              {canManageProjectShare ? (
+                <button type="button" className="btn btn-sm" onClick={() => void openShareModal()}>
+                  共享成员 ({members.length})
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={selectedProject.ai_scope_policy === 'isolated'}
+                title={
+                  selectedProject.ai_scope_policy === 'isolated'
+                    ? '隐私隔离项目禁止生成对外同步卡'
+                    : '一键生成 30 秒对外同步卡（0 内部编号）'
+                }
+                onClick={() => setBriefOpen(true)}
+              >
+                30 秒同步卡
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={selectedProject.ai_scope_policy === 'isolated'}
-              title={
-                selectedProject.ai_scope_policy === 'isolated'
-                  ? '隐私隔离项目禁止生成对外同步卡'
-                  : '一键生成 30 秒对外同步卡（0 内部编号）'
-              }
-              onClick={() => setBriefOpen(true)}
-            >
-              30 秒同步卡
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setDocTaskId('');
-                setDocModalOpen(true);
-              }}
-            >
-              项目文档
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                void runAction(
-                  'project.archive',
-                  { id: selectedProject.id, archived: !archived },
-                  {
-                    baseVersion: selectedProject.version,
-                    toastMessage: archived ? '已恢复项目' : '已归档项目',
-                  }
-                )
-              }
-            >
-              {archived ? '恢复项目' : '归档'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              onClick={() => setConfirmDeleteOpen(true)}
-            >
-              删除
-            </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setDocTaskId('');
+                  setDocModalOpen(true);
+                }}
+              >
+                项目文档
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  void runAction(
+                    'project.archive',
+                    { id: selectedProject.id, archived: !archived },
+                    {
+                      baseVersion: selectedProject.version,
+                      toastMessage: archived ? '已恢复项目' : '已归档项目',
+                    }
+                  )
+                }
+              >
+                {archived ? '恢复项目' : '归档'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => setConfirmDeleteOpen(true)}
+              >
+                删除
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div className="toolbar">
-          <div className="toolbar-group muted small detail-meta" data-quote-boundary="true">
-            {selectedProject.client ? (
+          <div className="project-detail-title-row" data-quote-boundary="true">
+            <h2 className="project-detail-title">
               <QuotableText
+                className="select-text"
                 entityType="project"
                 entityId={selectedProject.id}
                 projectId={selectedProject.id}
-                field="client"
+                field="name"
                 version={selectedProject.version}
               >
-                {selectedProject.client}
+                {selectedProject.name}
               </QuotableText>
-            ) : (
-              <span>未填写客户</span>
-            )}
-            <span>更新于 {shortDate(selectedProject.updated_at || selectedProject.created_at, today)}</span>
+            </h2>
+            <div className="toolbar-group detail-hero-main">
+              <span className="badge badge-accent">{selectedProject.type || '未分类'}</span>
+              <span className="badge badge-info">{selectedProject.stage || '待确认'}</span>
+              {selectedProject.risk ? (
+                <span className={`badge ${riskBadgeClass(selectedProject.risk)}`}>
+                  风险 {selectedProject.risk}
+                </span>
+              ) : null}
+              {selectedProject.priority ? (
+                <span className="badge badge-muted">优先级 {selectedProject.priority}</span>
+              ) : null}
+              {waiting ? (
+                <span className="badge badge-waiting">
+                  等待中{waitingFor ? ` · ${waitingFor}` : ''}
+                </span>
+              ) : null}
+              {selectedProject.ai_scope_policy === 'isolated' ? (
+                <span className="badge badge-muted" title="禁止带入全局 AI 上下文">
+                  隐私隔离
+                </span>
+              ) : null}
+              {canShareProjects && selectedProject.visibility === 'shared' ? (
+                <span className="badge badge-muted">共享项目</span>
+              ) : null}
+              {archived ? <span className="badge badge-muted">已归档</span> : null}
+            </div>
           </div>
-          <div className="toolbar-group small muted">
-            <span>AI 隐私隔离</span>
-            <IosSwitch
-              checked={selectedProject.ai_scope_policy === 'isolated'}
-              ariaLabel="切换项目 AI 隐私隔离"
-              onChange={(checked) =>
-                void runAction(
-                  'project.update',
-                  {
-                    id: selectedProject.id,
-                    aiScopePolicy: checked ? 'isolated' : 'normal',
-                  },
-                  {
-                    baseVersion: selectedProject.version,
-                    toastMessage: checked ? '已开启 AI 隐私隔离' : '已关闭 AI 隐私隔离',
-                  }
-                )
-              }
-            />
+
+          <div className="toolbar project-detail-meta-row">
+            <div className="toolbar-group muted small detail-meta" data-quote-boundary="true">
+              {selectedProject.client ? (
+                <QuotableText
+                  entityType="project"
+                  entityId={selectedProject.id}
+                  projectId={selectedProject.id}
+                  field="client"
+                  version={selectedProject.version}
+                >
+                  {selectedProject.client}
+                </QuotableText>
+              ) : (
+                <span>未填写客户</span>
+              )}
+              <span>更新于 {shortDate(selectedProject.updated_at || selectedProject.created_at, today)}</span>
+            </div>
+            <div className="toolbar-group small muted">
+              <span>AI 隐私隔离</span>
+              <IosSwitch
+                checked={selectedProject.ai_scope_policy === 'isolated'}
+                ariaLabel="切换项目 AI 隐私隔离"
+                onChange={(checked) =>
+                  void runAction(
+                    'project.update',
+                    {
+                      id: selectedProject.id,
+                      aiScopePolicy: checked ? 'isolated' : 'normal',
+                    },
+                    {
+                      baseVersion: selectedProject.version,
+                      toastMessage: checked ? '已开启 AI 隐私隔离' : '已关闭 AI 隐私隔离',
+                    }
+                  )
+                }
+              />
+            </div>
           </div>
-        </div>
+        </section>
 
         {/* 4-cell Project Info Overview */}
         <div className="info-grid">

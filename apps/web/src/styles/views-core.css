@@ -4548,21 +4548,143 @@ svg .review-bar-added.is-zero {
 
 /* 文档版本历史与冲突双栏弹窗：按钮层级、卡片边距、移动端堆叠 */
 .doc-modal-card { width: min(980px, 100%); padding: 20px 22px; border-radius: 10px; }
+.doc-modal-card .modal-head { padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
 .doc-history h3 { font-weight: 700; color: var(--ink-primary); }
 .history-item { padding: 10px 12px; border-radius: var(--radius-md); background: var(--surface-card); transition: border-color 0.12s ease; }
 .history-item:hover { border-color: var(--border-strong); }
 .history-item .history-head { justify-content: space-between; gap: 6px 8px; }
-.history-item .history-head .btn { margin-left: auto; }
+.history-item .history-head .btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--surface-canvas-alt);
+  color: var(--ink-secondary);
+}
+.history-item .history-head .btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+}
 .doc-conflict { padding: 14px 16px; gap: 12px; border-radius: var(--radius-md); }
 .doc-conflict > p { margin: -4px 0 0; }
 .conflict-col { min-width: 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-card); }
 .conflict-col h4 { margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border-faint); font-weight: 600; color: var(--ink-secondary); }
-.conflict-col .doc-pre { margin-top: 0; background: #fafaf8; border: 1px solid var(--border-faint); }
+.conflict-col .doc-pre { margin-top: 0; background: var(--surface-canvas-alt); border: 1px solid var(--border-faint); }
 .doc-confirm { padding: 10px 12px; border: 1px solid var(--signal-amber-border); border-radius: var(--radius-md); background: var(--surface-card); font-size: 12.5px; }
 @media (max-width: 760px) {
   .doc-modal-card { padding: 14px; }
+  .doc-toolbar .btn,
+  .history-item .history-head .btn,
+  .conflict-actions .btn,
+  .doc-confirm .btn { min-height: 36px; }
   .conflict-actions { flex-direction: column; align-items: stretch; }
   .doc-confirm { flex-direction: column; align-items: flex-start; }
+}
+
+/* R9: 项目列表、项目详情头卡与随手记双视口视觉校准 */
+.toolbar-primary .btn-sm { min-height: 34px; }
+.project-detail-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.project-detail-topbar {
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.project-detail-title-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.project-detail-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+.project-detail-meta-row {
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-faint);
+}
+.note-card .note-actions .btn {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas-alt);
+  color: var(--ink-secondary);
+}
+.note-card .note-actions .btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+}
+@media (max-width: 760px) {
+  .toolbar-primary .search-input-wrap {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .toolbar-primary .select {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 0;
+    min-height: 36px;
+  }
+  .toolbar-primary .btn-sm {
+    min-height: 36px;
+  }
+  .toolbar-primary .spacer {
+    display: none;
+  }
+  .toolbar-primary .toolbar-count {
+    margin-left: auto;
+  }
+  .project-card-foot .btn-sm,
+  .project-detail-topbar .btn-sm {
+    min-height: 36px;
+  }
+  .project-detail-title {
+    font-size: 18px;
+  }
+  .note-composer-bar .note-composer-selects {
+    flex: 1 0 100%;
+    width: 100%;
+  }
+  .note-composer-bar .note-composer-selects .select {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .note-composer-bar .btn.primary {
+    margin-left: auto;
+    min-height: 36px;
+  }
+  .notes-toolbar .search-input-wrap {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .notes-toolbar .select {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .notes-toolbar .mono-count {
+    margin-left: auto;
+  }
+  .note-card .note-head {
+    row-gap: 6px;
+  }
+  .note-card .note-actions {
+    flex: 1 0 100%;
+    justify-content: flex-end;
+    margin-left: 0;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-faint);
+  }
+  .note-card .note-actions .btn {
+    min-height: 32px;
+    padding: 0 10px;
+  }
 }
 
 /* 悬浮窗「本周待办」分组标题与进度信息视觉均衡 */
