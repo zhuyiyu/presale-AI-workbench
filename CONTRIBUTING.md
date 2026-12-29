@@ -14,67 +14,60 @@
 
 | 区域 | 路径 | 适合的贡献 |
 | --- | --- | --- |
-| 可选插件 | `plugins/` | 新的笔记/日历/工具同步插件或阅读器增强，保持**默认关闭**、不干扰核心启动 |
-| Agent 驱动与桥接 | `channels/hermes/drivers.py`、`channels/agent-bridge-example/` | 基于 `BaseAgentDriver` + `DRIVERS` 接入更多 Agent |
-| 场景模板与公共样例 | `app/public/catalog.js`、`channels/hermes/learning-sources.example.json` | 通用/行业工作流阶段模板、每日一知公开知识源样例 |
-| 文档、翻译与实测 | `docs/`、`skills/`、`README*.md` | 双语文档补全、Agent 接入教程、客户端真机实测报告（如 WorkBuddy 桌面端上传界面） |
-| 非核心 UI 与测试 | `app/public/`、`app/*.test.mjs` | 交互修复、可访问性优化、补充自动化单测 |
+| 可选插件与宿主适配 | `plugins/<adapter>/`、`plugins/mcp-bridge/`、`plugins/opencode/`、`plugins/workbuddy/` | 新适配器、MCP 工具与安装脚本，保持默认关闭且不干扰核心启动（`plugins/siyuan-sync/` 仅为冻结存档，勿重新启用） |
+| Agent 驱动与 Relay worker | `plugins/local-agent/drivers.mjs`、`channels/agent-worker/` | 本机 CLI 驱动定义（提示词必须走 stdin）与出站 Relay worker |
+| 共享模型与场景模板 | `packages/shared/src/` | 类型/Zod Schema、RBAC 权限、阶段模板与 Markdown 工具 |
+| 核心后端、UI 与测试 | `apps/api/src/`、`apps/web/src/`、`apps/api/test/`、`apps/web/test/`、`packages/shared/test/` | 业务路由、动作引擎、日历/新闻/学习模块、前端交互与自动化测试 |
+| 文档、翻译与实测 | `docs/`、`skills/agent-workbench/`、`README*.md` | 双语文档补全、Agent 接入教程、桌面端真机验证报告 |
 
 以下核心区域涉及安全边界、协议与发版流水线，**改动前建议先开 Discussion 或 Issue 对齐设计**，并由维护者严审：
 
-- 鉴权、统一写动作、Relay 协议核心：`app/server.mjs`、`app/actions.mjs`、`app/relay.mjs`
-- CLI 与 Skill 契约：`cli/wb.mjs`、`skills/presale-ai-workbench/`
-- CI/CD 与镜像发版：`.github/workflows/`、`deploy/`
+- 鉴权、统一动作引擎、Relay 协议与隐私隔离：`apps/api/src/auth/`、`apps/api/src/actions/`、`apps/api/src/routes/relay.ts`、`apps/api/src/ai/`、`packages/shared/src/rbac/permissions.ts`
+- CLI 与 Skill 契约：`cli/wb.mjs` 与 `skills/agent-workbench/`（单源实现在 `skills/agent-workbench/scripts/wb.mjs`）
+- CI/CD、发布校验与桌面打包：`.github/workflows/`、`deploy/`、`scripts/`、`Dockerfile`、`apps/desktop/`
 
 ## 必须遵守的硬约束
 
-1. **核心零外部 npm 依赖**：`app/` 和 `cli/` 只使用 Node.js 22 内置模块（含 `node:sqlite`）。如需引入外部依赖，请先在 Discussion 说明理由。
-2. **CLI 与 Skill 副本同哈希**：修改 `cli/wb.mjs` 时必须同步覆盖 `skills/presale-ai-workbench/scripts/wb.mjs`，CI 会校验 SHA-256 一致。
-3. **隐私脱敏**：严禁提交真实客户名称、项目代号、私有域名、账号口令、API Key、`.env` 或数据库文件（`.sqlite`/`.db`）。
-4. **保持兼容与小步提交**：一次 PR 只解决一个明确问题；不破坏 A1 分级鉴权、B1 默认仅建议（`propose-only`）护栏和项目级 AI 隐私开关。
-5. **插件默认关闭**：新增插件应通过显式环境变量或设置开关启用，不影响无配置直接启动。
+1. **依赖口径**：核心工作区使用 npm workspaces 与第三方依赖（后端 Hono/zod，前端 React/Vite）；仓库中零第三方 npm 依赖的独立工具是 `cli/wb.mjs` / `skills/agent-workbench/scripts/wb.mjs`、`plugins/mcp-bridge/wb-mcp.mjs` 与 `channels/agent-worker/worker.mjs`（仅 Node.js 22 内置模块）。新增依赖请先在 Discussion 说明理由。
+2. **CLI 单源实现**：`cli/wb.mjs` 是兼容薄入口，直接 re-export 并转发到 `skills/agent-workbench/scripts/wb.mjs`；修改 CLI 行为请改技能目录的单源文件，不要在 `cli/` 复制第二份实现。
+3. **隐私脱敏**：严禁提交真实客户名称、项目代号、私有域名、账号口令、API Key、`.env` 或数据库文件（`.sqlite`/`.db`）；迁移样例与测试夹具必须脱敏。
+4. **保持安全默认值**：业务接口默认强制鉴权（仅 Windows 单机桌面版严格回环握手且未启口令锁时自动登录）；保持云端部署者验证码/一次性票据、默认仅建议（`propose-only`，直写关闭返回 `403 direct_write_disabled`）、令牌 scope 与项目级 AI 隐私隔离护栏。启动期旧种子仅识别 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE`，不读取 `WB_INIT_ADMIN_PASSWORD`。
+5. **可选功能与冻结边界**：新闻/每日一知首次建号默认关闭，新插件默认关闭或按需手动启动；0.4.0 已冻结思源同步与外部日历定时同步，不要通过默认调度、UI 或 Compose 重新启用，保留「设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）」的手动导入路径（`POST /api/workspace/sync-ical`）。
 
 ## 本地开发与验证
 
-前置环境：Node.js `22.14+`（可选 Python `3.10+` 用于新闻采集与 Relay 驱动测试）。
+前置环境：Node.js `>=22.13.0`；运行核心服务不需要 Python。可选 Python 3.10+ 仅用于新闻采集脚本测试（需 `lxml`、`Pillow`、`requests`、`pyyaml`）。
 
 ```bash
-# 1. 启动本地开发实例（默认监听 127.0.0.1:8080，免密直进）
-./deploy/start.sh
+# 安装依赖并执行工作区检查
+npm ci
+npm run typecheck
+npm run test
+npm run test:scripts
 
-# 2. 核心服务单测
-(cd app && node --test ./*.test.mjs)
+# 发布契约、运行清单与打包测试
+node --test --test-concurrency=1 scripts/wb040-release-packaging.test.mjs
+node scripts/check-release-inputs.mjs --strict-release
+node scripts/runtime-manifest.mjs --check
 
-# 3. CLI 与 A1/B1 集成测试
-(cd cli && node --test ./wb.test.mjs)
-
-# 4. 可选插件与 Relay Node 单测
-node --test plugins/siyuan-sync/*.test.mjs
-node --test plugins/news-reader/*.test.mjs
-node --test channels/hermes/relay.test.mjs
-
-# 5. 校验 CLI 与 Skill 副本哈希一致
-node -e "
-  const fs = require('node:fs'), crypto = require('node:crypto');
-  const h = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  if (h('cli/wb.mjs') !== h('skills/presale-ai-workbench/scripts/wb.mjs')) process.exit(1);
-  console.log('OK');
-"
+# 构建并本地运行（默认 http://127.0.0.1:18097；空库进入部署者验证码门禁）
+npm run build
+node apps/api/dist/server.mjs
+# 或显式加载本地 .env：node --env-file=.env apps/api/dist/server.mjs
 ```
 
-可选校验（仅在本地安装了对应 Python 依赖时运行）：
+可选 Python 测试（仅在本地具备依赖时运行）：
 
 ```bash
-# 新闻采集脚本单测（需 lxml pillow requests pyyaml）
 (cd plugins/news-reader && python3 -B -m unittest collect_test.py)
 ```
 
-> 说明：`channels/hermes/test_adapter.py` 依赖 Hermes 1.0.6 运行时和隔离的 `HERMES_HOME`，不在 GitHub Actions 公共 Runner 中执行；如你修改了 `channels/hermes/worker.py` 或 `workdashboard/`，请在 PR 中贴出本地隔离环境的测试输出。
+本地桌面构建与打包资源核对见 [apps/desktop/README.md](apps/desktop/README.md)；运行架构与模块边界见 [docs/architecture.md](docs/architecture.md)。
 
 ## Pull Request 流程
 
 1. Fork 本仓库并从 `main` 创建语义化分支（如 `feat/plugin-obsidian`、`fix/kanban-drag`、`docs/workbuddy-test`）。
-2. 提交前完成上述本地测试，并按 [Conventional Commits](https://www.conventionalcommits.org/) 简洁描述改动。
+2. 提交前完成上述本地检查，并按 [Conventional Commits](https://www.conventionalcommits.org/) 简洁描述改动。
 3. 在 GitHub 发起 PR，按模板填写变更范围、测试结果与脱敏自查。
 4. 首次贡献者的 GitHub Actions 工作流需维护者手动点选批准后运行；CI 全部变绿且维护者审核通过后，将以 **Squash and merge** 合入 `main`。
 

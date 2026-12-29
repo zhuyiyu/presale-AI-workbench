@@ -1,6 +1,6 @@
 # Contributing Guide
 
-Thank you for your interest in **Presale AI Workbench**! This project is licensed under [Apache-2.0](LICENSE). Bug fixes, optional plugins, agent drivers, workflow templates, and documentation improvements are all welcome.
+Thank you for your interest in **Presale AI Workbench**! This project is licensed under [Apache-2.0](LICENSE). Bug fixes, optional adapters, agent drivers, workflow templates, and documentation improvements are all welcome.
 
 > 中文版：[CONTRIBUTING.md](CONTRIBUTING.md)
 
@@ -14,41 +14,56 @@ Thank you for your interest in **Presale AI Workbench**! This project is license
 
 | Area | Path | Examples |
 | --- | --- | --- |
-| Optional plugins | `plugins/` | New sync integrations (e.g., notes, calendar) that stay **disabled by default** |
-| Agent drivers & bridges | `channels/hermes/drivers.py`, `channels/agent-bridge-example/` | Thin subclasses of `BaseAgentDriver` registered in `DRIVERS` |
-| Templates & sample sources | `app/public/catalog.js`, `channels/hermes/learning-sources.example.json` | Industry workflow templates and public Daily Learning source examples |
-| Docs, translations & testing | `docs/`, `skills/`, `README*.md` | Bilingual docs, agent setup guides, manual desktop verification reports |
-| Non-core UI & tests | `app/public/`, `app/*.test.mjs` | Accessibility, UI fixes, and unit test coverage |
+| Optional plugins & host adapters | `plugins/<adapter>/`, `plugins/mcp-bridge/`, `plugins/opencode/`, `plugins/workbuddy/` | New adapters, MCP tools, and install scripts that stay disabled by default (`plugins/siyuan-sync/` is a frozen archive; do not re-enable it) |
+| Agent drivers & Relay worker | `plugins/local-agent/drivers.mjs`, `channels/agent-worker/` | Local CLI driver definitions (prompts must travel over stdin) and outbound Relay worker |
+| Shared models & templates | `packages/shared/src/` | Types/Zod schemas, RBAC permissions, stage templates, and Markdown helpers |
+| Core backend, UI & tests | `apps/api/src/`, `apps/web/src/`, `apps/api/test/`, `apps/web/test/`, `packages/shared/test/` | Routes, action engine, calendar/news/learning modules, UI behavior, and automated tests |
+| Docs, translations & testing | `docs/`, `skills/agent-workbench/`, `README*.md` | Bilingual docs, agent setup guides, manual desktop verification reports |
 
-Changes to auth, actions, Relay protocol (`app/server.mjs`, `app/actions.mjs`, `app/relay.mjs`), CLI/Skill contract (`cli/wb.mjs`, `skills/presale-ai-workbench/`), or CI/release workflows (`.github/workflows/`, `deploy/`) require prior alignment in an Issue/Discussion and maintainer review.
+Changes to auth, the action engine, Relay protocol, or privacy isolation (`apps/api/src/auth/`, `apps/api/src/actions/`, `apps/api/src/routes/relay.ts`, `apps/api/src/ai/`, `packages/shared/src/rbac/permissions.ts`), the CLI/Skill contract (`cli/wb.mjs` and `skills/agent-workbench/`, with the single source in `skills/agent-workbench/scripts/wb.mjs`), or CI/release/packaging (`.github/workflows/`, `deploy/`, `scripts/`, `Dockerfile`, `apps/desktop/`) require prior alignment in an Issue/Discussion and maintainer review.
 
 ## Core Rules
 
-1. **Zero external npm dependencies** in `app/` and `cli/` (Node.js 22 built-ins including `node:sqlite` only).
-2. **Keep `cli/wb.mjs` in sync** with `skills/presale-ai-workbench/scripts/wb.mjs` (CI verifies matching SHA-256 hashes).
-3. **Strict sanitization**: Never commit real client names, private domains, tokens, `.env`, or `.sqlite`/`.db` files.
-4. **Preserve security defaults**: Keep A1 loopback/auth guards, B1 `propose-only` default, and project-level AI privacy flags intact.
-5. **Opt-in plugins**: New integrations must stay disabled by default and never block core startup.
+1. **Dependency policy**: The core workspace uses npm workspaces and third-party dependencies (Hono/zod on the backend, React/Vite on the frontend). The zero-dependency standalone tools are `cli/wb.mjs` / `skills/agent-workbench/scripts/wb.mjs`, `plugins/mcp-bridge/wb-mcp.mjs`, and `channels/agent-worker/worker.mjs` (Node.js 22 built-ins only). Discuss any new dependency in an Issue/Discussion first.
+2. **Single-source CLI**: `cli/wb.mjs` is a thin compatibility entry that re-exports and forwards to `skills/agent-workbench/scripts/wb.mjs`. Change CLI behavior in the skill's single source; do not duplicate the implementation under `cli/`.
+3. **Strict sanitization**: Never commit real client names, project codenames, private domains, passwords, API keys, `.env`, or database files (`.sqlite`/`.db`). Migration samples and test fixtures must be sanitized.
+4. **Preserve security defaults**: Business APIs require authentication by default (only the Windows standalone desktop app auto-authenticates via a strict loopback handshake when passcode lock is off). Keep the cloud deployer-code/one-time-ticket gate, the `propose-only` default (direct writes fail closed with `403 direct_write_disabled`), token scopes, and project-level AI privacy isolation intact. The legacy startup seed reads only `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE`, never `WB_INIT_ADMIN_PASSWORD`.
+5. **Opt-in features & frozen boundaries**: News/Daily Learning are disabled by default for newly created owners, and new plugins must stay disabled by default or start manually. SiYuan sync and external scheduled calendar sync are frozen in 0.4.0; do not re-enable them via default scheduling, UI, or Compose. Keep manual calendar import via **设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）** (`POST /api/workspace/sync-ical`) working.
 
 ## Local Checks
 
-Requires Node.js `22.14+`:
+Requires Node.js `>=22.13.0`. Running the core service does not require Python; Python 3.10+ is optional only for news collector script tests (`lxml`, `Pillow`, `requests`, `pyyaml`).
 
 ```bash
-./deploy/start.sh
-(cd app && node --test ./*.test.mjs)
-(cd cli && node --test ./wb.test.mjs)
-node --test plugins/siyuan-sync/*.test.mjs
-node --test plugins/news-reader/*.test.mjs
-node --test channels/hermes/relay.test.mjs
+# Install dependencies and run workspace checks
+npm ci
+npm run typecheck
+npm run test
+npm run test:scripts
+
+# Release contracts, runtime manifest, and packaging tests
+node --test --test-concurrency=1 scripts/wb040-release-packaging.test.mjs
+node scripts/check-release-inputs.mjs --strict-release
+node scripts/runtime-manifest.mjs --check
+
+# Build and run locally (default http://127.0.0.1:18097; empty DB enters the deployer-code gate)
+npm run build
+node apps/api/dist/server.mjs
+# Or load a local .env explicitly: node --env-file=.env apps/api/dist/server.mjs
 ```
 
-Note: `channels/hermes/test_adapter.py` requires an isolated `HERMES_HOME` with the Hermes 1.0.6 runtime and is not run on public CI runners. If you touch `channels/hermes/worker.py` or `workdashboard/`, please paste local test output in your PR.
+Optional Python test (only when local dependencies are installed):
+
+```bash
+(cd plugins/news-reader && python3 -B -m unittest collect_test.py)
+```
+
+Desktop build and packaged-resource checks are documented in [apps/desktop/README.md](apps/desktop/README.md); runtime architecture and module boundaries are in [docs/architecture.md](docs/architecture.md).
 
 ## Pull Request Workflow
 
-1. Fork the repo and branch from `main` (e.g., `feat/plugin-obsidian`, `fix/kanban-drag`).
-2. Keep each PR focused and use concise Conventional Commit titles.
+1. Fork the repo and branch from `main` (e.g., `feat/plugin-obsidian`, `fix/kanban-drag`, `docs/workbuddy-test`).
+2. Complete the local checks above and use concise Conventional Commit titles.
 3. Fill out the PR template (scope, test evidence, sanitization check).
 4. First-time contributor CI runs require maintainer approval before starting. Accepted PRs are merged via **Squash and merge**.
 

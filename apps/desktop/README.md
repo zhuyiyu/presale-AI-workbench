@@ -28,7 +28,7 @@
 - **内置资源**：`tauri.standalone.conf.json` 的 `bundle.resources` 将 `resources/` 下文件映射为应用资源：`node.exe`（官方 Node `22.24.0`，CI 下载时核对官方 `SHASUMS256.txt` SHA-256）、`server.mjs`（`apps/api/dist/server.mjs`）、`schema.sql`、`web/` 静态前端、`cli/wb.mjs`、MCP 薄桥脚本与 `skills/agent-workbench/` 完整技能目录。不含思源插件，不挂载或读取宿主旧源码目录。
 - **Sidecar 生命周期**：在 `127.0.0.1` 启动后端（默认端口 `18097`，遇 `EADDRINUSE` 回退一次端口 `0` 由系统分配空闲端口）；以 `CREATE_NO_WINDOW`（`0x08000000`）运行无黑框窗口，并绑定 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）确保异常退出不遗留孤儿进程。若 Job Object 不可用会禁用本机 CLI 子进程以保证可清理性。
 - **握手与隔离**：sidecar 注入随机 `WB_STANDALONE_SECRET`、`WB_STANDALONE_CONTROL_SECRET` 与 `WB_STANDALONE_DESKTOP=1`、`WB_NEWS_DELIVERY=disabled`，后端强制只监听回环并在启动后从环境清除密钥。因外部隔离模式，单机版后台/手动外部新闻拉取与每日一知模型生成均跳过；右侧助手对话在本机运行，可在「设置 → 外部助手接入 → 连接本机 Agent」选本机 CLI（Claude Code / Codex / OpenCode）或本机 OpenAI 兼容网关。
-- **首次离线建机主与数据位置**：空库引导支持「亲自创建机主账号」或「让助手协助填写（口令仍由本人输入）」，可选密码（≥6 位）与「重启时需要输入口令解锁」，新闻与每日一知默认关闭。SQLite 库优先放 `<exe所在目录>\data\workbench-v3.sqlite`（便携 ZIP 即此布局），目录不可写时回退到系统应用数据目录下 `data\workbench-v3.sqlite`；`runtime.json` 写入数据目录和 `~/.workbench/runtime.json` 供 CLI/MCP 自动发现端口。
+- **首次离线建机主与数据位置**：空库引导页可选「交给 AI 助手自动配置」（调用 `agent-setup`，无需部署者验证码，初始密码在 201 响应 `initialpassword` 字段一次性交付，服务端仅存 `scrypt` 哈希）或「我自己手动填写 → 手动创建」（可填密码 ≥6 位，也可留空走本机回环免密；按需勾选「重启时需要输入口令解锁」），新闻与每日一知默认关闭。SQLite 库优先放 `<exe所在目录>\data\workbench-v3.sqlite`（便携 ZIP 即此布局），目录不可写时回退到系统应用数据目录下 `data\workbench-v3.sqlite`；`runtime.json` 写入数据目录和 `~/.workbench/runtime.json` 供 CLI/MCP 自动发现端口。
 - **安全退出**：退出托盘时 `sidecar.rs` 调用后端 `/api/internal/shutdown`（带控制密钥头）优雅停机并最多等待 5 秒，后端关闭前执行 `PRAGMA wal_checkpoint(PASSIVE)` 合并 WAL 再关闭数据库；桌面壳退出时才销毁 Job Object。
 
 ## 桌面壳通用桌面能力

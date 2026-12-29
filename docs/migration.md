@@ -4,7 +4,9 @@
 
 ## 首次进入与演示数据
 
-建立并登录机主账号后，空库「今日」页会出现「欢迎来到个人工作台 · 选择你的起步方式」三选一卡片：
+首次使用需按 [getting-started.md](getting-started.md) 建立并登录唯一机主账号：默认空库走引导页（「交给 AI 助手自动配置」`agent-setup` 或手动创建），云端另有部署者验证码门禁；只有显式设置 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 才走启动期旧种子兼容路径。
+
+登录后，空库「今日」页会出现「欢迎来到个人工作台 · 选择你的起步方式」三选一卡片：
 
 - **1. 从零开始**：点「新建首个项目」直接录入第一个项目。
 - **2. 导入历史数据**：点「前往备份与迁移」跳到「设置 → 备份与迁移」按本文下方步骤导入。
@@ -73,9 +75,10 @@ JSON 顶层是对象，包含 `projects`、`tasks`、`events`、`notes` 中的�
        /path/to/source-v2.sqlite /path/to/new-target.sqlite
      ```
 
-  3. 检查输出 JSON 报告：`ok` 为 `true`、`mismatches` 为空、各表计数与抽样 `sampleChecks` 符合预期后，把新实例的 `WB_DB_PATH` 指向 `new-target.sqlite`（Docker 则先拷入数据卷再改指路径）启动。目标库已建好管理员，启动后直接用 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD` 登录（不会再走空库验证码引导）。确认运行稳定前保留原库备份。
+  3. 检查输出 JSON 报告：`ok` 为 `true`、`mismatches` 为空、各表计数与抽样 `sampleChecks` 符合预期后，把新实例的 `WB_DB_PATH` 指向 `new-target.sqlite`（Docker 则先拷入数据卷再改指路径）启动。目标库中已建好管理员，因此正常启动**不会进入空库部署者验证码门禁**，也不会重新生成 `init-admin.txt`；启动后直接用上面迁移时设置的管理员账号与密码登录。注意 `WB_INIT_ADMIN_PASSWORD` 只在运行 `migrate-v2-to-v3.ts` 时用于写入迁移管理员密码，**0.4.0 `startServer` 不读取这个明文变量**（启动期旧种子仅识别 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE`）；迁移完成后无需把该变量带进运行环境。确认运行稳定前保留原库备份。
 
-## 外部笔记与思源同步说明
+## 外部笔记、思源与日历同步说明
 
 - 从 Notion、飞书、Obsidian、思源等迁入存量内容：导出 Markdown/CSV 后交给自己的 Agent，按上面的 JSON 或官方 CSV 模板清洗，先用 `--dry-run`/网页「预览」核对再确认导入；仅向 Agent 提供你获准处理的文件，切勿把真实账号口令、API Key 或整个生产数据库贴进公开 Issue。
+- **外部日历定时同步在 0.4.0 已冻结**：调度器同步 tick 固定返回 `executed: false`、`skippedReason: "frozen_in_oss"`，设置页不提供「服务端日历文件同步 / 外部日历定时同步」开关；Compose 保留的 `/run/wb-sync` 只读挂载与 `WB_SYNC_FILE` 仅作兼容槽位，不会触发自动导入。需要导入 Outlook / 飞书 / 系统日历数据时，在「设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）」粘贴 `.ics` 文本手动导入（`POST /api/workspace/sync-ical`，写为只读外部日程并自动去重）；需当前账号具备 `event.create` 权限且开启「允许直接修改数据」，否则返回 `403 direct_write_disabled`。
 - **思源双向同步在 0.4.0 已冻结并暂时下线**：不通过界面、默认调度或 Compose 模板启用（详见 [../plugins/README.md](../plugins/README.md)）。后续需要持续同步外部笔记时，建议由你自己的 Agent 定时调用标准只读 API（`GET /api/agent/projects`、`/tasks`、`/events`、`/export`、`/doc`）或 Skill/CLI 只读命令（`wb projects`、`wb tasks`、`wb events`、`wb doc get`）拉取数据，再由 Agent 写入你的外部笔记库。标准 `/api/agent/*` 接口会自动排除隐私隔离项目；拉取脚本建议使用仅 `agent:read` scope 的只读令牌（签发方式见 [getting-started.md](getting-started.md) 第三部分）。

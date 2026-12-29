@@ -10,9 +10,12 @@
 # Compatibility & hardening notes:
 # - Default persistent state needs only the /data volume (SQLite DB + writable news cache/images
 #   under /data/news-cache) and /snapshots (SQLite VACUUM INTO backups).
-# - External /news (../news-feed/feed:/news:ro) and /run/wb-sync (WB_SYNC_HOST_DIR) are optional
-#   read-only inputs; built-in news collection is bundled in server.mjs and needs no Python in
-#   the image. A missing host directory simply leaves that optional input empty.
+# - External /news (../news-feed/feed:/news:ro) is an optional read-only public snapshot input;
+#   /run/wb-sync (WB_SYNC_HOST_DIR) and WB_SYNC_FILE below are compatibility-only slots in OSS
+#   0.4.0 (external scheduled calendar sync is frozen and does not run automatically). Use the
+#   web UI manual .ics import under Settings -> 日历与登录密码 -> 导入 Outlook / 飞书日历（.ics）
+#   instead; built-in news collection is bundled in server.mjs and needs no Python in the image.
+#   A missing host directory simply leaves that optional input empty.
 # - Image-baked runtime modules (server.mjs, web/dist, skills, cli, plugins and /app/legacy) are
 #   never overridden by host source mounts, so copying only this file to an empty directory and
 #   running an existing image works with persistent volumes.
@@ -61,8 +64,12 @@ services:
       WB_NEWS_CACHE_DIR: "/data/news-cache"
       NEWS_DIR: "/news"
       WB_LEGACY_APP_DIR: "/app/legacy"
-      # Optional sync config file inside the container (paired with the read-only mount below).
-      # 0.4.0 思源笔记同步已冻结下线，外部笔记同步请由用户侧 Agent 定时调用工作台标准只读接口。
+      # Compatibility-only sync config file slot (paired with the read-only mount below).
+      # In open-source 0.4.0, scheduled external calendar sync is frozen (scheduler reports
+      # frozen_in_oss and has no UI switch) and note sync is frozen/offline; mounting a file here
+      # does NOT trigger automatic calendar import. Use manual .ics import in the web UI under
+      # Settings -> 日历与登录密码 -> 导入 Outlook / 飞书日历（.ics） instead. External note sync
+      # should be done by your own agent through standard read-only APIs.
       WB_SYNC_FILE: "/run/wb-sync/sync.json"
       WB_RELAY_AGENT_TOKEN: "${WB_RELAY_AGENT_TOKEN:-}"
       # Dedicated internal relay listener (defaults to 127.0.0.1 outside Docker).
@@ -84,10 +91,13 @@ services:
       - ../news-feed/feed:/news:ro
       # /app/legacy is baked into the image by Dockerfile (connectors.mjs, http-adapters.mjs);
       # never mount host ../app over it, otherwise an empty source tree shadows image modules.
-      # Optional read-only sync config directory (calendar JSON credentials).
-      # Place sync.json in ../news-feed/wb-sync/ on the host (or override WB_SYNC_HOST_DIR);
-      # the container path matches WB_SYNC_FILE=/run/wb-sync/sync.json above. Missing file
-      # keeps sync disabled and does not block startup.
+      # Compatibility-only read-only sync directory slot in open-source 0.4.0:
+      # external scheduled calendar sync is frozen (scheduler reports frozen_in_oss and has
+      # no UI switch) and note sync is frozen/offline. Keep sync.json here on the host (or
+      # override WB_SYNC_HOST_DIR) only for compatibility; mounting a file does NOT trigger
+      # automatic calendar import. Use manual .ics import under
+      # Settings -> 日历与登录密码 -> 导入 Outlook / 飞书日历（.ics） in the web UI instead.
+      # Missing path is fine and does not block startup.
       - ${WB_SYNC_HOST_DIR:-../news-feed/wb-sync}:/run/wb-sync:ro
     healthcheck:
       test:

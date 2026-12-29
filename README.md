@@ -177,12 +177,12 @@ docker compose -f deploy/compose.v3.example.yaml exec workbench-v3 cat /data/boo
    - 仍未建号（空库）时重启服务：只要未显式设置有效的 `WB_DEPLOYER_CODE` / `WB_DEPLOYER_CODE_FILE`，就会重新生成随机验证码并覆盖文件，内存中的旧票据同时作废（未固定 `WB_INSTANCE_ID` 时 `instance_id` 也会重新随机生成）。遇到 `410 deployer_code_expired`、`410 bootstrap_ticket_expired` 或刚重启过空库，请重新读取文件里的最新 `code` 再操作；票据过期则在页面重新点「验证部署者」。
    - 已完成建号后重启：不会再生成验证码文件，`GET /api/auth/bootstrap-status` 返回 `needsBootstrap: false`、`state: "initialized"`、`deployerVerificationRequired: false`，原账号密码可正常登录。
 
-> **兼容路径：启动期旧种子自动建号（非默认，慎用）**：在非单机模式（`WB_STANDALONE_DESKTOP` 不为 `1`）显式设置非空 `WB_INIT_ADMIN_USER` 或 `WB_INIT_ADMIN_PASSWORD_FILE` 时，服务会在启动阶段直接建初始 `super_admin` 并跳过部署者验证码文件门禁：用户名取 `WB_INIT_ADMIN_USER`（默认 `admin`），密码优先读取 `WB_INIT_ADMIN_PASSWORD_FILE`；未取得非空密码文件时生成随机密码，并在数据库同级目录写入 `init-admin.txt`（权限 `0600`，含 `username=`、`password=`、`created_at=` 行）。这条路径发生在 HTTP 监听之前、不经过 `agent-setup` 响应：请在本机安全读取凭据，登录响应同样不回显该密码；妥善保存后可手动删除 `init-admin.txt`（库中已有 `super_admin` 时重启不会重新生成文件或改密）。注意服务端启动种子只读取 `WB_INIT_ADMIN_USER` 与 `WB_INIT_ADMIN_PASSWORD_FILE`，**不读取 `WB_INIT_ADMIN_PASSWORD` 明文环境变量**（`.env.example` 里该项注释与现行 `startServer` 不一致）；只设 `WB_INIT_ADMIN_PASSWORD` 不会触发种子建号，仍会进入部署者验证码门禁。新部署建议优先使用上面的部署者验证码门禁与引导页流程。
+> **兼容路径：启动期旧种子自动建号（非默认，慎用）**：在非单机模式（`WB_STANDALONE_DESKTOP` 不为 `1`）显式设置非空 `WB_INIT_ADMIN_USER` 或 `WB_INIT_ADMIN_PASSWORD_FILE` 时，服务会在启动阶段直接建初始 `super_admin` 并跳过部署者验证码文件门禁：用户名取 `WB_INIT_ADMIN_USER`（默认 `admin`），密码优先读取 `WB_INIT_ADMIN_PASSWORD_FILE`；未取得非空密码文件时生成随机密码，并在数据库同级目录写入 `init-admin.txt`（权限 `0600`，含 `username=`、`password=`、`created_at=` 行）。这条路径发生在 HTTP 监听之前、不经过 `agent-setup` 响应：请在本机安全读取凭据，登录响应同样不回显该密码；妥善保存后可手动删除 `init-admin.txt`（库中已有 `super_admin` 时重启不会重新生成文件或改密）。注意服务端启动种子只读取 `WB_INIT_ADMIN_USER` 与 `WB_INIT_ADMIN_PASSWORD_FILE`，**不读取 `WB_INIT_ADMIN_PASSWORD` 明文环境变量**（该变量仅旧版迁移脚本使用，`.env.example` 注释已按现行 `startServer` 口径同步）；只设 `WB_INIT_ADMIN_PASSWORD` 不会触发种子建号，仍会进入部署者验证码门禁。新部署建议优先使用上面的部署者验证码门禁与引导页流程。
 
 **持久卷与挂载边界**（详见 [docs/getting-started.md](docs/getting-started.md) 与 [deploy/compose.v3.example.yaml](deploy/compose.v3.example.yaml)）：
 
 - **必需持久卷**：`/data`（SQLite 数据库 `workbench-v3.sqlite` 与可写新闻缓存 `news-cache/`）和 `/snapshots`（`VACUUM INTO` 快照目录，保留最近 28 份）。
-- **可选只读挂载**：`../news-feed/feed:/news:ro`（`NEWS_DIR=/news` 外部 JSON 快照输入）与 `${WB_SYNC_HOST_DIR:-../news-feed/wb-sync}:/run/wb-sync:ro`（`WB_SYNC_FILE=/run/wb-sync/sync.json` 外部日历 JSON 配置输入）。两者都是只读输入，文件不存在不阻塞启动。注意：**`NEWS_DIR` 非空时新闻采集步骤从该目录导入快照，而不运行内置在线抓取**（源码默认 `NEWS_DIR` 为空即走内置 RSS/Atom/JSON 采集；Compose 模板默认设了 `/news`，若希望使用内置在线采集，请在覆盖配置中把 `NEWS_DIR` 设为空字符串 `""`）。
+- **可选只读挂载**：`../news-feed/feed:/news:ro`（`NEWS_DIR=/news` 外部 JSON 快照输入）与 `${WB_SYNC_HOST_DIR:-../news-feed/wb-sync}:/run/wb-sync:ro`（`WB_SYNC_FILE=/run/wb-sync/sync.json`）。两者都是只读输入，文件不存在不阻塞启动。开源 0.4.0 已冻结思源同步与外部日历定时同步（调度器对日历返回 `skippedReason: "frozen_in_oss"`，设置页无启用开关），因此 `/run/wb-sync` 与 `WB_SYNC_FILE` 仅作为兼容保留位，**不会触发自动日历同步**；需要导入 Outlook / 飞书 / 系统日历请用「设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）」（`POST /api/workspace/sync-ical`，导入为只读外部日程并自动去重；需开启「允许直接修改数据」且具备 `event.create` 权限）。注意：**`NEWS_DIR` 非空时新闻采集步骤从该目录导入快照，而不运行内置在线抓取**（源码默认 `NEWS_DIR` 为空即走内置 RSS/Atom/JSON 采集；Compose 模板默认设了 `/news`，若希望使用内置在线采集，请在覆盖配置中把 `NEWS_DIR` 设为空字符串 `""`）。
 - **不要挂载宿主源码覆盖 `/app`**：兼容适配模块 `connectors.mjs`、`http-adapters.mjs` 已在镜像构建时烘入 `/app/legacy`（根目录 `app/` 的这两个文件），Compose 模板不挂载任何 `/app` 路径；切勿自行添加任何把宿主源码目录映射到 `/app` 或 `/app/legacy` 的卷挂载，空宿主目录会遮蔽镜像内模块。
 - **安全默认值**：容器以非 root `1000:1000` 运行、只读根文件系统、丢弃全部 capabilities、`no-new-privileges`、内存与 CPU 限额。配置文件里零密钥；如启用可选 `agent-worker`（`--profile agent-worker`），模型密钥 `WB_MODEL_KEY` 只传给独立 worker 进程，不进入主服务环境。公网访问请放在 HTTPS 反向代理之后（建议代理层配置登录限速）。
 
@@ -257,10 +257,10 @@ node apps/api/dist/server.mjs
 
 详细设计见 [docs/security.md](docs/security.md) 与 [plugins/README.md](plugins/README.md)：
 
-- **机主与登录鉴权**：首次使用必须建立唯一机主账号（单机离线引导建号，服务端/容器走部署者验证码 + ≥8 位密码）。会话 Cookie 为 `HttpOnly`、`SameSite=Lax`，非 GET 写请求校验 CSRF 令牌或同源 `Origin`。空库初始化后即强制登录，不存在未登录免密直进业务接口的默认配置。
+- **机主与登录鉴权**：首次使用必须建立唯一机主：单机离线引导可交给 AI 助手自动配置（`agent-setup`，201 响应 `initialpassword` 字段一次性交付登录密码，服务端仅存 `scrypt` 哈希）或本人手动创建；服务端/容器默认走部署者验证码/一次性票据门禁，手动创建密码至少 8 位，`agent-setup` 须携带 `deployerCode` 或有效 `bootstrapTicket`。非单机模式下旧种子仅在显式设置 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 时生效，服务端不读取明文 `WB_INIT_ADMIN_PASSWORD`。所有业务接口都要求有效登录会话或令牌，仅 Windows 单机桌面壳在严格回环握手且未启用口令锁时自动登录；会话 Cookie 为 `HttpOnly`、`SameSite=Lax`，非 GET 写请求校验 CSRF 令牌或同源 `Origin`。
 - **默认仅建议护栏**：外部助手默认只能提交建议卡（`propose`）；「允许直接修改数据」关闭时，服务端 fail-closed 拦截一切直写（含 `--dry-run` 直写预检）并返回 `403 direct_write_disabled`。令牌还按 `agent:read`、`agent:propose`、`agent:apply`、`widget:rw`、`full` 等 scope 独立限权。
 - **项目级隐私隔离与划词守卫**：隔离项目不进入全局 AI 上下文和标准 Agent 读取接口；划词引用在客户端发送前与服务端派发前双重拦截未核实或隔离来源。令牌代表用户身份，请只授权给受信任的本机/个人 Agent 环境并妥善保管。
-- **内置模块按需开，思源冻结**：新闻与每日一知内置于后端、通过设置页模块开关按需启用；思源双向同步在 0.4.0 已冻结下线，`plugins/siyuan-sync/` 仅作存档保留（[plugins/README.md](plugins/README.md)）。
+- **内置模块按需开，思源与外部日历自动同步冻结**：新闻与每日一知内置于后端、通过设置页模块开关按需启用；思源双向同步在 0.4.0 已冻结下线，`plugins/siyuan-sync/` 仅作存档保留；外部日历定时同步同样冻结（调度器返回 `skippedReason: "frozen_in_oss"`，设置页无开关，`/run/wb-sync` 与 `WB_SYNC_FILE` 仅兼容保留且不触发自动同步）。手动导入 Outlook / 飞书 / 系统日历请走「设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）」（`POST /api/workspace/sync-ical`，需 `event.create` 与直写许可，否则 `403 direct_write_disabled`）。详见 [plugins/README.md](plugins/README.md)。
 
 ---
 

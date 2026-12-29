@@ -12,7 +12,7 @@
 - **统一后台调度**：`apps/api/src/jobs/scheduler.ts` 的 `createBackgroundScheduler` 在 API 进程内维护 4 个分组定时器（带单组在飞去重与统一停止清理）：
   - `minute`（60 秒）：规则巡检 `patrol`（可用 `WB_DISABLE_PATROL=1` 停用）、会议提醒与每日一知 tick。
   - `news`（30 秒）：新闻队列 tick（采集入库与 AI 概述分离，见下文模块门控）。
-  - `sync`（5 分钟）：外部日历同步与思源同步检查（思源默认关闭不执行）。
+  - `sync`（5 分钟）：思源同步检查（默认关闭返回 `default_disabled`，不执行）；开源 0.4.0 外部日历定时同步已冻结（调度器固定返回 `executed: false`、`skippedReason: "frozen_in_oss"`，不读取 `WB_SYNC_FILE` 触发自动同步，也不提供设置开关）；手动 `.ics` 导入走设置页 `POST /api/workspace/sync-ical`，不经调度器。
   - `snapshot`（6 小时，配置 `WB_BACKUP_DIR` 或 `WB_SNAPSHOT_DIR` 时启动立即执行一次）：`VACUUM INTO` 一致性快照并保留最新 28 份。
 - **单一助手入口**：网页右侧 `apps/web/src/components/AssistantPanel.tsx` 统一承接对话、引用芯片与建议确认，后端路由在 `apps/api/src/routes/ai.ts`、`workspace-ai.ts` 与 `relay.ts`。模型调用经 Relay 桥（`apps/api/src/ai/relay-bridge.ts`）到外部 worker（`channels/agent-worker/worker.mjs`，协议见 [../channels/agent-worker/README.md](../channels/agent-worker/README.md)）或经本机 Agent 桥接到本地 CLI / OpenAI 兼容端点；只读工具循环在 `apps/api/src/ai/tool-loop.ts`，屏幕上下文按隐私规则组装在 `apps/api/src/ai/context-builder.ts`。
 
@@ -66,6 +66,10 @@ presale-AI-workbench/
 
 思源双向同步在 0.4.0 作为功能冻结并暂时下线：0.4.0 最终界面不渲染思源开关或侧栏状态项，默认调度器对思源同步返回 `default_disabled` 跳过，`deploy/compose.v3.example.yaml` 不注入任何思源同步环境变量且 `scripts/runtime-manifest.mjs --check` 会拒绝带这类变量的 Compose 配置。`plugins/siyuan-sync/` 目录仅作存档保留（后续路线参考），外部笔记同步推荐由用户侧 Agent 调用标准只读接口定时拉取。
 
+### 外部日历同步与手动导入（0.4.0 自动同步冻结）
+
+开源 0.4.0 在 `tickSyncGroup` 中冻结外部日历定时同步：`runExternalCalendarSyncTick` 底层实现仅为后续版本恢复预留，本版调度器不调用它，固定返回 `{ executed: false, skippedReason: 'frozen_in_oss' }`；`deploy/compose.v3.example.yaml` 保留的 `/run/wb-sync` 只读挂载与 `WB_SYNC_FILE=/run/wb-sync/sync.json` 仅作兼容槽位，不会触发自动导入。用户手动导入 Outlook / 飞书 / 系统日历 `.ics` 时，在前端「设置 → 日历与登录密码 → 导入 Outlook / 飞书日历（.ics）」调用 `POST /api/workspace/sync-ical`（`apps/api/src/routes/workspace.ts`，经 `createOwnerStateProjection(...).syncCalendarWithLegacy({ source: 'ical', icalText })`），将事件写为只读外部日程并自动去重；该路由要求账号具备 `event.create` 权限并通过直写凭据闸门（「允许直接修改数据」关闭时返回 `403 direct_write_disabled`）。
+
 ## 主要扩展点（适合外部 PR）
 
 1. **工作流模板与阶段定义**：修改 `packages/shared/src/catalog.ts`（前后端共享）。不要破坏既有模板名与阶段枚举兼容性，并补充 `packages/shared/test/` 单测。
@@ -80,7 +84,7 @@ presale-AI-workbench/
 
 - **单机桌面版（`standalone`，安装版 + 便携 ZIP）**：Cargo feature `standalone-sidecar`（加 `--no-default-features`），配置 `apps/desktop/src-tauri/tauri.standalone.conf.json`，产物选择由 `scripts/desktop-output.mjs` 完成。打包进 `resources/` 的内容包括官方 `node.exe`（`v22.24.0`，工作流核对官方 SHA-256 后下载）、`server.mjs`、`schema.sql`、`web/`、`cli/wb.mjs`、`plugins/mcp-bridge/wb-mcp.mjs` 与 `skills/agent-workbench/`；不打包思源插件或宿主 `app/` 目录。便携 ZIP 入口为 `PersonalWorkbenchStandalone.exe` 配同级 `resources/` 与 `data/`；发版文件名 `workbench-standalone-win-x64-setup.exe` 与 `workbench-standalone-win-x64-portable.zip`。
 - **Windows 轻客户端（`cloud-thin`）**：默认 Cargo feature `cloud-thin`，配置 `apps/desktop/src-tauri/tauri.conf.json`（与单机版不同的 `productName` 与 identifier）。`sidecar.rs` 被 `#[cfg(feature = "standalone-sidecar")]` 门控，故轻客户端不编译 sidecar、不携带任何本地后端/SQLite 资源。发版文件名 `workbench-cloud-win-x64-setup.exe`（NSIS）与 `workbench-cloud-win-x64-portable.exe`。
-- **云服务（`cloud-service`）**：根目录 `Dockerfile` 基于 `node:22-slim`（可由 `WB_BASE_IMAGE` 覆盖），复制 `npm run build` 产出的 `apps/api/dist/server.mjs`、`apps/api/dist/schema.sql`、`apps/web/dist`，以及 `cli/wb.mjs`、`skills/agent-workbench`、`plugins/mcp-bridge/wb-mcp.mjs`、`channels/agent-worker/` 和烘入 `/app/legacy/` 的两个兼容适配文件；镜像内无 Python，内置新闻采集随 `server.mjs` 打包。`deploy/compose.v3.example.yaml` 不挂载 `/app`，只挂可写 `/data`、`/snapshots` 与可选只读 `/news`、`/run/wb-sync`。
+- **云服务（`cloud-service`）**：根目录 `Dockerfile` 基于 `node:22-slim`（可由 `WB_BASE_IMAGE` 覆盖），复制 `npm run build` 产出的 `apps/api/dist/server.mjs`、`apps/api/dist/schema.sql`、`apps/web/dist`，以及 `cli/wb.mjs`、`skills/agent-workbench`、`plugins/mcp-bridge/wb-mcp.mjs`、`channels/agent-worker/` 和烘入 `/app/legacy/` 的两个兼容适配文件；镜像内无 Python，内置新闻采集随 `server.mjs` 打包。`deploy/compose.v3.example.yaml` 不挂载 `/app`，只挂可写 `/data`、`/snapshots` 与可选只读 `/news`、`/run/wb-sync`（后者与 `WB_SYNC_FILE` 在开源 0.4.0 仅为兼容保留位，不触发外部日历自动同步，思源同步也已冻结）。
 - **技能包**：`scripts/build-skill-zip.mjs` 调用 `scripts/lib/skill-bundle.mjs` 按固定 8 项白名单打包（顶层目录 `agent-workbench/`，附带 MCP 薄桥脚本与参考文档），固定 DOS 时间戳可复现构建；本地输出 `build/agent-workbench-skill-v3.zip`，CI 输出 `release-artifacts/agent-workbench-skill-v3.zip`。注意打包器拒绝覆盖已存在文件或写入已生成 `SHA256SUMS.txt` 的冻结目录。
 - **CI 与发布入口**：`.github/workflows/ci.yml` 运行各工作区 typecheck/test/build、脚本测试、版本与清单检查、Compose 配置校验与镜像构建健康检查（并做密钥/私有路径静态检查）。推送 `v*` 标签触发 `.github/workflows/release.yml`：校验标签等于 `package.json` 版本（`0.4.0`）、跑 `node scripts/check-release-inputs.mjs --strict-release` 与 `node scripts/runtime-manifest.mjs --check`；调用可复用桌面工作流 `.github/workflows/build-desktop-exe.yml`（必须与模板 `deploy/github-workflows/build-desktop-exe.yml` 内容完全一致，由 `runtime-manifest.mjs` 强校验）产出上述 4 个桌面文件加 `agent-workbench-skill-v3.zip` 和 `SHA256SUMS.txt`；另用根 `Dockerfile` 构建 `linux/amd64,linux/arm64` 多架构镜像推送 `ghcr.io/<小写仓库名>:<tag>` 与 `:latest`，最后发布 GitHub Release 并经 `deploy/sync-gitee-release.py` 镜像资产到 Gitee。
 

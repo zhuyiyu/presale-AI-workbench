@@ -1,13 +1,13 @@
 # 安全与权限设计说明（0.4.0）
 
-本文对应 0.4.0 服务端 `apps/api` 与桌面壳的真实安全实现。旧版 `app/` 服务的口令文件与旧环境变量鉴权机制不再被 0.4.0 后端读取，请以下文 0.4.0 机主与令牌机制为准配置。漏洞上报渠道见文末，或根目录 [../SECURITY.md](../SECURITY.md)。
+本文对应 0.4.0 服务端 `apps/api` 与桌面壳的真实安全实现。旧版 `app/` 服务的口令文件与旧环境变量鉴权机制不再被 0.4.0 后端读取；仅下文明确列出的 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 作为启动期兼容种子变量保留（服务端启动种子不读取明文 `WB_INIT_ADMIN_PASSWORD`）。请以下文 0.4.0 机主与令牌机制为准配置。漏洞上报渠道见文末，或根目录 [../SECURITY.md](../SECURITY.md)。
 
 ## 1. 机主初始化、会话与登录保护
 
 - **空库强制初始化**：数据库无用户时业务接口未登录一律返回 `401`（`GET /health` 公开用于健康检查），只有完成初始化建号后才能登录使用。任何账号创建后的第二次初始化请求都返回 HTTP 409 `already_initialized`。
-- **Windows 单机桌面版离线建机主**：无需部署者验证码；在引导页创建唯一绑定机主（绑定关系固定在 `__standalone_owner_binding`），密码可选（设置则至少 6 位）。默认不启用口令锁，本机回环自动登录；勾选「重启时需要输入口令解锁」后启用口令锁（`standalone_lock`），重启必须输口令解锁。机主绑定缺失/被停用或出现多个冲突管理员时自动禁用免密登录。
+- **Windows 单机桌面版离线建机主**：引导页支持「交给 AI 助手自动配置」（`agent-setup`，无需部署者验证码，初始密码在 201 响应 `initialpassword` 字段一次性交付，服务端仅存 `scrypt` 哈希）或「我自己手动填写 → 手动创建」（唯一绑定机主，绑定关系固定在 `__standalone_owner_binding`；密码可选，设置则至少 6 位，留空密码则生成本机内部随机凭据并默认本机回环免密）。默认不启用口令锁；勾选「重启时需要输入口令解锁」后启用口令锁（`standalone_lock`），重启必须输口令解锁。机主绑定缺失/被停用或出现多个冲突管理员时自动禁用免密登录。
 - **单机防绕过握手**：桌面壳强制后端 `WB_HOST=127.0.0.1`，并生成互不相同的高随机 `WB_STANDALONE_SECRET` 与 `WB_STANDALONE_CONTROL_SECRET` 供请求头握手；后端启动校验后立即从 `process.env` 删除这些密钥以防子进程继承，且每次启动清空全部旧会话（`clearAllSessions`），使旧 Cookie 无法绕过新口令锁。关闭托盘退出时经 `/api/internal/shutdown` 优雅停机。
-- **云端/容器部署者验证码门禁**：空库首次启动由 `BootstrapDeployerGate`（`apps/api/src/auth/bootstrap.ts`）接管：默认生成 `wbdep_` 随机码，以 `0600` 权限写入 `/data/bootstrap-deployer-code.txt`（日志只输出路径），默认 15 分钟有效（`WB_DEPLOYER_CODE` / `WB_DEPLOYER_CODE_FILE` / `WB_DEPLOYER_CODE_TTL_MS` 可改）。验证时绑定 `instance_id`、防时序攻击比对哈希，签发一次性票据（默认 10 分钟）。在 `BEGIN IMMEDIATE` 事务内复查无用户且无机主后创建唯一 `super_admin`（密码**至少 8 位**），成功后立即消费码与票据并删除验证码文件。空库重启会重生成码并覆盖文件、作废旧票据；兼容旧种子变量 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE`（显式设置时直接建初始管理员，密码文件缺失时写 `0600` 的 `/data/init-admin.txt`，建议优先走验证码引导）。
+- **云端/容器部署者验证码门禁**：空库首次启动由 `BootstrapDeployerGate`（`apps/api/src/auth/bootstrap.ts`）接管：默认生成 `wbdep_` 随机码，以 `0600` 权限写入 `/data/bootstrap-deployer-code.txt`（日志只输出路径、不打印验证码或密码明文），默认 15 分钟有效（`WB_DEPLOYER_CODE` / `WB_DEPLOYER_CODE_FILE` / `WB_DEPLOYER_CODE_TTL_MS` 可改）。验证时绑定 `instance_id`、防时序攻击比对哈希，签发一次性票据（默认 10 分钟）。引导页支持两条入口：交给 AI 助手自动建号（`POST /api/auth/bootstrap/agent-setup`，请求须携带 `deployerCode` 或有效 `bootstrapTicket`，成功 201 响应在 `initialpassword` 字段一次性交付登录密码，服务端仅存 `scrypt` 哈希）或本人手动创建（须先验证部署者取得票据，密码**至少 8 位**）。两条入口都在 `BEGIN IMMEDIATE` 事务内复查无用户且无机主后创建唯一 `super_admin`，成功后立即消费验证码与票据并删除自动生成的验证码文件；空库重启会重生成码、覆盖文件并作废旧票据。兼容旧种子变量 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE`（显式设置任一项非空时直接建初始管理员，密码文件缺失时写 `0600` 的 `/data/init-admin.txt`；服务端启动种子不读取明文 `WB_INIT_ADMIN_PASSWORD`，建议优先走验证码引导）。
 - **密码哈希**：所有口令使用 Node 内置 `scrypt`（`scryptSync` 加随机盐，格式 `scrypt$N$r$p$<salt>$<hash>`）存储，登录用 `timingSafeEqual` 恒定时间比对；服务端不存明文口令。
 - **会话 Cookie**：Cookie 名 `wb_session`，默认有效期 14 天，带 `httpOnly: true`、`sameSite: 'Lax'`、`path: '/'`；当请求经 HTTPS（含反向代理 `X-Forwarded-Proto`）且 Host 非回环地址时带 `Secure`。服务端存储会话与 CSRF 令牌。
 - **CSRF 与跨域**：Cookie 认证的非 `GET`/`HEAD`/`OPTIONS` 请求必须携带匹配会话的 `x-csrf-token` 请求头，或提供与请求源一致的 `Origin` 头。CORS 仅放行 Tauri 桌面壳白名单源（如 `tauri.localhost`），不向任意网页开放跨域读取。
@@ -51,6 +51,6 @@ API 令牌以 `wba_` 开头，通过 `Authorization: Bearer <token>` 使用；�
 
 ## 5. 容器加固、备份安全与漏洞上报
 
-- **Compose 最小权限与只读约束**：容器以非 root `1000:1000` 运行，根文件系统 `read_only: true`，`cap_drop: [ALL]`、`no-new-privileges:true`，内存上限 `480m`、CPU `0.85`、`pids_limit: 96`，`/tmp` 为 32 MB `noexec,nosuid` tmpfs。持久化仅挂 `/data` 与 `/snapshots` 命名卷；`/news` 与 `/run/wb-sync` 为只读输入；`/app` 与 `/app/legacy` 不挂宿主源码，防止宿主空目录遮蔽或篡改镜像内代码。`deploy/compose.v3.example.yaml` 不传递任何思源同步凭据环境变量（思源同步 0.4.0 冻结下线）。
+- **Compose 最小权限与只读约束**：容器以非 root `1000:1000` 运行，根文件系统 `read_only: true`，`cap_drop: [ALL]`、`no-new-privileges:true`，内存上限 `480m`、CPU `0.85`、`pids_limit: 96`，`/tmp` 为 32 MB `noexec,nosuid` tmpfs。持久化仅挂 `/data` 与 `/snapshots` 命名卷；`/news` 与 `/run/wb-sync` 为只读输入；`/app` 与 `/app/legacy` 不挂宿主源码，防止宿主空目录遮蔽或篡改镜像内代码。`deploy/compose.v3.example.yaml` 不传递任何思源同步凭据环境变量（思源同步 0.4.0 冻结下线）；开源 0.4.0 外部日历定时同步也已冻结（调度器固定返回 `executed: false`、`skippedReason: "frozen_in_oss"`），`/run/wb-sync` 与 `WB_SYNC_FILE` 仅作兼容保留位，不会触发自动导入。手动 `.ics` 导入走 `POST /api/workspace/sync-ical`，要求有效登录会话或令牌、`event.create` 权限及直写许可（「允许直接修改数据」关闭时返回 `403 direct_write_disabled`），导入事件为只读外部日程并自动去重。
 - **备份与敏感文件**：`VACUUM INTO` 快照目录权限 `0700`、快照文件 `0600`，备份介质含全部客户与项目明文数据，请同等密级保管，勿上传公开网盘或公开仓库。`.env`、`init-admin.txt`、`bootstrap-deployer-code.txt`、`*.sqlite` 与令牌文件均已在 `.gitignore` 忽略范围或属本地私密文件，切勿提交。
-- **漏洞私密上报**：请勿在公开 Issue、Discussion 或 PR 中披露未修复的安全漏洞。请通过 GitHub **Private Vulnerability Reporting**（[新建私密安全公告](https://github.com/zhuyiyu/presale-AI-workbench/security/advisories/new)）提交，并按 [../SECURITY.md](../SECURITY.md) 附受影响模块、最小复现步骤与影响范围（PoC 用虚构脱敏数据）。注：`SECURITY.md` 中面向旧版 0.3.x 的个别环境变量示例以本文 0.4.0 机制为准。
+- **漏洞私密上报**：请勿在公开 Issue、Discussion 或 PR 中披露未修复的安全漏洞。请通过 GitHub **Private Vulnerability Reporting**（[新建私密安全公告](https://github.com/zhuyiyu/presale-AI-workbench/security/advisories/new)）提交，并按 [../SECURITY.md](../SECURITY.md) 附受影响模块、最小复现步骤与影响范围（PoC 用虚构脱敏数据）。
