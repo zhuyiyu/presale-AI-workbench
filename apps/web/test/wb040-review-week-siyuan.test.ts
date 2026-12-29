@@ -270,7 +270,8 @@ test('SIYUAN-0.4.0: frontend removes SiYuan sync settings/status entry while kee
   assert.ok(appSrc.includes('healthMeta.snapshot.label'), 'sidebar health status should still render snapshot label');
   assert.ok(settingsSrc.includes('data-module-row="learning"'), 'daily learning switch must remain');
   assert.ok(settingsSrc.includes('data-module-row="news"'), 'news switch must remain');
-  assert.ok(settingsSrc.includes('calendarSync'), 'calendar sync switch must remain');
+  assert.equal(settingsSrc.includes('calendarSync'), false, 'external calendar sync switch is frozen in OSS 0.4.0');
+  assert.ok(settingsSrc.includes('/api/workspace/sync-ical'), 'manual .ics import must remain');
   assert.ok(settingsSrc.includes('显示每日一知'));
   assert.ok(settingsSrc.includes('显示新闻'));
 });

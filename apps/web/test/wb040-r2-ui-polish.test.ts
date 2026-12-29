@@ -21,11 +21,12 @@ const assertNoInlineStyle = (src: string, label: string) => {
   assert.ok(!/\bstyle\s*=/.test(src), `${label} must not contain inline style=`);
 };
 
-test('R2-UI-01: settings calendar sync copy reflects server-mounted sync file only and keeps calendarSync switch', () => {
+test('R2-UI-01: settings hides external calendar sync switch in OSS 0.4.0 and keeps manual .ics import', () => {
   const src = readWeb('views/SettingsView.tsx');
-  assert.ok(!src.includes('外部日历定时同步'), 'must remove misleading 外部日历定时同步 label');
-  assert.ok(!src.includes('iCal / 飞书'), 'must remove iCal / 飞书 subscription wording');
-  for (const text of ['服务端日历文件同步', '读取服务端挂载的同步文件（只读），暂不支持订阅链接。', 'plugins.calendarSync', 'calendarSync']) {
+  for (const forbidden of ['外部日历定时同步', 'iCal / 飞书', '服务端日历文件同步', 'plugins.calendarSync', 'calendarSync']) {
+    assert.ok(!src.includes(forbidden), `SettingsView must hide ${forbidden}`);
+  }
+  for (const text of ['日历与登录密码', '/api/workspace/sync-ical', '导入 Outlook / 飞书日历（.ics）']) {
     assert.ok(src.includes(text), `SettingsView missing ${text}`);
   }
   assertNoInlineStyle(src, 'SettingsView');

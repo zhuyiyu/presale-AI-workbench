@@ -618,16 +618,20 @@ test('Q4 scheduler: default sync skips SiYuan while calendar sync continues; exp
     const skippedSiyuan = sync.siyuan as { executed: boolean; skippedReason?: string };
     assert.equal(skippedSiyuan.executed, false);
     assert.equal(skippedSiyuan.skippedReason, 'default_disabled');
-    const calendar = sync.calendar as { executed: boolean; imported: number };
-    assert.equal(calendar.executed, true);
-    assert.equal(calendar.imported, 1);
-    const eventRow = db.prepare('SELECT title, source FROM events WHERE owner_id = ?').get(owner.id) as { title: string; source: string };
-    assert.equal(eventRow.title, '日历同步保留');
-    assert.equal(eventRow.source, 'ical');
+    const calendar = sync.calendar as { executed: boolean; skippedReason?: string };
+    assert.equal(calendar.executed, false);
+    assert.equal(calendar.skippedReason, 'frozen_in_oss');
+    const eventCount = db.prepare('SELECT COUNT(*) AS cnt FROM events WHERE owner_id = ?').get(owner.id) as { cnt: number };
+    assert.equal(eventCount.cnt, 0);
 
     const optInRun = await schedulerOptIn.runTickNow('sync');
     const optInSync = optInRun.results.sync as Record<string, unknown>;
     assert.ok(optInSync.siyuan && typeof optInSync.siyuan === 'object');
+    const optInCalendar = optInSync.calendar as { executed: boolean; skippedReason?: string };
+    assert.equal(optInCalendar.executed, false);
+    assert.equal(optInCalendar.skippedReason, 'frozen_in_oss');
+    const eventCountAfter = db.prepare('SELECT COUNT(*) AS cnt FROM events WHERE owner_id = ?').get(owner.id) as { cnt: number };
+    assert.equal(eventCountAfter.cnt, 0);
   } finally {
     scheduler.stop();
     schedulerOptIn.stop();

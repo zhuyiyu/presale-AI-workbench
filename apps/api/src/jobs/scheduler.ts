@@ -1679,16 +1679,8 @@ export function createBackgroundScheduler(
     } else {
       results.siyuan = { executed: false, skippedReason: 'default_disabled' };
     }
-    try {
-      results.calendar = await runExternalCalendarSyncTick({
-        db,
-        sseHub,
-        env,
-        legacyAppDir: options.legacyAppDir,
-      });
-    } catch (err) {
-      results.calendarError = truncateText(err instanceof Error ? err.message : 'failed', 160);
-    }
+    // 开源 0.4.0 冻结外部日历定时同步：保留 runExternalCalendarSyncTick 底层实现供后续版本恢复，但本版调度不触发且不提供启用开关。
+    results.calendar = { executed: false, skippedReason: 'frozen_in_oss' };
     return results;
   }
 

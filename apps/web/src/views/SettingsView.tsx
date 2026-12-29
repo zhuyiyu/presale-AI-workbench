@@ -3832,33 +3832,12 @@ export function SettingsView() {
         ) : null}
       </section>
 
-      {/* V3 addition: 日历同步与登录密码 */}
+      {/* V3 addition: 日历与登录密码 */}
       <section className="card card-pad settings-card">
         <div className="settings-card-head">
           <div>
-            <h2>日历同步与登录密码</h2>
+            <h2>日历与登录密码</h2>
           </div>
-        </div>
-
-        <div className="settings-v22-row">
-          <div>
-            <div className="settings-v22-label">服务端日历文件同步</div>
-            <div className="muted small">
-              读取服务端挂载的同步文件（只读），暂不支持订阅链接。
-            </div>
-          </div>
-          <IosSwitch
-            checked={Boolean(plugins.calendarSync)}
-            ariaLabel="服务端日历文件同步"
-            statusText={Boolean(plugins.calendarSync) ? '已启用' : '已停用'}
-            onChange={(checked) =>
-              void saveSettingImmediately(
-                'plugins',
-                { ...plugins, calendarSync: checked },
-                '日历同步设置'
-              )
-            }
-          />
         </div>
 
         {standaloneDesktop ? (
