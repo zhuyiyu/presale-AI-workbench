@@ -1163,7 +1163,9 @@
 }
 
 /* Semantic Settings Groups, Desktop Close Modal & Simplified Widget Guide */
-.settings-group-nav { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 6px; padding: 8px 10px; margin-bottom: 4px; background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; scrollbar-width: thin; }
+.settings-group-nav-wrap { position: sticky; top: 0; z-index: 12; margin-bottom: 4px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-card); overflow: hidden; }
+.settings-group-nav { display: flex; align-items: center; gap: 6px; padding: 8px 10px; overflow-x: auto; scrollbar-width: none; }
+.settings-group-nav::-webkit-scrollbar { display: none; }
 .settings-group-nav-btn { flex: 0 0 auto; padding: 6px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--ink-secondary); font-size: 12.5px; font-weight: 600; line-height: 1.3; white-space: nowrap; cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease; }
 .settings-group-nav-btn:hover { background: var(--surface-canvas-alt); color: var(--ink-primary); }
 .settings-group-nav-btn.is-active { background: var(--ink); color: var(--surface-card); border-color: var(--ink); }
@@ -1189,7 +1191,22 @@
 .widget-unconnected-title { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
 .widget-unconnected-desc { margin: 0; max-width: 260px; line-height: 1.6; }
 .widget-unconnected-actions { margin-top: 4px; }
+@media (max-width: 760px) {
+  .settings-group-nav-wrap::after {
+    content: '';
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    bottom: 1px;
+    width: 30px;
+    pointer-events: none;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, var(--surface-card) 82%);
+  }
+  .settings-group-nav {
+    padding-right: 26px;
+  }
+}
 @media (max-width: 540px) {
-  .settings-group-nav { padding: 6px 8px; }
+  .settings-group-nav { padding: 6px 26px 6px 8px; }
   .settings-select-sm { width: 100%; min-width: 0; }
 }

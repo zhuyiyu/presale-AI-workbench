@@ -4760,7 +4760,7 @@ svg .review-bar-added.is-zero {
 @media (max-width: 540px) {
   .composer-box .composer-keyboard-hint { padding: 0 8px 5px; font-size: 10px; }
 }
-@media (pointer: coarse) {
+@media (max-width: 760px), (pointer: coarse) {
   .composer-box .composer-keyboard-hint { display: none; }
 }
 

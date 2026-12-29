@@ -2568,19 +2568,21 @@ export function SettingsView() {
 
   return (
     <div className="settings-page">
-      <nav className="settings-group-nav" aria-label="设置分区导航">
-        {SETTINGS_SECTIONS.map((sec) => (
-          <button
-            key={sec.id}
-            type="button"
-            className={`settings-group-nav-btn${activeSection === sec.id ? ' is-active' : ''}`}
-            aria-current={activeSection === sec.id ? 'true' : undefined}
-            onClick={() => scrollToSettingsSection(sec.id)}
-          >
-            {sec.label}
-          </button>
-        ))}
-      </nav>
+      <div className="settings-group-nav-wrap">
+        <nav className="settings-group-nav" aria-label="设置分区导航">
+          {SETTINGS_SECTIONS.map((sec) => (
+            <button
+              key={sec.id}
+              type="button"
+              className={`settings-group-nav-btn${activeSection === sec.id ? ' is-active' : ''}`}
+              aria-current={activeSection === sec.id ? 'true' : undefined}
+              onClick={() => scrollToSettingsSection(sec.id)}
+            >
+              {sec.label}
+            </button>
+          ))}
+        </nav>
+      </div>
 
       {/* 1. AI 助手与模型 */}
       <section className="settings-group" id="settings-group-ai" data-settings-group="ai">

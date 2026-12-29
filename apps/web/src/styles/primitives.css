@@ -392,7 +392,7 @@
   max-width: 560px;
   max-height: 88vh;
   overflow-y: auto;
-  background: var(--surface-card);
+  background: var(--surface-canvas);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   padding: 20px;
@@ -407,11 +407,12 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding: 0;
 }
 
 .modal-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 12px;
@@ -420,14 +421,26 @@
   flex-shrink: 0;
 }
 
+.modal-card:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-head {
+  padding: 15px 20px 13px;
+  margin: -20px -20px 16px;
+  background: var(--surface-card);
+}
+
+.modal-card-flex:not(.v31-shutdown-modal):not(.v31-capture-modal) > .modal-head {
+  margin: 0;
+}
+
 .modal-head .muted {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
 }
 
 .modal-title {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
   line-height: 1.35;
 }
 
@@ -444,7 +457,8 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 2px;
+  padding: 16px 20px;
+  background: var(--surface-canvas);
 }
 
 .form-grid {
@@ -463,30 +477,6 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-}
-
-@media (max-width: 540px) {
-  .modal-backdrop {
-    padding: 10px;
-  }
-
-  .modal-card {
-    padding: 16px;
-    max-height: 92vh;
-  }
-
-  .modal-foot {
-    flex-wrap: wrap;
-  }
-
-  .modal-foot .btn {
-    min-height: 36px;
-  }
-
-  .form-row-2,
-  .form-row-3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .field-label {
@@ -513,6 +503,68 @@
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.modal-card:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-foot {
+  margin: 16px -20px -20px;
+  padding: 12px 20px;
+  background: var(--surface-card);
+}
+
+.modal-card-flex:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-foot {
+  margin: 0;
+}
+
+@media (max-width: 540px) {
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal-card {
+    padding: 16px;
+    max-height: 92vh;
+  }
+
+  .modal-card-flex,
+  .modal-card.v31-shutdown-modal,
+  .modal-card.v31-capture-modal {
+    padding: 0;
+  }
+
+  .modal-card:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-head {
+    margin: -16px -16px 14px;
+    padding: 13px 16px 11px;
+  }
+
+  .modal-card-flex:not(.v31-shutdown-modal):not(.v31-capture-modal) > .modal-head {
+    margin: 0;
+  }
+
+  .modal-body {
+    padding: 14px 16px;
+  }
+
+  .modal-foot {
+    flex-wrap: wrap;
+  }
+
+  .modal-card:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-foot {
+    margin: 14px -16px -16px;
+    padding: 11px 16px;
+  }
+
+  .modal-card-flex:not(.v31-shutdown-modal):not(.v31-capture-modal) .modal-foot {
+    margin: 0;
+  }
+
+  .modal-foot .btn {
+    min-height: 36px;
+  }
+
+  .form-row-2,
+  .form-row-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .modal-foot-split {
