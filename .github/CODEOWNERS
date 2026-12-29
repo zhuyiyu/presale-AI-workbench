@@ -1,5 +1,5 @@
 # 保护安全边界、统一动作契约、CLI/Skill 同步与发版流水线。
-# 其余区域（如 plugins/、docs/、catalog.js）同样由仓库维护者审阅合入，
+# 其余区域（如 plugins/、docs/、packages/shared/src/catalog.ts）同样由仓库维护者审阅合入，
 # 这里仅明确必须经 Code Owner 强制复核的敏感路径。
 
 /.github/CODEOWNERS       @zhuyiyu
@@ -7,8 +7,10 @@
 /deploy/                  @zhuyiyu
 /SECURITY.md              @zhuyiyu
 
-/app/server.mjs           @zhuyiyu
-/app/actions.mjs          @zhuyiyu
-/app/relay.mjs            @zhuyiyu
+/apps/api/src/auth/       @zhuyiyu
+/apps/api/src/actions/    @zhuyiyu
+/apps/api/src/routes/relay.ts @zhuyiyu
+/apps/api/src/ai/         @zhuyiyu
+/packages/shared/src/rbac/permissions.ts @zhuyiyu
 /cli/wb.mjs               @zhuyiyu
-/skills/presale-ai-workbench/scripts/wb.mjs @zhuyiyu
+/skills/agent-workbench/scripts/wb.mjs @zhuyiyu

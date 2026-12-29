@@ -8,8 +8,8 @@ body:
     attributes:
       label: "内容类别"
       options:
-        - "项目工作流模板（app/public/catalog.js）"
-        - "每日一知公共知识源样例"
+        - "项目工作流模板（packages/shared/src/catalog.ts）"
+        - "每日一知内容或来源示例"
         - "文档 / 双语翻译"
         - "桌面客户端真机实测（如 WorkBuddy 上传界面）"
     validations:
