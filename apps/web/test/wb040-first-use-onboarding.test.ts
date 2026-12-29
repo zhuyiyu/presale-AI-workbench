@@ -93,7 +93,8 @@ test('FIRST-01..06 onboarding/pairing UI renders restrained Chinese cards withou
   const cloudHtml = renderToStaticMarkup(React.createElement(FirstUseOnboarding, { status: cloudStatus, onCompleted: () => {}, onGoLogin: () => {} }));
   for (const text of ['部署者验证码', '验证部署者', '取消']) assert.ok(cloudHtml.includes(text), text);
   const standaloneHtml = renderToStaticMarkup(React.createElement(FirstUseOnboarding, { status: standaloneStatus, onCompleted: () => {}, onGoLogin: () => {} }));
-  for (const text of ['亲自创建机主账号', '让助手协助填写', '口令仍由本人输入', '每日一知', '新闻']) assert.ok(standaloneHtml.includes(text), text);
+  for (const text of ['交给 AI 助手自动配置', '含账号与密码', '我自己手动填写', '手动创建', '每日一知', '新闻']) assert.ok(standaloneHtml.includes(text), text);
+  assert.equal(standaloneHtml.includes('让助手协助填写'), false);
   const recoveryHtml = renderToStaticMarkup(React.createElement(FirstUseOnboarding, { status: { ...standaloneStatus, needsBootstrap: false, state: 'ambiguous_owner', recoveryHint: '检测到多个活跃管理员，请先在本地用密码登录确认机主身份', deployerVerificationRequired: false, canAssistNonSecretSteps: false }, onCompleted: () => {}, onGoLogin: () => {} }));
   assert.ok(recoveryHtml.includes('检测到多个活跃管理员'));
   assert.equal(recoveryHtml.includes('data-action="create-owner"'), false);

@@ -40,22 +40,24 @@ test('AGENT-UI status check evaluation and clipboard helper', async () => {
   assert.deepEqual([ok, written], [true, '复制这段提示词']);
 });
 
-test('AGENT-UI FirstUseOnboarding recommends full agent setup, keeps manual/assist/login entries, zero inline style', () => {
+test('AGENT-UI FirstUseOnboarding renders clean two-choice layout, zero third assist option, zero inline style', () => {
   const render = (status: BootstrapStatusResponse) =>
     renderToStaticMarkup(React.createElement(FirstUseOnboarding, { status, onCompleted: () => {}, onGoLogin: () => {} }));
   const standalone = render(standaloneStatus);
   for (const token of [
-    '让我的 AI 助手完成全部配置', '一键复制提示词', '助手已完成，检查状态并去登录', '我自己手动填写创建',
-    '亲自创建机主账号', '让助手协助填写', 'data-action="copy-agent-prompt"', 'data-action="agent-check-status"',
-    'data-action="manual"', 'data-action="assisted"', 'agent-setup',
+    '交给 AI 助手自动配置', '含账号与密码', '一键复制提示词', '助手已完成，去登录', '我自己手动填写', '手动创建',
+    '复制提示词', '发给助手执行', '回来登录', 'data-action="copy-agent-prompt"', 'data-action="agent-check-status"',
+    'data-action="manual"', 'agent-setup', '已有账号，直接登录',
   ]) assert.ok(standalone.includes(token), `standalone missing ${token}`);
+  assert.equal(standalone.includes('让助手协助填写'), false, 'must not render 3rd assist option on choose screen');
+  assert.equal(standalone.includes('data-action="assisted"'), false, 'must not render 3rd assist button on choose screen');
 
   const cloud = render(cloudStatus);
-  for (const token of ['部署者验证码', '验证部署者', '取消', '让我的 AI 助手完成全部配置', '一键复制提示词', 'deployerCode', 'data-action="agent-check-status"']) {
+  for (const token of ['部署者验证码', '验证部署者', '取消', '交给 AI 助手自动配置', '一键复制提示词', 'deployerCode', 'data-action="agent-check-status"', '先在下方填入部署者验证码']) {
     assert.ok(cloud.includes(token), `cloud missing ${token}`);
   }
   const cloudChoose = render({ ...cloudStatus, deployerVerificationRequired: false });
-  for (const token of ['让我的 AI 助手完成全部配置', '我自己手动填写创建', '一键复制提示词']) assert.ok(cloudChoose.includes(token));
+  for (const token of ['交给 AI 助手自动配置', '我自己手动填写', '一键复制提示词']) assert.ok(cloudChoose.includes(token));
   assert.equal([standalone, cloud, cloudChoose].some((html) => html.includes('style=')), false);
 
   const componentSrc = readFileSync(resolve(SRC, 'components/FirstUseOnboarding.tsx'), 'utf8');

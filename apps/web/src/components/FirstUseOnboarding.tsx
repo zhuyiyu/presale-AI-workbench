@@ -92,21 +92,36 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   });
   const agentSetupCard = (
     <section className="onboarding-agent-hero" aria-labelledby="agent-setup-title">
-      <div className="onboarding-hero-head">
-        <span className="onboarding-badge">推荐</span>
-        <h2 id="agent-setup-title" className="onboarding-section-title">让我的 AI 助手完成全部配置</h2>
+      <div className="onboarding-hero-top">
+        <div className="onboarding-hero-head">
+          <span className="onboarding-badge">推荐</span>
+          <h2 id="agent-setup-title" className="onboarding-section-title">交给 AI 助手自动配置</h2>
+          <span className="onboarding-tag">含账号与密码</span>
+        </div>
+        <p className="onboarding-muted">复制发给你的助手，建好后会把账号和密码告诉你。</p>
       </div>
-      <p className="onboarding-muted">只需把下面这段提示词复制发给你的 AI 助手，它会自动创建机主账号和登录密码、完成基础配置，并把登录地址、用户名和密码汇报给你。</p>
+      <ol className="onboarding-steps" aria-label="配置步骤">
+        <li className="onboarding-step is-active"><span className="onboarding-step-num">1</span>复制提示词</li>
+        <li className="onboarding-step"><span className="onboarding-step-num">2</span>发给助手执行</li>
+        <li className="onboarding-step"><span className="onboarding-step-num">3</span>回来登录</li>
+      </ol>
       {flow.mode === 'cloud' ? (
-        <p className="onboarding-muted">云端安全提示：请把一次性部署者验证码一并告知助手（在下方输入框填入后，上方提示词会自动带入），助手凭它才能完成建号。</p>
+        <p className="onboarding-cloud-tip">先在下方填入部署者验证码，提示词会自动带上。</p>
       ) : null}
-      <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
+      <div className="onboarding-prompt-shell">
+        <div className="onboarding-prompt-bar">
+          <span className="onboarding-prompt-dot" aria-hidden="true" />
+          <code className="onboarding-prompt-endpoint">POST /api/auth/bootstrap/agent-setup</code>
+          <span className="onboarding-prompt-hint">{copied ? '已复制' : '可滚动查看'}</span>
+        </div>
+        <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
+      </div>
       <div className="onboarding-btn-row">
-        <button type="button" className="login-btn onboarding-btn-accent" data-action="copy-agent-prompt" onClick={() => void handleCopyAgentPrompt()}>
+        <button type="button" className={`login-btn onboarding-btn-accent${copied ? ' is-copied' : ''}`} data-action="copy-agent-prompt" onClick={() => void handleCopyAgentPrompt()}>
           {copied ? '已复制，去发给助手' : '一键复制提示词'}
         </button>
         <button type="button" className="btn onboarding-btn-outline" data-action="agent-check-status" disabled={busy} onClick={handleCheckAgentSetup}>
-          {busy ? '正在检查…' : '助手已完成，检查状态并去登录'}
+          {busy ? '正在检查…' : '助手已完成，去登录'}
         </button>
       </div>
       {agentCheck ? (
@@ -118,10 +133,16 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const wrap = (content: React.ReactNode) => (
     <main className="login-shell onboarding-shell">
       <section className="login-card onboarding-card-shell" aria-labelledby="onboarding-title">
-        <div className="login-brand-row">
-          <span className="brand-mark" aria-hidden="true"><BrandLogoIcon /></span>
-          <div><h1 id="onboarding-title" className="login-title">个人工作台</h1></div>
-        </div>
+        <header className="login-brand-row onboarding-brand-header">
+          <div className="onboarding-brand-left">
+            <span className="brand-mark" aria-hidden="true"><BrandLogoIcon /></span>
+            <div>
+              <h1 id="onboarding-title" className="login-title">个人工作台</h1>
+              <p className="onboarding-subtitle">首次使用 · 初始化机主账号</p>
+            </div>
+          </div>
+          <span className="onboarding-mode-pill">{flow.mode === 'cloud' ? '云端模式' : '单机模式'}</span>
+        </header>
         {content}
       </section>
     </main>
@@ -159,13 +180,14 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
     return wrap(
       <div className="login-form onboarding-stack">
         {agentSetupCard}
-        <div className="onboarding-divider"><span>或先验证部署者后手动创建</span></div>
-        <p className="muted small">这是第一次使用当前云端工作台。请先输入部署者提供的一次性验证码，验证通过后才能创建机主账号。</p>
-        <form className="login-form" onSubmit={(e) => { e.preventDefault(); handleVerifyDeployer(); }} noValidate>
-          {field('onboarding-deployer-code', '部署者验证码', <input id="onboarding-deployer-code" className="input" type="text" value={flow.deployerCode} onChange={(e) => setFlow((prev) => ({ ...prev, deployerCode: e.target.value }))} placeholder="请输入部署者验证码" autoComplete="off" autoFocus />)}
+        <div className="onboarding-divider"><span>或验证部署者后手动创建</span></div>
+        <form className="login-form onboarding-deployer-form" onSubmit={(e) => { e.preventDefault(); handleVerifyDeployer(); }} noValidate>
+          {field('onboarding-deployer-code', '部署者验证码', <input id="onboarding-deployer-code" className="input" type="text" value={flow.deployerCode} onChange={(e) => setFlow((prev) => ({ ...prev, deployerCode: e.target.value }))} placeholder="输入部署者提供的一次性验证码" autoComplete="off" autoFocus />)}
           {errorBox}
-          <button type="submit" className="login-btn" disabled={busy} data-action="verify-deployer">{busy ? '正在验证…' : '验证部署者'}</button>
-          {ghost('取消', 'cancel-deployer', () => void handleCancelToStart())}
+          <button type="submit" className="login-btn onboarding-btn-accent" disabled={busy} data-action="verify-deployer">{busy ? '正在验证…' : '验证部署者'}</button>
+          <div className="onboarding-footer-links">
+            {ghost('取消', 'cancel-deployer', () => void handleCancelToStart())}
+          </div>
         </form>
       </div>
     );
@@ -173,17 +195,17 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   if (flow.step === 'choose') {
     return wrap(
       <div className="login-form onboarding-stack">
-        <p className="onboarding-lead">欢迎使用个人工作台。你可以让 AI 助手一键完成全部初始化，也可以自己手动填写创建。每日一知和新闻默认关闭，进入工作台后可在设置里按需开启。</p>
-        {flow.mode === 'cloud' ? <p className="onboarding-verified" data-deployer-verified="true">部署者验证已通过，可以直接让助手建号或本人手动创建。</p> : null}
+        {flow.mode === 'cloud' ? <p className="onboarding-verified" data-deployer-verified="true">部署者已验证，请选择初始化方式。</p> : null}
         {errorBox}
         {agentSetupCard}
-        <div className="onboarding-divider"><span>更多方式</span></div>
-        <section className="onboarding-manual-box" aria-label="我自己手动填写创建">
-          <strong className="onboarding-manual-title">我自己手动填写创建</strong>
-          <span className="onboarding-muted">亲自填写用户名与登录密码，所有凭据只在本页输入。</span>
-          <button type="button" className="btn onboarding-btn-outline" data-action="manual" onClick={() => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }}>亲自创建机主账号</button>
+        <div className="onboarding-divider"><span>或</span></div>
+        <section className="onboarding-manual-box" aria-label="我自己手动填写">
+          <div className="onboarding-manual-copy">
+            <strong className="onboarding-manual-title">我自己手动填写</strong>
+            <span className="onboarding-muted">在本页输入用户名和密码，每日一知和新闻默认关闭。</span>
+          </div>
+          <button type="button" className="btn onboarding-btn-outline onboarding-manual-btn" data-action="manual" onClick={() => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }}>手动创建</button>
         </section>
-        <button type="button" className="btn btn-ghost onboarding-assist-link" data-action="assisted" onClick={() => { setError(''); setFlow((prev) => startAssistFromChoose(prev)); }}>让助手协助填写（口令仍由本人输入）</button>
         <div className="onboarding-footer-links">
           {flow.mode === 'cloud' ? ghost('取消验证', 'cancel-to-start', () => void handleCancelToStart()) : null}
           {ghost('已有账号，直接登录', 'go-login', () => void handleCancelAndLogin(), false)}
