@@ -2705,7 +2705,9 @@ export function AssistantPanel() {
                 data-quote-protection={quoteChip.kind === 'verified' ? undefined : quoteChip.kind}
                 title={quoteChip.kind === 'verified' ? quoteChip.text : undefined}
               >
-                {quoteChip.kind === 'verified' ? `引用：${quoteChip.text.slice(0, 14)}` : quoteChip.kind === 'unverified' ? QUOTE_SOURCE_UNVERIFIED_NOTICE : '引用已受保护'}
+                <span className="awareness-quote-text">
+                  {quoteChip.kind === 'verified' ? `引用：${quoteChip.text.slice(0, 14)}` : quoteChip.kind === 'unverified' ? QUOTE_SOURCE_UNVERIFIED_NOTICE : '引用已受保护'}
+                </span>
                 {quoteChip.kind === 'verified' && quoteChip.source ? (
                   <span className="awareness-quote-source">{`${quoteChip.source.entityType}:${quoteChip.source.entityId}@${quoteChip.source.version}#${quoteChip.source.field}`}</span>
                 ) : null}
@@ -2927,6 +2929,7 @@ export function AssistantPanel() {
               )}
             </div>
           </div>
+          <div className="composer-keyboard-hint" aria-hidden="true">Enter 发送 · Shift+Enter 换行</div>
             </>
           ) : (
             <div className="muted small">

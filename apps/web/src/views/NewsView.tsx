@@ -119,6 +119,18 @@ export function NewsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  useEffect(() => {
+    if (!vaultModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeVaultModal();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [vaultModalOpen]);
+
   const updateState = async (
     id: string,
     patch: { read?: boolean; favorite?: boolean; later?: boolean; notes?: string },
@@ -545,7 +557,14 @@ export function NewsView() {
         </section>
 
         {vaultModalOpen ? (
-          <VaultDraftModal draft={vaultDraft} notice={vaultNotice} saving={vaultSaving} loading={vaultLoading} error={vaultError} onConfirm={() => void confirmVault(item.id)} onCancel={closeVaultModal} />
+          <div
+            className="news-vault-modal-host"
+            onMouseDown={(e) => {
+              if (e.target instanceof HTMLElement && e.target.classList.contains('news-modal-backdrop')) closeVaultModal();
+            }}
+          >
+            <VaultDraftModal draft={vaultDraft} notice={vaultNotice} saving={vaultSaving} loading={vaultLoading} error={vaultError} onConfirm={() => void confirmVault(item.id)} onCancel={closeVaultModal} />
+          </div>
         ) : null}
       </div>
     );

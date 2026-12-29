@@ -516,7 +516,7 @@ function WorkbenchShell() {
         <DailyShutdownModal key={`${accountGeneration}:daily_shutdown`} onClose={() => setGlobalModal(null)} />
       ) : null}
 
-      {/* Global mouse-selection 问 AI toolbar (e798), shared with Ctrl/⌘+I */}
+      {/* Global mouse-selection 问 AI toolbar, shared with Ctrl/⌘+I */}
       <SelectionQuoteToolbar />
 
       {/* Floating Toast */}

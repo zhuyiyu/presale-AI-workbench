@@ -318,7 +318,7 @@ export function AppsView() {
                     className="input"
                     value={draft.name}
                     onChange={(e) => patchDraft({ name: e.target.value })}
-                    placeholder="如：思源笔记"
+                    placeholder="如：本地文档整理"
                     maxLength={80}
                     required
                     autoFocus

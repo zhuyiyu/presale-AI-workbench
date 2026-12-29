@@ -1046,7 +1046,7 @@ export function createAiRoutes(options: {
           });
         }
       };
-      // wb-040 异步派发前复核：严禁回退旧主体；刷新成功后依次重验聊天权限、目标作用域与划词来源。
+      // 异步派发前复核：严禁回退旧主体；刷新成功后依次重验聊天权限、目标作用域与划词来源。
       let dispatchActor: Actor | null = null;
       try {
         dispatchActor = refreshActorFromDb(db, actor, params.sessionId);
@@ -1209,7 +1209,7 @@ export function createAiRoutes(options: {
     }
   }
 
-  // wb-040 隔离来源保护分支：只允许固定回复与必要状态落盘，绝不写选文/提问/附件名与内容。
+  // 隔离来源保护分支：只允许固定回复与必要状态落盘，绝不写选文/提问/附件名与内容。
   function writeIsolatedQuoteNotice(actorId: string, scopeId: string, notice: string) {
     const ts = nowIso();
     const run = db
@@ -1300,7 +1300,7 @@ export function createAiRoutes(options: {
       return c.json({ ok: false, code: 'validation_error', error: '请输入内容或添加附件' }, 400);
     }
 
-    // wb-040 划词来源守卫：带选文请求严格先验目标作用域，再验来源；保护分支在附件、配额、通道与派发前结束。
+    // 划词来源守卫：带选文请求严格先验目标作用域，再验来源；保护分支在附件、配额、通道与派发前结束。
     const hasSelectedQuote =
       typeof d.uiContext?.selectedQuote === 'string' && d.uiContext.selectedQuote.trim().length > 0;
     if (hasSelectedQuote && d.scopeId.startsWith('project:')) {
