@@ -45,6 +45,39 @@ function isoToLocalYmd(raw: string): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+function readFocusPinnedIds(raw: string, ymd: string): Set<string> {
+  const ids = new Set<string>();
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return ids; }
+  if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { return ids; } }
+  const collect = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      const obj = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null;
+      const id = typeof item === 'string' ? item.trim()
+        : obj && typeof obj.taskId === 'string' ? obj.taskId.trim()
+          : obj && typeof obj.task_id === 'string' ? obj.task_id.trim()
+            : obj && typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (id) ids.add(id);
+    }
+  };
+  if (Array.isArray(parsed)) {
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const obj = entry as Record<string, unknown>;
+      if (obj.date === ymd) { collect(obj.items); collect(obj.pinned); }
+    }
+  } else if (parsed && typeof parsed === 'object') {
+    const entry = (parsed as Record<string, unknown>)[ymd];
+    if (Array.isArray(entry)) collect(entry);
+    else if (entry && typeof entry === 'object') {
+      const obj = entry as Record<string, unknown>;
+      collect(obj.items); collect(obj.pinned);
+    }
+  }
+  return ids;
+}
+
 export interface CreateShutdownRoutesOptions {
   db: DatabaseSync;
   relayBridge?: RelayBridge;
@@ -394,7 +427,6 @@ export function createShutdownRoutes(
 
     // Step 4: Preselect per-task actions via AI when online & valid, otherwise deterministic rules.
     const mode = (c.req.query('mode') ?? '').trim();
-    let scheduledTop3 = tomorrowTop3;
     const aiPlan =
       mode === 'rule'
         ? null
@@ -447,15 +479,55 @@ export function createShutdownRoutes(
     });
     const planSource: 'agent' | 'rule' = aiPlan && matchedCount > 0 ? 'agent' : 'rule';
 
-    if (planSource === 'agent' && aiPlan && aiPlan.top3Ids.length > 0) {
+    // Filter both rule and assistant TOP3 candidates by post-disposition status, and never exceed
+    // tomorrow's remaining focus slots so preview output can be committed in one shot without 400/409.
+    const plannedActionById = new Map(plannedUnfinished.map((t) => [t.id, t.recommendedAction]));
+    const eligibleTop3 = (id: string): boolean => {
+      const task = taskById.get(id);
+      if (!task || task.status === 'done' || task.status === 'cancelled') return false;
+      if (task.project_id && isolatedIds.has(task.project_id)) return false;
+      const action = plannedActionById.get(id);
+      return action !== 'complete' && action !== 'drop';
+    };
+    const fixedTomorrow = new Set<string>();
+    const pinnedRows = db
+      .prepare(
+        `SELECT DISTINCT t.id FROM tasks t
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+         WHERE (t.owner_id = ? OR (p.visibility = 'shared' AND pm.user_id IS NOT NULL))
+           AND t.pinned_top3_date = ? AND t.status NOT IN ('done', 'cancelled')`
+      )
+      .all(actor.userId, actor.userId, tomorrowDate) as Array<{ id: string }>;
+    for (const row of pinnedRows) fixedTomorrow.add(row.id);
+    const focusRow = db
+      .prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'focus'`)
+      .get(actor.userId) as { value_json: string } | undefined;
+    if (focusRow) {
+      const focusIds = [...readFocusPinnedIds(focusRow.value_json, tomorrowDate)];
+      if (focusIds.length > 0) {
+        const marks = focusIds.map(() => '?').join(',');
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT t.id FROM tasks t
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
+             WHERE t.id IN (${marks})
+               AND (t.owner_id = ? OR (p.visibility = 'shared' AND m.user_id IS NOT NULL))
+               AND t.status NOT IN ('done', 'cancelled')`
+          )
+          .all(actor.userId, ...focusIds, actor.userId) as Array<{ id: string }>;
+        for (const row of rows) fixedTomorrow.add(row.id);
+      }
+    }
+    const pickTop3 = (ids: string[], fixed: Set<string>): typeof tomorrowTop3 => {
       const selected: typeof tomorrowTop3 = [];
-      const seen = new Set<string>();
-      for (const id of aiPlan.top3Ids) {
-        if (selected.length >= 3 || seen.has(id)) continue;
-        const task = taskById.get(id);
-        if (!task || task.status === 'done' || task.status === 'cancelled') continue;
-        if (task.project_id && isolatedIds.has(task.project_id)) continue;
-        seen.add(id);
+      if (fixed.size >= 3) return selected;
+      for (const id of ids) {
+        if (!eligibleTop3(id) || fixed.has(id)) continue;
+        if (fixed.size >= 3) break;
+        const task = taskById.get(id)!;
+        fixed.add(id);
         selected.push({
           taskId: id,
           title: task.title,
@@ -464,7 +536,12 @@ export function createShutdownRoutes(
           dueDate: task.due_date,
         });
       }
-      if (selected.length > 0) scheduledTop3 = selected;
+      return selected;
+    };
+    let scheduledTop3 = pickTop3(tomorrowTop3.map((x) => x.taskId), new Set(fixedTomorrow));
+    if (planSource === 'agent' && aiPlan && aiPlan.top3Ids.length > 0) {
+      const aiSelected = pickTop3(aiPlan.top3Ids, new Set(fixedTomorrow));
+      if (aiSelected.length > 0) scheduledTop3 = aiSelected;
     }
 
     return c.json({
