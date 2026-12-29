@@ -351,6 +351,13 @@ mod tests {
         }
         assert!(web_ipc.contains("'desktop-close-requested'"));
         assert_eq!(DESKTOP_CLOSE_REQUEST_EVENT, "desktop-close-requested");
+        assert!(web_ipc.contains("'desktop-shutdown-reminder'"));
+        assert_eq!(DESKTOP_SHUTDOWN_REMINDER_EVENT, "desktop-shutdown-reminder");
+        let web_desktop = include_str!("../../../web/src/lib/desktop.ts");
+        assert!(
+            web_desktop.contains("'send_shutdown_reminder'"),
+            "desktop.ts no longer invokes send_shutdown_reminder"
+        );
 
         let acl = include_str!("../permissions/desktop-commands.toml");
         for cmd in expected_commands

@@ -8,8 +8,10 @@ import {
   openDesktopMainWindow,
   restartSidecar,
   sendDesktopNotification,
+  sendShutdownReminderWithResult,
   transitionSidecarStatus,
 } from './lib/desktop';
+import { subscribeDesktopShutdownReminder } from './lib/desktop-ipc';
 import { AssistantPanel } from './components/AssistantPanel';
 import { CloudPairingGuide } from './components/CloudPairingGuide';
 import { SelectionQuoteToolbar } from './components/SelectionQuoteToolbar';
@@ -19,6 +21,7 @@ import {
   isShutdownDismissed,
   markShutdownDismissed,
   shouldAutoOpenShutdown,
+  shouldShowShutdownDesktopReminder,
 } from './components/DailyShutdownModal';
 import { DesktopCloseConfirmHost } from './components/DesktopCloseConfirmModal';
 import { FirstUseOnboarding } from './components/FirstUseOnboarding';
@@ -175,10 +178,14 @@ function WorkbenchShell() {
   const [checkingSidecar, setCheckingSidecar] = useState(false);
   const eodAutoDismissedRef = useRef<string | null>(null);
   const eodDesktopNotifiedRef = useRef<string | null>(null);
+  const eodCheckRef = useRef<((opts?: { notify?: boolean }) => void) | null>(null);
 
   useEffect(() => {
-    if (!actor || booting) return;
-    const checkEveningShutdown = () => {
+    if (!actor || booting) {
+      eodCheckRef.current = null;
+      return;
+    }
+    const checkEveningShutdown = (opts?: { notify?: boolean }) => {
       const today = todayYmdLocal();
       const userKey = `${actor.userId}:${today}`;
       const now = new Date();
@@ -196,26 +203,52 @@ function WorkbenchShell() {
         modalOpen: globalModal !== null,
       });
       if (!decision.pastEodTime || committedToday) return;
-      if (globalModal !== 'daily_shutdown' && eodDesktopNotifiedRef.current !== userKey) {
-        const rawNotif = settings.desktop_notifications;
-        const notifPrefs =
-          rawNotif && typeof rawNotif === 'object' ? (rawNotif as Record<string, unknown>) : {};
-        if (notifPrefs.enabled !== false && notifPrefs.eodReady !== false) {
-          eodDesktopNotifiedRef.current = userKey;
-          void sendDesktopNotification(
-            '下班总结时间到了',
-            '可以打开工作台一键确认今日未完成任务与明日重点'
-          );
-        }
+      if (
+        opts?.notify !== false &&
+        shouldShowShutdownDesktopReminder({
+          pastEodTime: decision.pastEodTime,
+          committedToday,
+          summaryOpen: globalModal === 'daily_shutdown',
+          alreadyNotified: eodDesktopNotifiedRef.current === userKey,
+          notificationPrefsRaw: settings.desktop_notifications,
+        })
+      ) {
+        eodDesktopNotifiedRef.current = userKey;
+        const title = '下班总结时间到了';
+        const body = '可以打开工作台一键确认今日未完成任务与明日重点';
+        void (async () => {
+          if (!isTauriDesktop()) return;
+          const result = await sendShutdownReminderWithResult(title, body, false);
+          if (!result.ok) {
+            // Keep the generic notification command as a soft fallback for shells
+            // without the shutdown reminder contract.
+            await sendDesktopNotification(title, body);
+          }
+        })();
       }
       if (decision.shouldOpen) {
         setGlobalModal('daily_shutdown');
       }
     };
+    eodCheckRef.current = checkEveningShutdown;
     checkEveningShutdown();
     const timer = window.setInterval(checkEveningShutdown, 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      eodCheckRef.current = null;
+    };
   }, [actor, booting, globalModal, setGlobalModal, settings.desktop_notifications, settings.patrol_prefs]);
+
+  useEffect(() => {
+    return subscribeDesktopShutdownReminder(() => {
+      if (actor) {
+        const today = todayYmdLocal();
+        eodDesktopNotifiedRef.current = `${actor.userId}:${today}`;
+      }
+      // The native reminder was already shown by the shell; only open the summary.
+      eodCheckRef.current?.({ notify: false });
+    });
+  }, [actor]);
 
   const applySidecarCheck = (res: Awaited<ReturnType<typeof checkSidecarHealth>>) => {
     setSidecarState((prev) =>

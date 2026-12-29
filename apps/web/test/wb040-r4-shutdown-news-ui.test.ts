@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { shouldAutoOpenShutdown } from '../src/components/DailyShutdownModal';
+import { shouldAutoOpenShutdown, shouldShowShutdownDesktopReminder } from '../src/components/DailyShutdownModal';
+import {
+  DESKTOP_SHUTDOWN_REMINDER_EVENT,
+  subscribeDesktopShutdownReminder,
+} from '../src/lib/desktop-ipc';
+import { sendShutdownReminderWithResult } from '../src/lib/desktop';
 import { isEnglishNewsBody, shouldShowTranslateBodyButton } from '../src/views/NewsView';
 
 const readWeb = (rel: string) =>
@@ -130,6 +135,89 @@ test('F2-2: shouldAutoOpenShutdown enforces login, eodTime threshold, once-per-d
   assert.ok(appSrc.includes('shouldAutoOpenShutdown'), 'App.tsx must call shouldAutoOpenShutdown');
   assert.ok(appSrc.includes('markShutdownDismissed'), 'App.tsx must mark session dismiss on close');
   assert.ok(appSrc.includes('sendDesktopNotification'), 'App.tsx must trigger desktop reminder on time');
+  assert.ok(appSrc.includes('sendShutdownReminderWithResult'), 'App.tsx must use the shutdown reminder contract');
+  assert.ok(appSrc.includes('subscribeDesktopShutdownReminder'), 'App.tsx must listen for desktop-shutdown-reminder');
+  assert.ok(appSrc.includes('shouldShowShutdownDesktopReminder'), 'App.tsx must gate reminders on summary state');
+});
+
+test('F2-2b: shouldShowShutdownDesktopReminder fires once at EOD only when summary is closed and prefs allow', () => {
+  const base = {
+    pastEodTime: true,
+    committedToday: false,
+    summaryOpen: false,
+    alreadyNotified: false,
+    notificationPrefsRaw: {},
+  };
+  assert.equal(shouldShowShutdownDesktopReminder(base), true);
+  assert.equal(shouldShowShutdownDesktopReminder({ ...base, pastEodTime: false }), false);
+  assert.equal(shouldShowShutdownDesktopReminder({ ...base, committedToday: true }), false);
+  assert.equal(shouldShowShutdownDesktopReminder({ ...base, summaryOpen: true }), false);
+  assert.equal(shouldShowShutdownDesktopReminder({ ...base, alreadyNotified: true }), false);
+  assert.equal(
+    shouldShowShutdownDesktopReminder({ ...base, notificationPrefsRaw: { enabled: false } }),
+    false
+  );
+  assert.equal(
+    shouldShowShutdownDesktopReminder({ ...base, notificationPrefsRaw: { eodReady: false } }),
+    false
+  );
+
+  // EOD desktop reminder must have a single owner (App.tsx), not patrol SSE handlers.
+  assert.ok(!readWeb('store/useWorkbenchStore.tsx').includes('下班总结已就绪'));
+  assert.ok(!readWeb('views/WidgetView.tsx').includes('下班总结已就绪'));
+});
+
+test('F2-2c: send_shutdown_reminder wrapper and desktop-shutdown-reminder event keep web fallback', async () => {
+  const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+  const listeners = new Map<string, (ev: { payload: unknown }) => void>();
+  let unlistenCalled = false;
+  const previousWindow = (globalThis as unknown as { window?: unknown }).window;
+  (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+    __TAURI__: {
+      core: {
+        invoke: async <T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push({ cmd, args });
+          return undefined as T;
+        },
+      },
+      event: {
+        listen: async (event: string, handler: (ev: { payload: unknown }) => void) => {
+          listeners.set(event, handler);
+          return () => {
+            unlistenCalled = true;
+          };
+        },
+      },
+    },
+  };
+  try {
+    const ok = await sendShutdownReminderWithResult('下班总结时间到了', '可以打开工作台', false);
+    assert.deepEqual(ok, { ok: true });
+    assert.deepEqual(calls, [
+      {
+        cmd: 'send_shutdown_reminder',
+        args: { title: '下班总结时间到了', body: '可以打开工作台', focusMain: false },
+      },
+    ]);
+
+    const seen: unknown[] = [];
+    const unsubscribe = subscribeDesktopShutdownReminder((payload) => seen.push(payload));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(listeners.has(DESKTOP_SHUTDOWN_REMINDER_EVENT));
+    listeners.get(DESKTOP_SHUTDOWN_REMINDER_EVENT)!({ payload: { source: 'timer' } });
+    assert.deepEqual(seen, [{ source: 'timer' }]);
+    unsubscribe();
+    assert.equal(unlistenCalled, true);
+
+    // Plain browser mode must fail softly and never call Tauri IPC.
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {};
+    const web = await sendShutdownReminderWithResult('t', 'b', false);
+    assert.equal(web.ok, false);
+    assert.match(web.error ?? '', /仅桌面客户端/);
+    assert.equal(calls.length, 1);
+  } finally {
+    (globalThis as unknown as { window?: unknown }).window = previousWindow;
+  }
 });
 
 test('F2-3: NewsView on-demand body translation detects English body, updates translation/titleZh/version, and handles offline', () => {

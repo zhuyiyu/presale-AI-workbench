@@ -196,6 +196,34 @@ export async function sendDesktopNotification(title: string, body: string): Prom
   return result.ok;
 }
 
+/**
+ * Sends the off-work reminder through the dedicated desktop contract
+ * (`send_shutdown_reminder`): native toast + `desktop-shutdown-reminder` event.
+ * `focusMain` defaults to false so the reminder never steals focus.
+ */
+export async function sendShutdownReminderWithResult(
+  title: string,
+  body: string,
+  focusMain = false
+): Promise<DesktopNotificationResult> {
+  if (!isTauriDesktop()) {
+    return { ok: false, error: '仅桌面客户端支持系统通知' };
+  }
+  const fn = window.__TAURI__?.core?.invoke;
+  if (typeof fn !== 'function') {
+    return { ok: false, error: '桌面通知通道不可用' };
+  }
+  try {
+    await fn('send_shutdown_reminder', { title, body, focusMain });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error && err.message ? err.message : String(err || '发送失败'),
+    };
+  }
+}
+
 export interface SidecarHealthResult {
   alive: boolean;
   port: number | null;

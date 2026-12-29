@@ -894,16 +894,8 @@ export function WidgetView() {
           return;
         }
 
-        if (ev.event === 'patrol.eod_ready') {
-          const prefs = notifPrefsRef.current;
-          if (!prefs.enabled || !prefs.eodReady) return;
-          const summaryZh = typeof parsed?.summaryZh === 'string' ? parsed.summaryZh : '';
-          void sendDesktopNotification(
-            '下班总结已就绪',
-            summaryZh || '下班前结转总结草稿已就绪，可点击「下班总结」查看'
-          );
-          return;
-        }
+        // EOD desktop reminder is owned by the main window (App.tsx) so it can
+        // check summary open/committed state and avoid duplicate notifications.
 
         if (ev.event === 'patrol.morning_ready') {
           const prefs = notifPrefsRef.current;

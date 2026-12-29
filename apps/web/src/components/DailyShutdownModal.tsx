@@ -247,6 +247,39 @@ export function shouldAutoOpenShutdown(input: AutoOpenShutdownInput): {
   return { pastEodTime, shouldOpen, eodTime };
 }
 
+export interface ShutdownDesktopReminderInput {
+  pastEodTime: boolean;
+  committedToday: boolean;
+  summaryOpen: boolean;
+  alreadyNotified: boolean;
+  notificationPrefsRaw: unknown;
+}
+
+/**
+ * Unified off-work desktop reminder decision: only when EOD time is reached or
+ * passed, today's summary is not committed and not already open, and the user
+ * has not been notified yet in this window session. Respects the existing
+ * desktop notification preferences (`enabled`, `eodReady`).
+ */
+export function shouldShowShutdownDesktopReminder(
+  input: ShutdownDesktopReminderInput
+): boolean {
+  if (
+    !input.pastEodTime ||
+    input.committedToday ||
+    input.summaryOpen ||
+    input.alreadyNotified
+  ) {
+    return false;
+  }
+  const raw = input.notificationPrefsRaw;
+  const prefs =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return prefs.enabled !== false && prefs.eodReady !== false;
+}
+
 export interface ShutdownDraft {
   preview: {
     date: string;

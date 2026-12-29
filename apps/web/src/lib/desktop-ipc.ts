@@ -18,6 +18,8 @@ export const DESKTOP_WIDGET_VISIBLE_KEY = 'wb_desktop_widget_visible';
 export const DESKTOP_CLOSE_BEHAVIOR_KEY = 'wb_desktop_close_behavior';
 export const DESKTOP_CLOSE_REQUEST_EVENT = 'desktop-close-requested';
 export const DESKTOP_CLOSE_REQUEST_DOM_EVENT = 'wb:desktop-close-requested';
+export const DESKTOP_SHUTDOWN_REMINDER_EVENT = 'desktop-shutdown-reminder';
+export const DESKTOP_SHUTDOWN_REMINDER_DOM_EVENT = 'wb:desktop-shutdown-reminder';
 
 const resolveInvoke = (fn?: TauriInvokeFn) =>
   fn ?? (isTauriDesktop() ? window.__TAURI__?.core?.invoke : undefined);
@@ -107,6 +109,49 @@ export function subscribeDesktopCloseRequested(handler: (payload: DesktopCloseRe
 export function triggerDesktopCloseRequest(payload: DesktopCloseRequestPayload = {}): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(DESKTOP_CLOSE_REQUEST_DOM_EVENT, { detail: payload }));
+  }
+}
+
+export interface DesktopShutdownReminderPayload {
+  reason?: string;
+  source?: string;
+}
+
+export function subscribeDesktopShutdownReminder(
+  handler: (payload: DesktopShutdownReminderPayload) => void
+): () => void {
+  let cancelled = false;
+  let unlistenTauri: (() => void) | null = null;
+  void listenTauriEvent<DesktopShutdownReminderPayload | undefined>(
+    DESKTOP_SHUTDOWN_REMINDER_EVENT,
+    (p) => {
+      if (!cancelled) handler(p ?? {});
+    }
+  ).then((fn) => (cancelled ? fn() : (unlistenTauri = fn)));
+  const onDom = (ev: Event) => {
+    if (!cancelled) {
+      handler((ev as CustomEvent<DesktopShutdownReminderPayload | undefined>).detail ?? {});
+    }
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(DESKTOP_SHUTDOWN_REMINDER_DOM_EVENT, onDom);
+  }
+  return () => {
+    cancelled = true;
+    unlistenTauri?.();
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener(DESKTOP_SHUTDOWN_REMINDER_DOM_EVENT, onDom);
+    }
+  };
+}
+
+export function triggerDesktopShutdownReminder(
+  payload: DesktopShutdownReminderPayload = {}
+): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent(DESKTOP_SHUTDOWN_REMINDER_DOM_EVENT, { detail: payload })
+    );
   }
 }
 

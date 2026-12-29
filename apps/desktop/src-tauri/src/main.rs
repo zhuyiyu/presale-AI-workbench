@@ -1200,7 +1200,7 @@ fn main() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("个人工作台 V3.1");
+                .tooltip(format!("个人工作台 {}", app.package_info().version));
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }

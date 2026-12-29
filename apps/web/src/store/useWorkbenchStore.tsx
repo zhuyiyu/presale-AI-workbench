@@ -1269,14 +1269,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       activeEs = es;
       resetWatchdog();
 
-    const shouldNotifyDesktop = (kind: 'meeting' | 'eod' | 'morning'): boolean => {
+    const shouldNotifyDesktop = (kind: 'meeting' | 'morning'): boolean => {
       const raw = settingsRef.current.desktop_notifications;
       const prefs =
         raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       if (prefs.enabled === false) return false;
       if (kind === 'morning') return true;
-      if (kind === 'meeting') return prefs.meetingBefore10m !== false;
-      return prefs.eodReady !== false;
+      return prefs.meetingBefore10m !== false;
     };
 
     const onPatrolEodReady = (evt: MessageEvent) => {
@@ -1289,9 +1288,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const msg = parsed.summaryZh || '下班前结转总结草稿已就绪，可点击「下班总结」查看';
       setEodReadyNotice({ visible: true, message: msg });
       showToast(msg);
-      if (shouldNotifyDesktop('eod')) {
-        void sendDesktopNotification('下班总结已就绪', msg);
-      }
+      // The desktop EOD reminder is centralized in App.tsx so it can check
+      // whether the summary is already open/committed and avoid duplicate toasts.
     };
     const onPatrolMorningReady = (evt: MessageEvent) => {
       let parsed: { summaryZh?: string } = {};
