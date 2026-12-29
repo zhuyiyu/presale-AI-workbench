@@ -54,7 +54,7 @@ export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapM
     '- 成功时接口返回 HTTP 201 与 { ok: true, createdBy: "agent", username, displayName, passwordGenerated, initialPassword, credentialsNote, ... }。',
     '- 若 passwordGenerated 为 true，登录密码仅在本次响应的 initialPassword 字段中一次性返回；请原样完整读取并汇报给我（切勿打码、截断或省略），密码就是你设置的或服务端生成的登录密码。不要把密码写入磁盘文件或日志。',
     '- 若返回 409 already_initialized，说明机主账号已存在，切勿重复创建，直接告诉我使用已有凭据登录。',
-    '- 汇报完凭据后，请提醒我回到引导页点击「助手已完成，检查状态并去登录」。',
+    '- 汇报完凭据后，请提醒我回到引导页点击「助手已完成，去登录」。',
   ].join('\n');
 }
 export function evaluateAgentSetupStatus(status: Pick<BootstrapStatusResponse, 'needsBootstrap' | 'state'>): { ready: boolean; message: string } {

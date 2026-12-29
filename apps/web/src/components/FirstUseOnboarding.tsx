@@ -101,20 +101,25 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
         <p className="onboarding-muted">复制发给你的助手，建好后会把账号和密码告诉你。</p>
       </div>
       <ol className="onboarding-steps" aria-label="配置步骤">
-        <li className="onboarding-step is-active"><span className="onboarding-step-num">1</span>复制提示词</li>
-        <li className="onboarding-step"><span className="onboarding-step-num">2</span>发给助手执行</li>
+        <li className={`onboarding-step${copied ? '' : ' is-active'}`}><span className="onboarding-step-num">1</span>复制提示词</li>
+        <li className={`onboarding-step${copied ? ' is-active' : ''}`}><span className="onboarding-step-num">2</span>发给助手执行</li>
         <li className="onboarding-step"><span className="onboarding-step-num">3</span>回来登录</li>
       </ol>
-      {flow.mode === 'cloud' ? (
+      {flow.mode === 'cloud' && flow.step === 'deployer' ? (
         <p className="onboarding-cloud-tip">先在下方填入部署者验证码，提示词会自动带上。</p>
       ) : null}
       <div className="onboarding-prompt-shell">
         <div className="onboarding-prompt-bar">
-          <span className="onboarding-prompt-dot" aria-hidden="true" />
+          <div className="onboarding-prompt-title-row">
+            <span className="onboarding-prompt-dot" aria-hidden="true" />
+            <span className="onboarding-prompt-label">给 AI 助手的提示词</span>
+            <span className="onboarding-prompt-hint">{copied ? '已复制' : '可滚动查看'}</span>
+          </div>
           <code className="onboarding-prompt-endpoint">POST /api/auth/bootstrap/agent-setup</code>
-          <span className="onboarding-prompt-hint">{copied ? '已复制' : '可滚动查看'}</span>
         </div>
-        <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
+        <div className="onboarding-prompt-body">
+          <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
+        </div>
       </div>
       <div className="onboarding-btn-row">
         <button type="button" className={`login-btn onboarding-btn-accent${copied ? ' is-copied' : ''}`} data-action="copy-agent-prompt" onClick={() => void handleCopyAgentPrompt()}>
@@ -180,11 +185,11 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
     return wrap(
       <div className="login-form onboarding-stack">
         {agentSetupCard}
-        <div className="onboarding-divider"><span>或验证部署者后手动创建</span></div>
+        <div className="onboarding-divider"><span>部署者验证（自动或手动共用）</span></div>
         <form className="login-form onboarding-deployer-form" onSubmit={(e) => { e.preventDefault(); handleVerifyDeployer(); }} noValidate>
           {field('onboarding-deployer-code', '部署者验证码', <input id="onboarding-deployer-code" className="input" type="text" value={flow.deployerCode} onChange={(e) => setFlow((prev) => ({ ...prev, deployerCode: e.target.value }))} placeholder="输入部署者提供的一次性验证码" autoComplete="off" autoFocus />)}
           {errorBox}
-          <button type="submit" className="login-btn onboarding-btn-accent" disabled={busy} data-action="verify-deployer">{busy ? '正在验证…' : '验证部署者'}</button>
+          <button type="submit" className="btn onboarding-btn-outline" disabled={busy} data-action="verify-deployer">{busy ? '正在验证…' : '验证部署者'}</button>
           <div className="onboarding-footer-links">
             {ghost('取消', 'cancel-deployer', () => void handleCancelToStart())}
           </div>
@@ -202,7 +207,7 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
         <section className="onboarding-manual-box" aria-label="我自己手动填写">
           <div className="onboarding-manual-copy">
             <strong className="onboarding-manual-title">我自己手动填写</strong>
-            <span className="onboarding-muted">在本页输入用户名和密码，每日一知和新闻默认关闭。</span>
+            <span className="onboarding-muted">在本页输入用户名和密码</span>
           </div>
           <button type="button" className="btn onboarding-btn-outline onboarding-manual-btn" data-action="manual" onClick={() => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }}>手动创建</button>
         </section>
@@ -256,10 +261,15 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
 
   const assistedPassword = flow.step === 'assist_password';
   return wrap(
-    <div className="login-form">
-      <p className="muted small">{assistedPassword ? '已把非秘密信息交给助手预填。现在由你自己在本页设置口令，密码不会发给助手。' : '填写账号信息。每日一知和新闻默认关闭，进入工作台后可在设置里按需开启。'}</p>
-      {flow.mode === 'standalone' ? <p className="muted small">本机单机使用，可以把解锁口令留空直接免密进入；也可以设置口令并打开下面的开关。</p> : null}
-      <form className="login-form" onSubmit={(e) => { e.preventDefault(); handleCreateOwner(assistedPassword); }} noValidate>
+    <div className="login-form onboarding-manual-form">
+      <p className="onboarding-muted">
+        {assistedPassword
+          ? '助手已预填公开信息，请在本页设置密码。'
+          : flow.mode === 'standalone'
+            ? '留空密码可免密进入，更多功能进入后在设置里开启。'
+            : '填写账号信息，每日一知和新闻默认关闭。'}
+      </p>
+      <form className="login-form onboarding-manual-form" onSubmit={(e) => { e.preventDefault(); handleCreateOwner(assistedPassword); }} noValidate>
         {field('onboarding-username', '账号名', <input id="onboarding-username" className="input" type="text" value={flow.manual.username} onChange={(e) => setManual({ username: e.target.value })} placeholder="例如：zhangsan" autoComplete="username" autoFocus />)}
         {field('onboarding-display-name', '显示名', <input id="onboarding-display-name" className="input" type="text" value={flow.manual.displayName} onChange={(e) => setManual({ displayName: e.target.value })} placeholder="可选，默认和账号名一致" />)}
         {field('onboarding-password', flow.mode === 'standalone' ? '密码（可选）' : '密码', <input id="onboarding-password" className="input" type="password" value={flow.manual.password} onChange={(e) => setManual({password: e.target.value})} placeholder={flow.mode === 'cloud' ? '至少 8 位' : '至少 6 位，留空可免密'} autoComplete="new-password" />)}
@@ -271,7 +281,7 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
         ) : null}
         {errorBox}
         <button type="submit" className="login-btn" disabled={busy} data-action="create-owner">{busy ? '正在创建…' : '创建机主账号'}</button>
-        {assistedPassword ? ghost('取消协助', 'assist-cancel', () => { setError(''); setFlow((prev) => cancelAssistToChoose(prev)); }) : ghost('取消', 'cancel-owner', () => void handleCancelToStart())}
+        {assistedPassword ? ghost('取消协助', 'assist-cancel', () => { setError(''); setFlow((prev) => cancelAssistToChoose(prev)); }) : ghost('返回上一步', 'cancel-owner', () => void handleCancelToStart())}
       </form>
       {assistedPassword ? ghost('助手断联了，改我自己填', 'assist-manual', () => { setError(''); setFlow((prev) => switchAssistToManual(prev)); }) : null}
     </div>

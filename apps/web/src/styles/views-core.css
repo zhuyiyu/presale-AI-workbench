@@ -4277,7 +4277,7 @@ svg .review-bar-added.is-zero {
 }
 .news-modal-draft-label { display: block; margin: 10px 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-secondary); }
 .news-modal .textarea {
-  display: block; width: 100%; max-width: 100%; box-sizing: border-box;
+  display: block; width: 100%; max-width: 100%; box-sizing: border-box; resize: none;
   min-height: 180px; max-height: 38vh; padding: 12px 14px;
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: #fafaf8;
   font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; color: var(--ink-primary);
@@ -4310,16 +4310,19 @@ svg .review-bar-added.is-zero {
 @media (max-width: 540px) {
   .composer-box .composer-keyboard-hint { padding: 0 8px 5px; font-size: 10px; }
 }
-
-/* 划词「问 AI」浮条：对齐旧版圆角、悬浮投影、蓝色柔和悬浮对比 */
-.quote-toolbar[role="toolbar"] {
-  padding: 3px; border: 1px solid var(--border-strong); border-radius: 9px;
-  background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(6px);
-  box-shadow: 0 8px 24px rgba(24, 24, 27, 0.14), 0 2px 6px rgba(24, 24, 27, 0.06);
+@media (pointer: coarse) {
+  .composer-box .composer-keyboard-hint { display: none; }
 }
-.quote-toolbar .quote-toolbar-btn { padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.4; color: var(--ink-primary); transition: background-color 0.12s ease, color 0.12s ease; }
-.quote-toolbar .quote-toolbar-btn:hover { background: var(--signal-blue-soft); color: var(--signal-blue); }
-.quote-toolbar .quote-toolbar-btn:active { background: var(--border-subtle); }
+
+/* 划词「问 AI」浮条：深墨胶囊高对比静止态，悬浮清晰 */
+.quote-toolbar[role="toolbar"] {
+  padding: 3px; border: 1px solid rgba(24, 24, 27, 0.92); border-radius: 9px;
+  background: rgba(24, 24, 27, 0.92); backdrop-filter: blur(6px);
+  box-shadow: 0 10px 26px rgba(24, 24, 27, 0.22), 0 2px 6px rgba(24, 24, 27, 0.12);
+}
+.quote-toolbar .quote-toolbar-btn { padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.4; color: #ffffff; transition: background-color 0.12s ease, color 0.12s ease; }
+.quote-toolbar .quote-toolbar-btn:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+.quote-toolbar .quote-toolbar-btn:active { background: rgba(255, 255, 255, 0.24); }
 
 /* 新闻详情划线摘录与知识归档卡片：留白、分割线与标签层次 */
 .news-highlights-section > .muted.small,
