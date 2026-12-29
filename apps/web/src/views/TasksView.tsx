@@ -195,14 +195,15 @@ function CreateTaskModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="新增任务">
-      <div className="modal-card">
+      <div className="modal-card modal-card-flex">
         <div className="modal-head">
           <h3 className="modal-title">新增任务</h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
             ✕
           </button>
         </div>
-        <form className="form-grid" onSubmit={submit}>
+        <form className="modal-form" onSubmit={submit}>
+          <div className="modal-body form-grid">
           <div>
             <label className="field-label" htmlFor="ct-title">
               任务标题
@@ -320,6 +321,7 @@ function CreateTaskModal({
               onChange={(e) => setNote(e.target.value)}
               placeholder="选填"
             />
+          </div>
           </div>
           <div className="modal-foot">
             <button type="button" className="btn" onClick={onClose}>

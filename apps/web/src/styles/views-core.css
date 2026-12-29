@@ -3312,7 +3312,29 @@ button.task-proj-ref:hover {
 }
 
 @media (hover: none), (max-width: 760px) {
-/* V2.5 mobile task rows: keep checkbox + title same line, actions below */
+  .tasks-toolbar .search-input {
+    flex: 1 1 100%;
+    height: 36px;
+  }
+
+  .tasks-toolbar select,
+  .tasks-toolbar .btn {
+    height: 36px;
+  }
+
+  .tasks-toolbar .btn {
+    margin-left: auto;
+  }
+
+  .tasks-toolbar .segmented .seg-btn {
+    min-height: 30px;
+  }
+
+  .task-group {
+    padding: 12px 14px;
+  }
+
+/* V2.5 mobile task rows: keep checkbox + title same line, due date and actions aligned below */
   .task-row-v2,
   .task-row,
   .focus-list .focus-item {
@@ -3321,12 +3343,24 @@ button.task-proj-ref:hover {
   }
 
   .task-row-v2 .task-body {
-    flex: 1 1 calc(100% - 64px);
+    flex: 1 1 calc(100% - 34px);
     min-width: 0;
   }
 
   .task-row-v2 .task-due-right {
-    margin-left: auto;
+    width: 100%;
+    margin-left: 0;
+    padding-left: 28px;
+    text-align: left;
+  }
+
+  .task-row-v2 .task-right {
+    padding-left: 28px;
+  }
+
+  .task-row-v2 .task-date-col {
+    min-width: 0;
+    text-align: left;
   }
 
   .task-row-v2 > .hover-actions {
@@ -3335,10 +3369,19 @@ button.task-proj-ref:hover {
     opacity: 1;
     pointer-events: auto;
     width: 100%;
-    padding: 4px 0 0 28px;
+    padding: 6px 0 0 28px;
+    gap: 6px;
     background: transparent;
     box-shadow: none;
     flex-wrap: wrap;
+  }
+
+  .task-row-v2 > .hover-actions .btn {
+    min-height: 30px;
+    padding: 4px 9px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-subtle);
+    border-radius: var(--radius-sm);
   }
 
   .focus-list .focus-item .focus-main {
@@ -3720,6 +3763,62 @@ svg .review-bar-added.is-zero {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.review-draft-actions .btn.ghost {
+  border-color: var(--border-subtle);
+  background: var(--surface-card);
+}
+
+.review-draft-actions .btn.ghost:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 760px) {
+  .review-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .review-topbar .segmented {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .review-topbar .segmented .seg-btn {
+    min-height: 34px;
+    justify-content: center;
+  }
+
+  .review-period-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .review-period-nav .btn {
+    min-height: 34px;
+  }
+
+  .review-draft-card .card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .review-draft-actions {
+    width: 100%;
+  }
+
+  .review-draft-actions .btn {
+    min-height: 34px;
+  }
+
+  .review-draft-actions .btn.primary {
+    margin-left: auto;
+  }
 }
 
 .review-editor {
