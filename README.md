@@ -84,10 +84,29 @@
 
 以上 5 个桌面/技能文件与 `SHA256SUMS.txt` 由 `.github/workflows/release.yml` 在 `v*` 标签发布时统一产出，可下载校验和核对完整性。
 
+**首次建号共用说明：自动建号、手动入口与一次性凭据交付**
+
+空库（没有任何用户）时业务接口要求登录，页面先进入首次初始化引导；引导页当前提供「交给 AI 助手自动配置（含账号与密码）」和「我自己手动填写 → 手动创建」两类入口（云端先共用部署者验证码环节）：
+
+- **交给 AI 助手自动配置（推荐，自动建号）**：复制引导页提示词发给你自己信任的 AI 助手。助手按提示调用 `POST <Origin>/api/auth/bootstrap/agent-setup`（请求头 `Content-Type: application/json`，首次建号无需预先登录 Cookie）：
+  - `username` 必填（1–64 字符），`displayName` 可选；`preferences` 可设 `enableNews` / `enableLearning`，默认均为 `false`（关闭）；单机还可用 `enablePasscodeLock` 或 `preferences.enablePasscodeLock` 选择是否开启重启口令锁（默认 `false`）。
+  - 密码：省略 `password` 或传 `generatePassword: true` 时由服务端生成高熵强随机密码；也可传你认可的指定密码（云端至少 8 位、单机至少 6 位、最长 200 位，传了 `confirmPassword` 则须一致）。
+  - 云端请求体必须携带 `deployerCode`（一次性部署者验证码）或已验证的 `bootstrapTicket`（以及对应 `instanceId`，若按页面提示填写），否则返回 403；单机模式无需部署者验证码。字段与 JSON 示例以页面实时生成的「给 AI 助手的提示词」为准。
+  - 成功返回 HTTP 201：`{ ok: true, createdBy: "agent", username, displayName, passwordGenerated, initialPassword, credentialsNote, ... }`。响应会给发起建号请求的客户端写 `Set-Cookie` 会话 Cookie（JSON 不返回 `sessionId`），但你的浏览器并未持有该 Cookie，仍需按下面步骤本人登录。
+- **一次性凭据交付与本人登录**：自动建号时，登录密码在本次 201 响应的 `initialPassword` 字段交付（自动生成密码时 `passwordGenerated: true`；提示词约定这是唯一一次密码返回，服务端不保留明文、后续不再提供查询）。服务端只存 `scrypt` 密码哈希；状态查询、登录、`/api/auth/me` 等后续响应都不回显初始密码，上述建号、登录与重启流程的云端服务端日志也不打印密码或验证码明文。
+  - 助手按提示词与 `credentialsNote` 把**登录地址、账号名、密码**原样完整汇报给你（不打码、不截断、不省略）并提醒你保存，且被要求不要把密码写入磁盘文件或日志。请只在你信任的本机/私有助手中走这条路径，在私密的本人对话里接收并立即妥善保存；助手宿主自身的对话记录仍可能留存消息，必要时可登录后通过 `POST /api/auth/change-password` 轮换密码。
+  - 拿到凭据后回到引导页点「助手已完成，去登录」：页面重新请求 `GET /api/auth/bootstrap-status`，确认 `needsBootstrap: false` / `state: "initialized"` 后关闭引导进入登录页。个人版登录页默认显示「访问密码」单密码框（自动匹配唯一机主），直接输入密码点「进入工作台」即可；也可点「使用其他账号登录」同时输入账号名和密码。若接口返回 409 `already_initialized`，说明机主已存在，直接用已有凭据登录即可。
+- **手动入口（本人设密码）**：在引导页「我自己手动填写」区域点「手动创建」，填写账号名、显示名（可选）、密码与确认密码后点「创建机主账号」，调用 `POST /api/auth/bootstrap`（`via: "manual"`）。密码只由本人在本页输入；创建成功响应只含用户信息、`csrfToken`、偏好开关摘要等并写 `HttpOnly` 会话 Cookie，不回显密码，浏览器直接进入工作台。
+  - 单机密码可选：填写则至少 6 位并两次一致，可勾选「重启时需要输入口令解锁」；留空密码则生成本机内部随机凭据，默认本机回环免密进入。
+  - 云端密码必填：至少 8 位且两次一致，并须携带部署者验证后签发的 `bootstrapTicket`（或走下面的助手自动建号接口用 `deployerCode` 验证）。
+- **唯一机主与完成态**：两条引导入口都在 `BEGIN IMMEDIATE` 事务内复查无用户/无 `super_admin` 后创建唯一 `super_admin` 机主。建号成功后部署者验证码和票据立即消费作废，自动生成的验证码文件被删除；此后再次调用 `POST /api/auth/bootstrap`、`POST /api/auth/bootstrap/agent-setup` 或再次验证已完成的部署者码均返回 HTTP 409 `already_initialized`，不会覆盖原账号。已完成初始化后重启服务，SQLite 中的账号保留、状态保持 `initialized`，用原账号密码仍可登录。
+
 ### 1. Windows 单机桌面版（内置本地运行资源）
 
 1. 从 [Releases](https://github.com/zhuyiyu/presale-AI-workbench/releases/latest) 下载安装版 `workbench-standalone-win-x64-setup.exe` 或便携版 `workbench-standalone-win-x64-portable.zip`。便携版解压后双击 `PersonalWorkbenchStandalone.exe`（保持 `resources/` 目录与 exe 同级）。
-2. 首次打开进入离线机主引导：选「亲自创建机主账号」，或「让助手协助填写（口令仍由本人输入）」（助手只能协助账号名、显示名等非秘密项）。密码可选（至少 6 位），勾选「重启时需要输入口令解锁」后重启需输口令；留空密码则本机回环免密进入。此过程完全在本机回环完成，不需要部署者验证码。
+2. 首次打开直接进入单机离线机主引导（`state: "needs_bootstrap"`，无需部署者验证码），在两种方式中任选其一（规则见上方[首次建号共用说明](#三种交付形态与快速开始)）：
+   - **「交给 AI 助手自动配置」**：点「一键复制提示词」发给你信任的 AI 助手执行；助手通过 `POST /api/auth/bootstrap/agent-setup` 自动建好机主和密码并把账号、密码汇报给你。收到后妥善保存，回本页点「助手已完成，去登录」，在登录页输入该密码进入工作台。
+   - **「我自己手动填写 → 手动创建」**：点「手动创建」，本人填账号名、显示名（可选）和密码（至少 6 位并确认；也可留空免密），按需勾选「重启时需要输入口令解锁」，再点「创建机主账号」即可直接进入工作台。此过程完全在本机回环完成。
 3. 数据默认保存在可执行文件旁的 `data\` 目录（不可写时回退到系统应用数据目录下的 `data\`），并自动写入 `~/.workbench/runtime.json` 供 CLI / MCP 自动发现本机端口。
 
 > 说明：
@@ -128,9 +147,13 @@ docker run -d --name workbench \
   ghcr.io/zhuyiyu/presale-ai-workbench:v0.4.0
 ```
 
-**首次部署：用部署者验证码创建唯一机主号**
+**首次部署：部署者验证码 +（助手自动或本人手动）创建唯一机主号**
 
-空库首次启动不会自动建管理员，而是生成一次性部署者验证码（默认写在数据卷 `/data/bootstrap-deployer-code.txt`，权限 `0600`，默认 15 分钟有效；也可用环境变量 `WB_DEPLOYER_CODE` 或文件 `WB_DEPLOYER_CODE_FILE` 自行指定）：
+默认未显式设置旧种子变量 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 时，空库首次启动不会直接落库管理员，而是开启部署者验证码门禁：
+
+- 未能从 `WB_DEPLOYER_CODE` 或现有 `WB_DEPLOYER_CODE_FILE` 取得非空验证码时，启动自动生成 `wbdep_` 前缀随机验证码，以 `0600` 权限写入容器内 `/data/bootstrap-deployer-code.txt`（文件含 `instance_id`、`code`、`expires_at` 三行）。日志只打印该文件路径，不打印验证码明文。验证码默认 15 分钟有效（`WB_DEPLOYER_CODE_TTL_MS`，毫秒）；也可自行设置 `WB_DEPLOYER_CODE` 为高强度随机串，或用 `WB_DEPLOYER_CODE_FILE` 指定验证码文件（显式提供有效验证码时不生成上述默认文件）。
+
+在部署者本人终端读取验证码（不要把验证码发给不可信第三方）：
 
 ```bash
 # Compose 方式查看部署者验证码（Compose 服务名为 workbench-v3）
@@ -139,7 +162,22 @@ docker compose -f deploy/compose.v3.example.yaml exec workbench-v3 cat /data/boo
 # docker exec workbench cat /data/bootstrap-deployer-code.txt
 ```
 
-浏览器打开 `http://127.0.0.1:18088/`，在引导页输入「部署者验证码」点「验证部署者」，换取一次性建票后设置账号名、显示名和机主密码（至少 8 位并确认）创建唯一机主。建号成功后验证码文件自动删除、再次初始化返回 HTTP 409，令牌票据也随之失效。
+浏览器打开 `http://127.0.0.1:18088/`（Compose 默认只绑定宿主机 `127.0.0.1`；远程部署可用 SSH 隧道或放在 HTTPS 反向代理之后访问），按所选入口继续：
+
+1. **助手自动建号（推荐）**：
+   - 在首屏下方「部署者验证码」输入框粘贴上面文件里的 `code=` 值（或你自定义的 `WB_DEPLOYER_CODE`）。页面提示「先在下方填入部署者验证码，提示词会自动带上」：上方「给 AI 助手的提示词」里的 `deployerCode` 会随输入自动更新。
+   - 确认提示词已带上验证码后，点「一键复制提示词」发给助手执行（也可以直接照提示词里的 `POST <Origin>/api/auth/bootstrap/agent-setup` 调接口）。**助手自动建号无需先点「验证部署者」**；请确保执行请求的本机/环境能访问该服务地址。如果提示词里的 `deployerCode` 仍是占位文字「在此填入部署者验证码」，助手必须补入真实验证码或有效的 `bootstrapTicket`，否则会返回 403。
+   - 助手成功后接口返回一次性 `initialPassword`，助手把登录地址、账号名、密码汇报给你。你立即保存凭据，回到引导页点「助手已完成，去登录」，在登录页输入该密码进入工作台（详见上方「首次建号共用说明」）。
+2. **本人手动建号**：
+   - 在同一页「部署者验证码」框填入验证码后点击「验证部署者」（`POST /api/auth/bootstrap/deployer-verify`）。服务端校验验证码哈希、有效期与 `instance_id` 后签发一次性 `bootstrapTicket`（默认 10 分钟有效，`WB_BOOTSTRAP_TICKET_TTL_MS` 可调），页面显示「部署者已验证，请选择初始化方式。」。
+   - 在「我自己手动填写」区域点「手动创建」，填写账号名、显示名（可选）、密码（**至少 8 位**）与确认密码，点「创建机主账号」。页面携带 `bootstrapTicket` 调用 `POST /api/auth/bootstrap` 创建唯一机主并直接进入工作台，响应不回显密码。
+   - 若已点「验证部署者」又想改用助手自动建号：验证后页面已清空验证码输入框，请在复制的提示词中把 `deployerCode` 占位补成真实验证码（或使用仍有效的 `bootstrapTicket` 调接口），也可继续走「手动创建」。
+3. **完成与重启规则**：
+   - 建号成功即消费验证码与票据，并自动删除自动生成的 `/data/bootstrap-deployer-code.txt`；若 `WB_DEPLOYER_CODE_FILE` 指向可写的外部文件，成功后也会被一并清理（只读文件删除失败会被忽略）。再次初始化或再次用该验证码验证返回 HTTP 409 `already_initialized`。
+   - 仍未建号（空库）时重启服务：只要未显式设置有效的 `WB_DEPLOYER_CODE` / `WB_DEPLOYER_CODE_FILE`，就会重新生成随机验证码并覆盖文件，内存中的旧票据同时作废（未固定 `WB_INSTANCE_ID` 时 `instance_id` 也会重新随机生成）。遇到 `410 deployer_code_expired`、`410 bootstrap_ticket_expired` 或刚重启过空库，请重新读取文件里的最新 `code` 再操作；票据过期则在页面重新点「验证部署者」。
+   - 已完成建号后重启：不会再生成验证码文件，`GET /api/auth/bootstrap-status` 返回 `needsBootstrap: false`、`state: "initialized"`、`deployerVerificationRequired: false`，原账号密码可正常登录。
+
+> **兼容路径：启动期旧种子自动建号（非默认，慎用）**：在非单机模式（`WB_STANDALONE_DESKTOP` 不为 `1`）显式设置非空 `WB_INIT_ADMIN_USER` 或 `WB_INIT_ADMIN_PASSWORD_FILE` 时，服务会在启动阶段直接建初始 `super_admin` 并跳过部署者验证码文件门禁：用户名取 `WB_INIT_ADMIN_USER`（默认 `admin`），密码优先读取 `WB_INIT_ADMIN_PASSWORD_FILE`；未取得非空密码文件时生成随机密码，并在数据库同级目录写入 `init-admin.txt`（权限 `0600`，含 `username=`、`password=`、`created_at=` 行）。这条路径发生在 HTTP 监听之前、不经过 `agent-setup` 响应：请在本机安全读取凭据，登录响应同样不回显该密码；妥善保存后可手动删除 `init-admin.txt`（库中已有 `super_admin` 时重启不会重新生成文件或改密）。注意服务端启动种子只读取 `WB_INIT_ADMIN_USER` 与 `WB_INIT_ADMIN_PASSWORD_FILE`，**不读取 `WB_INIT_ADMIN_PASSWORD` 明文环境变量**（`.env.example` 里该项注释与现行 `startServer` 不一致）；只设 `WB_INIT_ADMIN_PASSWORD` 不会触发种子建号，仍会进入部署者验证码门禁。新部署建议优先使用上面的部署者验证码门禁与引导页流程。
 
 **持久卷与挂载边界**（详见 [docs/getting-started.md](docs/getting-started.md) 与 [deploy/compose.v3.example.yaml](deploy/compose.v3.example.yaml)）：
 
@@ -165,7 +203,7 @@ npm ci && npm run build
 node apps/api/dist/server.mjs
 ```
 
-默认监听 `http://127.0.0.1:18097`（`WB_HOST` / `WB_PORT` 可改），默认数据库 `./data/workbench-v3.sqlite`（`WB_DB_PATH` 可改），自动查找 `apps/web/dist`。源码空库启动同样走部署者验证码引导（验证码文件默认在 `./data/bootstrap-deployer-code.txt`）。
+默认监听 `http://127.0.0.1:18097`（`WB_HOST` / `WB_PORT` 可改），默认数据库 `./data/workbench-v3.sqlite`（`WB_DB_PATH` 可改），自动查找 `apps/web/dist`。未显式设置旧种子变量时，源码空库启动默认同样走部署者验证码门禁（验证码文件默认在 `./data/bootstrap-deployer-code.txt`，新建数据目录默认权限 `0700`），打开页面后同样可选「交给 AI 助手自动配置」或「手动创建」；直接 `node` 不会自动读 `.env`，需用 `node --env-file=.env apps/api/dist/server.mjs` 或先导出环境变量。
 
 ---
 
