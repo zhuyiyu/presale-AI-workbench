@@ -17,7 +17,7 @@
     "build:web": "npm run build --workspace=@workbench/web",
     "build": "npm run build:web && npm run build:api",
     "build:skill-zip": "node scripts/build-skill-zip.mjs",
-    "test:scripts": "node --test scripts/build-skill-zip.test.mjs scripts/desktop-output.test.mjs",
+    "test:scripts": "node --test scripts/build-skill-zip.test.mjs scripts/desktop-output.test.mjs scripts/convert-legacy-json.test.mjs",
     "test:e2e": "node scripts/e2e-full-acceptance.mjs --suite=all"
   },
   "devDependencies": {
