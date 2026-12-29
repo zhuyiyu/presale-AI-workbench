@@ -351,7 +351,33 @@ async function main() {
       const loc = page.locator(selector).filter({ hasText: marker }).first();
       await loc.waitFor({ state: 'visible', timeout: 8000 });
       await loc.scrollIntoViewIfNeeded();
-      const box = await loc.boundingBox();
+      // For multi-line targets (e.g. wrapped project progress summaries), use a DOM
+      // text Range to select inside the first rendered line instead of the element
+      // bbox midpoint (which can fall in the gap between two lines).
+      const rangeRect = await loc.evaluate((el, needle) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node) {
+          const text = node.textContent || '';
+          const offset = text.indexOf(needle);
+          if (offset >= 0) {
+            const fullRange = document.createRange();
+            fullRange.setStart(node, 0);
+            fullRange.setEnd(node, text.length);
+            const rects = Array.from(fullRange.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+            if (rects.length <= 1) return null;
+            const charRange = document.createRange();
+            charRange.setStart(node, offset);
+            charRange.setEnd(node, Math.min(text.length, offset + 1));
+            const charRect = charRange.getBoundingClientRect();
+            const lineRect = rects.find((r) => Math.abs(r.top - charRect.top) < 2) || rects[0];
+            return { x: lineRect.left, y: lineRect.top, width: lineRect.width, height: lineRect.height };
+          }
+          node = walker.nextNode();
+        }
+        return null;
+      }, marker);
+      const box = rangeRect ?? (await loc.boundingBox());
       return box ? { rect: { ...box, width: Math.max(16, box.width * 0.8) }, overshootRight: false, targetKind } : null;
     };
     // 日历实选助手：按标题文本节点精确字符 Range 取像素，确保只拖选真实标题字符而非时间/日期/空串。
