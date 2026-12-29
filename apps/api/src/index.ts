@@ -230,29 +230,16 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
         console.warn('[workbench-v3-api] scheduler.stop failed during shutdown:', err);
       }
 
-      // 3. Close both HTTP listeners simultaneously, with 2s idle-close and 3s force-close timers.
-      const closePromises = Promise.all([closeHttpServer(relayServer), closeHttpServer(server)]);
-      const idleTimer = setTimeout(() => {
-        invokeOptionalClose(relayServer, 'closeIdleConnections');
-        invokeOptionalClose(server, 'closeIdleConnections');
-      }, 2_000);
-      const forceTimer = setTimeout(() => {
-        invokeOptionalClose(relayServer, 'closeAllConnections');
-        invokeOptionalClose(server, 'closeAllConnections');
-      }, 3_000);
-      if (typeof idleTimer.unref === 'function') idleTimer.unref();
-      if (typeof forceTimer.unref === 'function') forceTimer.unref();
-
-      // 4. Wait for active scheduler ticks and admitted in-flight HTTP handlers,
-      //    then proactively close all SSE streams so /api/stream receives a clean EOF
-      //    before waiting on HTTP server close / forceTimer.
+      // 3. Keep HTTP listeners open during bounded drain so in-flight tasks can receive
+      //    POST /api/relay/reply receipts while middleware rejects new business requests with 503.
+      const drainBudgetMs = Math.min(4_000, remainingMs());
       const [schedResult, httpResult] = await Promise.all([
-        scheduler.stopAndDrain(remainingMs()).catch((err) => {
+        scheduler.stopAndDrain(drainBudgetMs).catch((err) => {
           failed = true;
           console.error('[workbench-v3-api] scheduler.stopAndDrain failed during shutdown:', err);
           return { pending: 1 };
         }),
-        api.waitForInFlightRequests(remainingMs()).catch((err) => {
+        api.waitForInFlightRequests(drainBudgetMs).catch((err) => {
           failed = true;
           console.error('[workbench-v3-api] waitForInFlightRequests failed during shutdown:', err);
           return { pending: 1 };
@@ -266,11 +253,27 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
         console.warn('[workbench-v3-api] sseHub.close failed during shutdown:', err);
       }
 
+      // 4. Close both HTTP listeners once in-flight handlers have drained (or budget elapsed).
+      const closePromises = Promise.all([closeHttpServer(relayServer), closeHttpServer(server)]);
+      invokeOptionalClose(relayServer, 'closeIdleConnections');
+      invokeOptionalClose(server, 'closeIdleConnections');
+      const closeBudgetMs = Math.min(1_000, remainingMs());
+      const idleTimer = setTimeout(() => {
+        invokeOptionalClose(relayServer, 'closeIdleConnections');
+        invokeOptionalClose(server, 'closeIdleConnections');
+      }, Math.min(100, closeBudgetMs));
+      const forceTimer = setTimeout(() => {
+        invokeOptionalClose(relayServer, 'closeAllConnections');
+        invokeOptionalClose(server, 'closeAllConnections');
+      }, Math.min(500, closeBudgetMs));
+      if (typeof idleTimer.unref === 'function') idleTimer.unref();
+      if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
       let closeTimer: ReturnType<typeof setTimeout> | null = null;
       await Promise.race([
         closePromises,
         new Promise<void>((resolveWait) => {
-          closeTimer = setTimeout(resolveWait, Math.min(3_500, remainingMs()));
+          closeTimer = setTimeout(resolveWait, closeBudgetMs);
           if (typeof closeTimer.unref === 'function') closeTimer.unref();
         }),
       ]);

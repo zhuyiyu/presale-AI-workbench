@@ -314,3 +314,148 @@ test('P1-3 (BACKUP-02.001): draining rejects new business & task pull but delive
   assert.equal(replyPass.status, 404);
   assert.notEqual(((await replyPass.json()) as Row).code, 'server_draining');
 });
+
+test('P1-2b (ADMIN-01.003): concurrent sync chats respect dailyLimit=1 and upstream failure releases reservation', { timeout: 30_000 }, async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'wb-p1-quota-conc-'));
+  const port = await getFreePort();
+  const relayToken = `rel_${randomBytes(16).toString('hex')}`;
+  const envKeys = ['WB_HOST', 'WB_PORT', 'WB_DB_PATH', 'WB_EDITION', 'WB_RELAY_AGENT_TOKEN', 'WB_RELAY_PORT', 'WB_STANDALONE_DESKTOP', 'WB_NEWS_DELIVERY', 'WB_DISABLE_PATROL', 'WB_ALLOW_INSECURE_LOOPBACK_HTTP', 'WB_OUTBOUND_ALLOWED_HOSTS'] as const;
+  const savedEnv = new Map<string, string | undefined>(envKeys.map((k) => [k, process.env[k]]));
+  const savedExitCode = process.exitCode;
+  let started: ReturnType<typeof startServer> | null = null;
+  let workerRunning = true, workerLoop: Promise<void> | null = null;
+  try {
+    Object.assign(process.env, {
+      WB_HOST: '127.0.0.1', WB_PORT: String(port), WB_DB_PATH: join(tmpDir, 'quota-conc.sqlite'), WB_EDITION: 'enterprise', WB_RELAY_AGENT_TOKEN: relayToken,
+      WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost',
+    });
+    delete process.env.WB_RELAY_PORT; delete process.env.WB_STANDALONE_DESKTOP;
+    started = startServer();
+    const admin = createUser(started.db, { username: 'quota_c_admin', password: randomBytes(9).toString('hex'), role: 'super_admin' });
+    const memberA = createUser(started.db, { username: 'quota_c_mem_a', password: randomBytes(9).toString('hex'), role: 'member' });
+    const memberB = createUser(started.db, { username: 'quota_c_mem_b', password: randomBytes(9).toString('hex'), role: 'member' });
+    const adminTok = createUserApiToken(started.db, { userId: admin.id, name: 'qa', scopes: ['full'], allowDirectWrite: true }).plainToken;
+    const memATok = createUserApiToken(started.db, { userId: memberA.id, name: 'qma', scopes: ['full'], allowDirectWrite: true }).plainToken;
+    const memBTok = createUserApiToken(started.db, { userId: memberB.id, name: 'qmb', scopes: ['full'], allowDirectWrite: true }).plainToken;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const postJson = async (path: string, token: string, body: unknown) => {
+      const res = await fetch(`${baseUrl}${path}`, { method: 'POST', headers: authHeaders(token), body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as Row };
+    };
+    await withTimeout((async () => {
+      for (let i = 0; i < 80; i++) { try { if ((await fetch(`${baseUrl}/health`)).ok) return; } catch { /* retry */ } await sleep(50); }
+      throw new Error('server never became healthy');
+    })(), 10_000, 'health');
+    for (const uid of [memberA.id, memberB.id])
+      assert.equal((await postJson('/api/actions/admin.user.set_policy', adminTok, { via: 'web', payload: { userId: uid, aiPolicy: { dailyLimit: 1 } } })).status, 200);
+    const projRes = await postJson('/api/actions/project.create', memATok, { via: 'web', payload: { name: '并发配额项目' } });
+    assert.equal(projRes.status, 200, JSON.stringify(projRes.body));
+    const projectId = sub(sub(projRes.body, 'data'), 'project').id as string;
+    let modelCalls = 0, failNextCall = false;
+    const instanceId = 'inst_quota_conc_001';
+    const workerHeaders = { authorization: `Bearer ${relayToken}`, 'x-wb-instance': instanceId, 'content-type': 'application/json' };
+    assert.equal((await fetch(`${baseUrl}/api/relay/catalog`, { method: 'POST', headers: workerHeaders,
+      body: JSON.stringify({ defaultModel: 'mock/quota-model', models: [{ id: 'mock/quota-model', label: 'Quota Model' }], agent: { name: '并发配额助手', driver: 'loopback-quota', protocolVersion: '1.1', instanceId, capabilities: { memory: false, hostDocs: false, structuredOutput: false } } }),
+    })).status, 200);
+    workerLoop = (async () => {
+      while (workerRunning) {
+        try {
+          const tr = await fetch(`${baseUrl}/api/relay/take?waitMs=200`, { method: 'POST', headers: workerHeaders });
+          if (!workerRunning) break;
+          if (tr.status !== 200) { await sleep(20); continue; }
+          const task = (await tr.json()) as { id?: string; session?: string };
+          if (!task.id || !task.session) continue;
+          modelCalls += 1;
+          const shouldFail = failNextCall; failNextCall = false;
+          void (async () => {
+            await sleep(300);
+            const payload = shouldFail ? { id: task.id, session: task.session, error: 'simulated upstream failure' } : { id: task.id, session: task.session, text: 'CONC_QUOTA_OK' };
+            await fetch(`${baseUrl}/api/relay/reply`, { method: 'POST', headers: workerHeaders, body: JSON.stringify(payload) }).catch(() => {});
+          })();
+        } catch { if (workerRunning) await sleep(30); }
+      }
+    })();
+    const [r1, r2] = await withTimeout(Promise.all([
+      postJson('/api/ai/chat', memATok, { scopeId: 'global', message: '并发提问一' }),
+      postJson('/api/ai/chat', memATok, { scopeId: `project:${projectId}`, message: '并发提问二' }),
+    ]), 15_000, 'concurrent sync chats');
+    assert.deepEqual([r1.status, r2.status].sort((a, b) => a - b), [200, 429], JSON.stringify([r1, r2]));
+    assert.equal((r1.status === 429 ? r1 : r2).body.code, 'quota_exceeded');
+    assert.equal(modelCalls, 1, `expected upstream called once, got ${modelCalls}`);
+    failNextCall = true;
+    const failedRes = await withTimeout(postJson('/api/ai/chat', memBTok, { scopeId: 'global', message: '失败释放测试' }), 15_000, 'failed chat');
+    assert.equal(failedRes.status, 502, JSON.stringify(failedRes.body));
+    const retryOk = await withTimeout(postJson('/api/ai/chat', memBTok, { scopeId: 'global', message: '失败后重试成功' }), 15_000, 'retry chat');
+    assert.equal(retryOk.status, 200, JSON.stringify(retryOk.body));
+    const afterCap = await withTimeout(postJson('/api/ai/chat', memBTok, { scopeId: 'global', message: '超额拦截' }), 10_000, 'over limit chat');
+    assert.equal(afterCap.status, 429, JSON.stringify(afterCap.body)); assert.equal(afterCap.body.code, 'quota_exceeded');
+  } finally {
+    workerRunning = false;
+    if (workerLoop) await Promise.race([workerLoop, sleep(1_000)]);
+    if (started) await started.shutdown();
+    for (const k of envKeys) { const v = savedEnv.get(k); if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    process.exitCode = savedExitCode;
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P1-3b (BACKUP-02.001): packaged server.mjs ONE_TASK=1 SIGNAL_MS=300 REPLY_MS=1200 delivers reply and returns exact 503', { timeout: 40_000 }, async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'wb-p1-drain-dist-'));
+  const port = await getFreePort();
+  const dbPath = join(tmpDir, 'drain-dist.sqlite');
+  const relayToken = `rel_${randomBytes(16).toString('hex')}`;
+  const seedDb = openDatabase(dbPath, { initSchema: true });
+  const owner = createUser(seedDb, { username: 'drain_dist_owner', password: randomBytes(9).toString('hex'), role: 'super_admin' });
+  const tok = createUserApiToken(seedDb, { userId: owner.id, name: 'drain-dist', scopes: ['full'], allowDirectWrite: true });
+  seedDb.close();
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env, WB_HOST: '127.0.0.1', WB_PORT: String(port), WB_DB_PATH: dbPath, WB_RELAY_AGENT_TOKEN: relayToken,
+    WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost',
+  };
+  delete childEnv.WB_RELAY_PORT; delete childEnv.WB_STANDALONE_DESKTOP;
+  const child = spawn(process.execPath, ['apps/api/dist/server.mjs'], { cwd: V3_ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr?.on('data', (c: Buffer) => { stderr += c.toString('utf8'); });
+  const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => { child.once('exit', (code, signal) => resolve({ code, signal })); });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const freshAgent = new http.Agent({ keepAlive: false });
+  const replyText = `DRAIN_DIST_OK_${randomBytes(4).toString('hex')}`;
+  const workerHeaders = { authorization: `Bearer ${relayToken}`, 'x-wb-instance': 'inst_drain_dist_0001' };
+  try {
+    await withTimeout((async () => {
+      for (let i = 0; i < 120; i++) { try { if ((await fetch(`${baseUrl}/health`)).ok) return; } catch { /* retry */ } await sleep(80); }
+      throw new Error(`packaged server never became healthy\n${stderr}`);
+    })(), 15_000, 'packaged /health');
+    const cat = await nodeHttpJson(port, 'POST', '/api/relay/catalog', {
+      defaultModel: 'mock/drain-model', models: [{ id: 'mock/drain-model', label: 'Drain Model' }],
+      agent: { name: '打包排空助手', driver: 'loopback-drain', protocolVersion: '1.1', instanceId: 'inst_drain_dist_0001', capabilities: { memory: false, hostDocs: false, structuredOutput: false } },
+    }, workerHeaders, freshAgent);
+    assert.equal(cat.status, 200, cat.text);
+    const takeP = nodeHttpJson(port, 'POST', '/api/relay/take?waitMs=4000', {}, workerHeaders, freshAgent);
+    await sleep(60);
+    const chatP = (async (): Promise<{ status: number; json: Row }> => {
+      const r = await fetch(`${baseUrl}/api/ai/chat`, { method: 'POST', headers: authHeaders(tok.plainToken), body: JSON.stringify({ scopeId: 'global', message: '打包版在途排水提问' }) });
+      return { status: r.status, json: (await r.json()) as Row };
+    })();
+    const taken = await withTimeout(takeP, 10_000, 'single /take');
+    assert.equal(taken.status, 200, taken.text);
+    const task = { id: String(taken.body.id), session: String(taken.body.session) };
+    const replyP = sleep(1_200).then(() => nodeHttpJson(port, 'POST', '/api/relay/reply', { ...task, text: replyText }, workerHeaders, freshAgent));
+    await sleep(300); child.kill('SIGTERM'); await sleep(150);
+    for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/ai/chat']] as const) {
+      const nr = await nodeHttpJson(port, method, path, method === 'POST' ? { scopeId: 'global', message: '排空期新请求' } : undefined, authHeaders(tok.plainToken), freshAgent);
+      assert.equal(nr.status, 503, `${method} ${path} expected 503 during drain, got ${nr.status}`); assert.equal(nr.body.code, 'server_draining');
+    }
+    const replyRes = await withTimeout(replyP, 8_000, 'delayed /reply on fresh TCP');
+    assert.equal(replyRes.status, 200, replyRes.text);
+    const chatRes = await withTimeout(chatP, 5_000, 'in-flight chat response');
+    assert.equal(chatRes.status, 200, JSON.stringify(chatRes.json)); assert.equal(chatRes.json.ok, true);
+    assert.ok(String(chatRes.json.reply).includes(replyText), `unexpected reply: ${JSON.stringify(chatRes.json)}`);
+    const exitRes = await withTimeout(exitPromise, 10_000, 'clean packaged exit');
+    assert.equal(exitRes.code, 0, `child exit=${JSON.stringify(exitRes)}\n${stderr}`);
+  } finally {
+    freshAgent.destroy();
+    if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await Promise.race([exitPromise, sleep(2_000)]); }
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

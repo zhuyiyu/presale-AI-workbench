@@ -45,6 +45,7 @@ export const defaultPolicyEvaluator: PolicyEvaluator = {
 export interface AiQuotaCheckResult {
   allowed: boolean;
   reason?: string;
+  release?: () => void;
 }
 
 /**
@@ -63,6 +64,7 @@ export const noopAiQuotaGuard: AiQuotaGuard = {
 
 /** Enterprise daily AI quota: counts today's completed user turns plus active chat jobs. */
 export function createDailyAiQuotaGuard(db: DatabaseSync): AiQuotaGuard {
+  const pendingByUser = new Map<string, number>();
   return {
     check(actor) {
       const row = db.prepare('SELECT role, ai_policy_json FROM users WHERE id = ?').get(actor.userId) as Pick<DbUserRow, 'role' | 'ai_policy_json'> | undefined;
@@ -74,10 +76,23 @@ export function createDailyAiQuotaGuard(db: DatabaseSync): AiQuotaGuard {
       const from = start.toISOString(), to = new Date(start.getTime() + 86_400_000).toISOString();
       const done = db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE user_id = ? AND role = 'user' AND created_at >= ? AND created_at < ?").get(actor.userId, from, to) as { n: number } | undefined;
       const active = db.prepare("SELECT COUNT(*) AS n FROM ai_jobs WHERE user_id = ? AND kind = 'chat' AND status IN ('queued', 'running')").get(actor.userId) as { n: number } | undefined;
-      const used = Number(done?.n ?? 0) + Number(active?.n ?? 0);
-      return used >= limit
-        ? { allowed: false, reason: `今日 AI 助手调用次数已达每日限额（${limit} 次），请明日再试或联系管理员调整` }
-        : { allowed: true };
+      const reserved = pendingByUser.get(actor.userId) ?? 0;
+      const used = Number(done?.n ?? 0) + Number(active?.n ?? 0) + reserved;
+      if (used >= limit) {
+        return { allowed: false, reason: `今日 AI 助手调用次数已达每日限额（${limit} 次），请明日再试或联系管理员调整` };
+      }
+      pendingByUser.set(actor.userId, reserved + 1);
+      let released = false;
+      return {
+        allowed: true,
+        release: () => {
+          if (released) return;
+          released = true;
+          const current = pendingByUser.get(actor.userId) ?? 0;
+          if (current <= 1) pendingByUser.delete(actor.userId);
+          else pendingByUser.set(actor.userId, current - 1);
+        },
+      };
     },
   };
 }

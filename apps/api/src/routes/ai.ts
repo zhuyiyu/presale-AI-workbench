@@ -544,6 +544,7 @@ export function createAiRoutes(options: {
     onRelayTaskCreated?: (id: string) => void;
     checkCancelled?: () => boolean;
     verifiedQuote?: VerifiedQuote | null;
+    onQuotaCommitted?: () => void;
   }) {
     const { actor, d } = input;
     const today = new Date().toISOString().slice(0, 10);
@@ -807,6 +808,7 @@ export function createAiRoutes(options: {
         assistantMessageId: Number(assistantRun.lastInsertRowid),
       };
     });
+    input.onQuotaCommitted?.();
     const assistantMessage = { lastInsertRowid: inserted.assistantMessageId };
 
     // Privacy filter & dedupe for AI-proposed suggestions using tightened live actor
@@ -1384,6 +1386,7 @@ export function createAiRoutes(options: {
         429
       );
     }
+    try {
 
     if (!relayCanAttempt(relayBridge, actor)) {
       return c.json(
@@ -1464,6 +1467,7 @@ export function createAiRoutes(options: {
            last_heartbeat_at, started_at, updated_at, finished_at
          ) VALUES (?, ?, ?, 'chat', 'queued', 'queued', ?, 1, NULL, '', '', 0, ?, ?, ?, NULL)`
       ).run(jobId, actor.userId, d.scopeId, initialDetail, Date.now(), startedAt, startedAt);
+      quota.release?.();
       const runtime: ActiveJobRuntime = {
         controller: new AbortController(),
         relayTaskId: null,
@@ -1533,6 +1537,7 @@ export function createAiRoutes(options: {
         signal: c.req.raw.signal,
         sessionId: c.get('sessionId'),
         verifiedQuote,
+        onQuotaCommitted: quota.release,
       });
       return c.json({
         ok: true,
@@ -1560,6 +1565,9 @@ export function createAiRoutes(options: {
       return c.json({ ok: false, code: 'ai_failed', error: msg }, 502);
     } finally {
       activeSyncScopes.delete(occupancyKey);
+    }
+    } finally {
+      quota.release?.();
     }
   }
 

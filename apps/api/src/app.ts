@@ -265,18 +265,22 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
   });
 
   const waitForInFlightRequests = async (timeoutMs = 5_000): Promise<{ pending: number }> => {
-    if (inFlightRequests.size === 0) return { pending: 0 };
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        Promise.allSettled([...inFlightRequests]),
-        new Promise<void>((resolveWait) => {
-          timer = setTimeout(resolveWait, Math.max(0, timeoutMs));
-          if (typeof timer.unref === 'function') timer.unref();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
+    const waitDeadline = Date.now() + Math.max(0, timeoutMs);
+    while (inFlightRequests.size > 0) {
+      const left = waitDeadline - Date.now();
+      if (left <= 0) break;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          Promise.allSettled([...inFlightRequests]),
+          new Promise<void>((resolveWait) => {
+            timer = setTimeout(resolveWait, left);
+            if (typeof timer.unref === 'function') timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     return { pending: inFlightRequests.size };
   };
