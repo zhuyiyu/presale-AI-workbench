@@ -4314,15 +4314,22 @@ svg .review-bar-added.is-zero {
   .composer-box .composer-keyboard-hint { display: none; }
 }
 
-/* 划词「问 AI」浮条：深墨胶囊高对比静止态，悬浮清晰 */
+/* 划词「问 AI」浮条：紧凑白底、细暖灰边、轻阴影、小圆角、深色问 AI、灰色快捷键 */
 .quote-toolbar[role="toolbar"] {
-  padding: 3px; border: 1px solid rgba(24, 24, 27, 0.92); border-radius: 9px;
-  background: rgba(24, 24, 27, 0.92); backdrop-filter: blur(6px);
-  box-shadow: 0 10px 26px rgba(24, 24, 27, 0.22), 0 2px 6px rgba(24, 24, 27, 0.12);
+  padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: 0 4px 14px rgba(24, 24, 27, 0.08), 0 1px 3px rgba(24, 24, 27, 0.05);
 }
-.quote-toolbar .quote-toolbar-btn { padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.4; color: #ffffff; transition: background-color 0.12s ease, color 0.12s ease; }
-.quote-toolbar .quote-toolbar-btn:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
-.quote-toolbar .quote-toolbar-btn:active { background: rgba(255, 255, 255, 0.24); }
+.quote-toolbar .quote-toolbar-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: var(--radius-sm);
+  font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--ink-primary);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.quote-toolbar .quote-toolbar-btn:hover { background: var(--surface-subtle); color: var(--ink-primary); }
+.quote-toolbar .quote-toolbar-btn:active { background: var(--surface-active); }
+.quote-toolbar .quote-toolbar-sep { color: var(--ink-muted); font-weight: 600; }
+.quote-toolbar .quote-toolbar-kbd { color: var(--ink-muted); font-weight: 500; font-size: 11.5px; letter-spacing: 0.01em; }
 
 /* 新闻详情划线摘录与知识归档卡片：留白、分割线与标签层次 */
 .news-highlights-section > .muted.small,

@@ -30,6 +30,11 @@ const bind = (target: EventTarget, type: string, fn: EventListener, capture = fa
   target.addEventListener(type, fn, capture);
   return () => target.removeEventListener(type, fn, capture);
 };
+function formatAskAiShortcut(platform?: string): string {
+  const p = platform ?? (typeof navigator !== 'undefined' ? `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}` : '');
+  return /mac|iphone|ipad|ipod/i.test(p) ? '⌘I' : 'Ctrl+I';
+}
+
 function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkbench> }): React.ReactElement | null {
   const { actor, projects, tasks, events, notes, selectedProjectId, focusedEntity, accountGeneration, quoteContextGeneration, applyQuoteChip, setAssistantOpen, showToast, isQuoteSourceCurrent, invalidateQuoteContext } = ctx;
   const [pending, setPending] = useState<PendingQuote | null>(null);
@@ -144,7 +149,9 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
       onMouseDown={(e) => { e.preventDefault(); pressOnToolbarRef.current = true; }}>
       <button type="button" className="quote-toolbar-btn" onMouseDown={(e) => e.preventDefault()}
         onClick={() => applyVerdict(pendingRef.current?.verdict ?? { kind: 'empty' }, pendingRef.current?.generation)}>
-        问 AI
+        <span>问 AI</span>
+        <span className="quote-toolbar-sep" aria-hidden="true">·</span>
+        <span className="quote-toolbar-kbd" aria-hidden="true">{formatAskAiShortcut()}</span>
       </button>
     </div>
   );
