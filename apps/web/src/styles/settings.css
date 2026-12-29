@@ -1161,3 +1161,35 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Semantic Settings Groups, Desktop Close Modal & Simplified Widget Guide */
+.settings-group-nav { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 6px; padding: 8px 10px; margin-bottom: 4px; background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; scrollbar-width: thin; }
+.settings-group-nav-btn { flex: 0 0 auto; padding: 6px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--ink-secondary); font-size: 12.5px; font-weight: 600; line-height: 1.3; white-space: nowrap; cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease; }
+.settings-group-nav-btn:hover { background: var(--surface-canvas-alt); color: var(--ink-primary); }
+.settings-group-nav-btn.is-active { background: var(--ink); color: var(--surface-card); border-color: var(--ink); }
+.settings-group-nav-btn:focus-visible { outline: 2px solid var(--signal-orange); outline-offset: 2px; }
+.settings-group { display: flex; flex-direction: column; gap: 14px; padding-top: 12px; scroll-margin-top: 64px; }
+.settings-group-head { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
+.settings-group-title { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.02em; color: var(--text-strong); line-height: 1.3; }
+.settings-group-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.settings-select-sm { min-width: 196px; max-width: 100%; padding: 6px 10px; font-size: 13px; }
+.desktop-close-modal-card { max-width: 440px; }
+.desktop-close-options { display: flex; flex-direction: column; gap: 10px; }
+.desktop-close-option { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-card); cursor: pointer; transition: border-color 0.14s ease, background-color 0.14s ease; }
+.desktop-close-option:hover, .desktop-close-option.is-selected { background: var(--surface-canvas-alt); border-color: var(--border-strong); }
+.desktop-close-option.is-selected { border-color: var(--ink); }
+.desktop-close-option input[type="radio"] { margin-top: 2px; flex-shrink: 0; accent-color: var(--ink); }
+.desktop-close-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.desktop-close-option-title { font-size: 13.5px; font-weight: 650; color: var(--text-strong); }
+.desktop-close-option-desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.desktop-close-remember { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12.5px; color: var(--ink-secondary); cursor: pointer; user-select: none; }
+.desktop-close-remember input[type="checkbox"] { accent-color: var(--ink); }
+.widget-unconnected-guide { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 28px 20px; margin: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-card); }
+.widget-unconnected-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 999px; background: var(--surface-canvas-alt); border: 1px solid var(--border-subtle); }
+.widget-unconnected-title { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
+.widget-unconnected-desc { margin: 0; max-width: 260px; line-height: 1.6; }
+.widget-unconnected-actions { margin-top: 4px; }
+@media (max-width: 540px) {
+  .settings-group-nav { padding: 6px 8px; }
+  .settings-select-sm { width: 100%; min-width: 0; }
+}

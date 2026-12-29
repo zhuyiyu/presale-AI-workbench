@@ -18,6 +18,7 @@ import {
   sendDesktopNotification,
   type DesktopMode,
 } from '../lib/desktop';
+import { openMainWorkbenchTarget } from '../lib/desktop-ipc';
 import { DEFAULT_VOICE_STATUS } from '../store/useWorkbenchStore';
 import {
   bumpWidgetPairingVersion,
@@ -89,6 +90,28 @@ function formatMonthDay(ymd: string): string {
 function formatTodayLabel(ymd: string): string {
   if (!ymd || ymd.length < 10) return '';
   return `${Number(ymd.slice(5, 7))}月${Number(ymd.slice(8, 10))}日`;
+}
+
+export interface WidgetUnconnectedGuideProps {
+  standalone?: boolean;
+  onOpenMainWorkbench: () => void;
+}
+
+export function WidgetUnconnectedGuide({ standalone = false, onOpenMainWorkbench }: WidgetUnconnectedGuideProps) {
+  return (
+    <div className="widget-connect-box widget-unconnected-guide" data-widget-unconnected="true" onDoubleClick={onOpenMainWorkbench}>
+      <div className="widget-unconnected-icon" aria-hidden="true"><BrandLogoIcon size={22} /></div>
+      <strong className="widget-unconnected-title">{standalone ? '主工作台尚未解锁' : '尚未连接主工作台'}</strong>
+      <p className="muted small widget-unconnected-desc">
+        {standalone
+          ? '请先在主工作台完成解锁，就绪后悬浮窗会自动同步本周待办与今日日程。'
+          : '请先在主工作台完成配置并登录连接，就绪后悬浮窗会自动同步本周待办与今日日程。'}
+      </p>
+      <div className="widget-unconnected-actions">
+        <button type="button" className="btn btn-primary btn-sm" onClick={onOpenMainWorkbench}>打开主工作台</button>
+      </div>
+    </div>
+  );
 }
 
 export function WidgetView() {
@@ -1190,6 +1213,15 @@ export function WidgetView() {
     };
   }, [desktopShell, handleToggleCollapse, loadVoiceStatus]);
 
+  const handleOpenMainWorkbench = useCallback(async () => {
+    const base =
+      desktopMode === 'standalone-sidecar'
+        ? standaloneUrl || undefined
+        : conn.serverUrl || standaloneUrl || undefined;
+    const target = base ? `${base.replace(/\/+$/, '')}/` : undefined;
+    await openMainWorkbenchTarget(target);
+  }, [conn.serverUrl, desktopMode, standaloneUrl]);
+
   const handleOpenWorkbench = async (view?: 'tasks' | 'calendar') => {
     const path = view === 'tasks' ? '/tasks' : view === 'calendar' ? '/calendar' : '/';
     if (view && desktopShell && desktopMode === 'standalone-sidecar') {
@@ -1274,10 +1306,19 @@ export function WidgetView() {
             onPointerCancel={() => {
               orbPointerDownRef.current = null;
             }}
+            onDoubleClick={() => {
+              if (authRequired) {
+                void handleOpenMainWorkbench();
+              }
+            }}
             onClick={(e) => {
               const start = orbPointerDownRef.current;
               orbPointerDownRef.current = null;
               if (start && (start.dragged || Math.hypot(e.screenX - start.x, e.screenY - start.y) > 5)) {
+                return;
+              }
+              if (authRequired) {
+                void handleOpenMainWorkbench();
                 return;
               }
               void handleToggleCollapse(false);
@@ -1463,12 +1504,12 @@ export function WidgetView() {
               </div>
             ) : null}
           </div>
-        ) : authRequired && desktopMode === 'standalone-sidecar' ? (
-          <div className="widget-connect-box">
-            <strong>本地桌面连接需要重新解锁</strong>
-            <p className="muted small">请返回主窗口解锁或重启桌面端后再试。</p>
-          </div>
-        ) : (authRequired || showConnectForm) && desktopMode !== 'standalone-sidecar' ? (
+        ) : authRequired ? (
+          <WidgetUnconnectedGuide
+            standalone={desktopMode === 'standalone-sidecar'}
+            onOpenMainWorkbench={() => void handleOpenMainWorkbench()}
+          />
+        ) : showConnectForm && desktopMode !== 'standalone-sidecar' ? (
           <CloudPairingGuide
             variant="widget"
             initialServerUrl={conn.serverUrl}
@@ -1495,7 +1536,7 @@ export function WidgetView() {
               setStatusNotice('已解除本机配对，云端账号和数据不受影响');
               setConn({ serverUrl: '', token: '' });
               setAuthRequired(true);
-              setShowConnectForm(true);
+              setShowConnectForm(false);
             }}
           />
         ) : (

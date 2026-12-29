@@ -25,6 +25,13 @@ import {
   sendDesktopNotificationWithResult,
   type SettingsRefreshResult,
 } from '../lib/desktop';
+import {
+  loadDesktopCloseBehavior,
+  loadDesktopWidgetVisible,
+  saveDesktopCloseBehavior,
+  saveDesktopWidgetVisible,
+  type DesktopCloseBehavior,
+} from '../lib/desktop-ipc';
 import type {
   AuditLogItem,
   ConnectedAgentInfo,
@@ -42,6 +49,17 @@ import { extractStandaloneLockIssue, useWorkbench } from '../store/useWorkbenchS
 
 type SlotId = 'chat' | 'news';
 type CsvKind = 'projects' | 'tasks';
+
+export type SettingsSectionId = 'ai' | 'content' | 'desktop' | 'schedule' | 'security' | 'backup';
+
+export const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSectionId; label: string; desc: string }> = [
+  { id: 'ai', label: 'AI 助手与模型', desc: '运行状态、模型选择、协作权限与语音输入' },
+  { id: 'content', label: '资讯与学习', desc: '新闻推送、英文自动翻译与每日一知偏好' },
+  { id: 'desktop', label: '桌面端与悬浮窗', desc: '桌面悬浮待办显隐、关闭主窗口行为与系统轻通知' },
+  { id: 'schedule', label: '工作节奏与日历', desc: '工作与午休时段、早晚巡检提醒及手动日历导入' },
+  { id: 'security', label: '账号与安全', desc: '本地口令锁、登录密码与外部助手接入' },
+  { id: 'backup', label: '数据备份与迁移', desc: 'JSON/CSV 备份导出与数据迁移预检' },
+];
 
 interface SlotCfg {
   model: string;
@@ -1587,6 +1605,33 @@ export function SettingsView() {
     );
   };
 
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('ai');
+  const [desktopWidgetVisible, setDesktopWidgetVisible] = useState<boolean>(() => loadDesktopWidgetVisible());
+  const [desktopCloseBehavior, setDesktopCloseBehavior] = useState<DesktopCloseBehavior>(() => loadDesktopCloseBehavior());
+  const newsAutoTranslateEn = settings.newsAutoTranslateEn === true;
+
+  const toggleNewsAutoTranslateEn = async (checked: boolean) => {
+    await saveSettingImmediately('newsAutoTranslateEn', checked, '英文新闻自动翻译');
+  };
+
+  const handleToggleDesktopWidgetVisible = async (checked: boolean) => {
+    setDesktopWidgetVisible(checked);
+    const res = await saveDesktopWidgetVisible(checked);
+    showToast(res.ok ? (checked ? '已开启桌面悬浮窗' : '已关闭桌面悬浮窗') : res.error || '悬浮窗状态保存失败', res.ok ? 'success' : 'error');
+  };
+
+  const handleChangeDesktopCloseBehavior = async (next: DesktopCloseBehavior) => {
+    setDesktopCloseBehavior(next);
+    const res = await saveDesktopCloseBehavior(next);
+    const label = next === 'exit' ? '完全退出' : next === 'tray' ? '最小化到系统托盘' : '每次关闭询问';
+    showToast(res.ok ? `已设置关闭主窗口时：${label}` : res.error || '关闭窗口偏好保存失败', res.ok ? 'success' : 'error');
+  };
+
+  const scrollToSettingsSection = (id: SettingsSectionId) => {
+    setActiveSection(id);
+    if (typeof document !== 'undefined') document.getElementById(`settings-group-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   /* ------------------------------- modules & AI caps ------------------------------- */
   const settingsLoaded = Object.keys(settings).length > 0;
   const moduleOn = (key: ModuleKey): boolean =>
@@ -2523,11 +2568,154 @@ export function SettingsView() {
 
   return (
     <div className="settings-page">
-      {/* 助手协作能力与功能插件 */}
-      <section className="card card-pad settings-card" id="assistant-capabilities-card">
+      <nav className="settings-group-nav" aria-label="设置分区导航">
+        {SETTINGS_SECTIONS.map((sec) => (
+          <button
+            key={sec.id}
+            type="button"
+            className={`settings-group-nav-btn${activeSection === sec.id ? ' is-active' : ''}`}
+            aria-current={activeSection === sec.id ? 'true' : undefined}
+            onClick={() => scrollToSettingsSection(sec.id)}
+          >
+            {sec.label}
+          </button>
+        ))}
+      </nav>
+
+      {/* 1. AI 助手与模型 */}
+      <section className="settings-group" id="settings-group-ai" data-settings-group="ai">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">AI 助手与模型</h2>
+          <p className="settings-group-desc">运行状态、模型选择、协作权限与语音输入</p>
+        </header>
+
+      {/* 运行状态 */}
+      <section className="card card-pad settings-card" data-settings-card="status">
+        <div className="settings-card-head settings-status-head">
+          <div>
+            <h2>运行状态</h2>
+          </div>
+          <div className="settings-status-actions">
+            <span
+              className={`settings-status-pill ${aiOnline ? 'is-online' : 'is-offline'}`}
+              data-settings-online={aiOnline ? 'online' : 'offline'}
+            >
+              {aiOnline ? '助手在线' : '助手离线'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={aiRefreshing}
+              onClick={() => void handleRefreshStatus()}
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+
+        <div className="settings-status-grid">
+          <div className="settings-status-block">
+            <h3>当前使用中</h3>
+            <div className="settings-summary-list">
+              <div className="settings-summary-row" data-settings-connected-agent>
+                <span className="settings-summary-label">当前连接 Agent</span>
+                <span className="settings-summary-value">
+                  {aiOnline
+                    ? aiAgentDisplayName
+                    : aiConfigured
+                      ? '待验证'
+                      : '未连接'}
+                </span>
+              </div>
+              <div className="settings-summary-row">
+                <span className="settings-summary-label">日常助手</span>
+                <span className="settings-summary-value">
+                  <span className="settings-summary-model">{effectiveChatModel}</span>
+                  <span className="settings-summary-reasoning"> · 思考 {effectiveChatReasoning}</span>
+                </span>
+              </div>
+              <div className="settings-summary-row">
+                <span className="settings-summary-label">新闻整理</span>
+                <span className="settings-summary-value">
+                  <span className="settings-summary-model">{effectiveNewsModel}</span>
+                  <span className="settings-summary-reasoning"> · 思考 {effectiveNewsReasoning}</span>
+                </span>
+              </div>
+              <div className="settings-summary-row">
+                <span className="settings-summary-label">可用模型</span>
+                <span className="settings-summary-value">{catalogCount} 个</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="settings-status-block">
+            <h3>新闻整理进度</h3>
+            <div className="settings-queue-grid">
+              <div className="settings-queue-item" data-settings-queue="ready">
+                <span className="settings-queue-value">
+                  {queueValue(['summarized', 'readyOverviews', 'done', 'organized', 'ready', 'completed'])}
+                </span>
+                <span className="settings-queue-label">已整理</span>
+              </div>
+              <div className="settings-queue-item" data-settings-queue="queued">
+                <span className="settings-queue-value">
+                  {queueValue(['queued', 'pending', 'waiting'])}
+                </span>
+                <span className="settings-queue-label">待整理</span>
+              </div>
+              <div className="settings-queue-item" data-settings-queue="running">
+                <span className="settings-queue-value">
+                  {queueValue(['runningJobs', 'running', 'processing', 'active'])}
+                </span>
+                <span className="settings-queue-label">整理中</span>
+              </div>
+              <div className="settings-queue-item" data-settings-queue="failed">
+                <span className="settings-queue-value">
+                  {queueValue(['failedJobs', 'failed', 'error', 'errors'])}
+                </span>
+                <span className="settings-queue-label">异常</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p className="settings-security-note">
+          密钥仅存服务端；AI 改动须你确认后生效。
+        </p>
+      </section>
+
+      {/* AI 模型 */}
+      <section className="card card-pad settings-card" data-settings-card="models">
         <div className="settings-card-head">
           <div>
-            <h2>助手协作能力与功能插件</h2>
+            <h2>AI 模型</h2>
+          </div>
+        </div>
+        <div className="settings-grid">
+          {renderSlotCard('chat', '日常助手')}
+          {renderSlotCard('news', '新闻整理')}
+        </div>
+        <div className="settings-footer">
+          <div className="settings-footer-info">
+            <span className="muted small">选择即自动保存，仅对新对话和新闻整理生效。</span>
+          </div>
+          <div className="settings-footer-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => void resetAllSlots()}
+            >
+              恢复全部默认
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="card card-pad settings-card" id="assistant-capabilities-card" data-settings-card="ai-capabilities">
+        <div className="settings-card-head">
+          <div>
+            <h2>助手协作权限与语音输入</h2>
+            <p className="muted small">控制助手的记忆参考、文档协作、今日建议策略及语音转写接口。</p>
           </div>
         </div>
 
@@ -2563,83 +2751,51 @@ export function SettingsView() {
           />
         </div>
 
-        <div className="settings-v22-row" data-module-row="learning">
-          <div>
-            <div className="settings-v22-label">显示每日一知</div>
-            <div className="muted small">每天最多生成 4 张学习卡片，每张调用一次助手，会占用助手额度。</div>
-          </div>
-          <IosSwitch
-            checked={moduleOn('learning')}
-            ariaLabel="每日一知模块"
-            statusText={moduleOn('learning') ? '已启用' : '已停用'}
-            onChange={(checked) => void toggleModule('learning', checked, '每日一知')}
-          />
-        </div>
 
-        {moduleOn('learning') ? (
-          <div className="settings-inline-sub" id="learning-settings">
-            <label className="learn-select-label">
-              <span>单篇时长（分钟）</span>
-              <select
-                aria-label="单篇时长（分钟）"
-                value={learningDuration}
-                onChange={(e) => void saveLearning({ duration: e.target.value }, '单篇时长')}
-              >
-                <option value="3-5">3–5</option>
-                <option value="6-10">6–10</option>
-                <option value="11-15">11–15</option>
-              </select>
-            </label>
-            <label className="learn-select-label">
-              <span>探索偏好</span>
-              <select
-                aria-label="探索偏好"
-                value={learningExplore}
-                onChange={(e) => void saveLearning({ explore: e.target.value }, '探索偏好')}
-              >
-                <option value="熟悉">熟悉</option>
-                <option value="混合">混合</option>
-                <option value="跨界">跨界</option>
-              </select>
-            </label>
+        <div className="settings-policy-section">
+          <div className="settings-policy-head">
+            <span className="settings-policy-title">今日建议与日程</span>
+            <span className="muted small">同日重复生成会替换未处理的旧建议。</span>
           </div>
-        ) : null}
 
-        <div className="settings-v22-row" data-module-row="news">
-          <div>
-            <div className="settings-v22-label">显示新闻</div>
-            <div className="muted small">每篇新闻摘要调用一次助手，会占用助手额度；采集和阅读不消耗。</div>
+          <div className="settings-v22-row">
+            <div>
+              <div className="settings-v22-label">允许微调已有任务</div>
+              <div className="muted small">优先建议顺延截止日、调优先级或转等待。</div>
+            </div>
+            <IosSwitch
+              checked={allowTaskAdjust}
+              ariaLabel="允许微调已有任务"
+              statusText={allowTaskAdjust ? '已开启' : '已关闭'}
+              onChange={(checked) => void toggleTodayPolicy('allowTaskAdjust', checked)}
+            />
           </div>
-          <IosSwitch
-            checked={moduleOn('news')}
-            ariaLabel="新闻模块"
-            statusText={moduleOn('news') ? '已启用' : '已停用'}
-            onChange={(checked) => void toggleModule('news', checked, '新闻')}
-          />
-        </div>
 
-        <div className="settings-v22-row">
-          <div>
-            <div className="settings-v22-label">应用导航</div>
+          <div className="settings-v22-row">
+            <div>
+              <div className="settings-v22-label">临期项目自动补漏任务</div>
+              <div className="muted small">临期或高风险项目无待办时补 1–2 条，自动去重。</div>
+            </div>
+            <IosSwitch
+              checked={allowGapCreateTask}
+              ariaLabel="临期项目自动补漏任务"
+              statusText={allowGapCreateTask ? '已开启' : '已关闭'}
+              onChange={(checked) => void toggleTodayPolicy('allowGapCreateTask', checked)}
+            />
           </div>
-          <IosSwitch
-            checked={appsNavOn}
-            ariaLabel="应用导航模块"
-            statusText={appsNavOn ? '已启用' : '已停用'}
-            onChange={(checked) => void toggleAppsNav(checked)}
-          />
-        </div>
 
-        <div className="settings-v22-row">
-          <div>
-            <div className="settings-v22-label">日历</div>
+          <div className="settings-v22-row">
+            <div>
+              <div className="settings-v22-label">允许 AI 主动规划日程时间块</div>
+              <div className="muted small">关闭后只排真实约定或你指定的时间。</div>
+            </div>
+            <IosSwitch
+              checked={allowAutoSchedule}
+              ariaLabel="允许 AI 主动规划日程时间块"
+              statusText={allowAutoSchedule ? '已开启' : '已关闭'}
+              onChange={(checked) => void toggleTodayPolicy('allowAutoSchedule', checked)}
+            />
           </div>
-          <IosSwitch
-            checked={moduleOn('calendar')}
-            ariaLabel="日历模块"
-            statusText={moduleOn('calendar') ? '已启用' : '已停用'}
-            onChange={(checked) => void toggleModule('calendar', checked, '日历')}
-          />
         </div>
 
         <div className="settings-v22-row" id="voice-stt-settings">
@@ -2835,12 +2991,250 @@ export function SettingsView() {
           </div>
         ) : null}
       </section>
+      </section>
 
-      {/* 提醒与显示 */}
-      <section className="card card-pad settings-card">
+      {/* 2. 资讯与学习 */}
+      <section className="settings-group" id="settings-group-content" data-settings-group="content">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">资讯与学习</h2>
+          <p className="settings-group-desc">新闻推送、英文自动翻译、每日一知与导航模块</p>
+        </header>
+
+      <section className="card card-pad settings-card" data-settings-card="content">
         <div className="settings-card-head">
           <div>
-            <h2>提醒与显示</h2>
+            <h2>新闻与每日一知</h2>
+          </div>
+        </div>
+
+        <div className="settings-v22-row" data-module-row="news">
+          <div>
+            <div className="settings-v22-label">显示新闻</div>
+            <div className="muted small">每篇新闻摘要调用一次助手，会占用助手额度；采集和阅读不消耗。</div>
+          </div>
+          <IosSwitch
+            checked={moduleOn('news')}
+            ariaLabel="新闻模块"
+            statusText={moduleOn('news') ? '已启用' : '已停用'}
+            onChange={(checked) => void toggleModule('news', checked, '新闻')}
+          />
+        </div>
+
+
+        <div className="settings-v22-row" data-settings-row="news-auto-translate">
+          <div>
+            <div className="settings-v22-label">英文新闻自动翻译</div>
+            <div className="muted small">
+              开启后后台自动翻译英文新闻标题和摘要，正文在详情页按需翻译；会消耗助手额度。
+            </div>
+          </div>
+          <IosSwitch
+            checked={newsAutoTranslateEn}
+            ariaLabel="英文新闻自动翻译"
+            statusText={newsAutoTranslateEn ? '已开启' : '已关闭'}
+            onChange={(checked) => void toggleNewsAutoTranslateEn(checked)}
+          />
+        </div>
+
+        <div className="settings-v22-row" data-module-row="learning">
+          <div>
+            <div className="settings-v22-label">显示每日一知</div>
+            <div className="muted small">每天最多生成 4 张学习卡片，每张调用一次助手，会占用助手额度。</div>
+          </div>
+          <IosSwitch
+            checked={moduleOn('learning')}
+            ariaLabel="每日一知模块"
+            statusText={moduleOn('learning') ? '已启用' : '已停用'}
+            onChange={(checked) => void toggleModule('learning', checked, '每日一知')}
+          />
+        </div>
+
+        {moduleOn('learning') ? (
+          <div className="settings-inline-sub" id="learning-settings">
+            <label className="learn-select-label">
+              <span>单篇时长（分钟）</span>
+              <select
+                aria-label="单篇时长（分钟）"
+                value={learningDuration}
+                onChange={(e) => void saveLearning({ duration: e.target.value }, '单篇时长')}
+              >
+                <option value="3-5">3–5</option>
+                <option value="6-10">6–10</option>
+                <option value="11-15">11–15</option>
+              </select>
+            </label>
+            <label className="learn-select-label">
+              <span>探索偏好</span>
+              <select
+                aria-label="探索偏好"
+                value={learningExplore}
+                onChange={(e) => void saveLearning({ explore: e.target.value }, '探索偏好')}
+              >
+                <option value="熟悉">熟悉</option>
+                <option value="混合">混合</option>
+                <option value="跨界">跨界</option>
+              </select>
+            </label>
+          </div>
+        ) : null}
+
+
+        <div className="settings-v22-row">
+          <div>
+            <div className="settings-v22-label">应用导航</div>
+          </div>
+          <IosSwitch
+            checked={appsNavOn}
+            ariaLabel="应用导航模块"
+            statusText={appsNavOn ? '已启用' : '已停用'}
+            onChange={(checked) => void toggleAppsNav(checked)}
+          />
+        </div>
+
+      </section>
+      </section>
+
+      {/* 3. 桌面端与悬浮窗 */}
+      <section className="settings-group" id="settings-group-desktop" data-settings-group="desktop">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">桌面端与悬浮窗</h2>
+          <p className="settings-group-desc">桌面悬浮待办显隐、关闭主窗口行为与系统轻通知</p>
+        </header>
+
+      <section className="card card-pad settings-card" data-settings-card="desktop">
+        <div className="settings-card-head">
+          <div>
+            <h2>桌面悬浮窗与窗口关闭</h2>
+            <p className="muted small">控制桌面悬浮待办的显示与关闭主窗口时的行为，更改后即时生效。</p>
+          </div>
+        </div>
+        <div className="settings-v22-row" data-settings-desktop-widget="true">
+          <div>
+            <div className="settings-v22-label">显示桌面悬浮窗</div>
+            <div className="muted small">工作台配置就绪并连接后显示桌面悬浮待办；关闭后仅保留主窗口。</div>
+          </div>
+          <IosSwitch checked={desktopWidgetVisible} ariaLabel="显示桌面悬浮窗" statusText={desktopWidgetVisible ? '已开启' : '已关闭'} onChange={(checked) => void handleToggleDesktopWidgetVisible(checked)} />
+        </div>
+        <div className="settings-v22-row" data-settings-close-behavior="true">
+          <div>
+            <div className="settings-v22-label">关闭主窗口时</div>
+            <div className="muted small">点击窗口右上角关闭按钮时的动作；首次关闭前会弹窗确认并默认选中「完全退出」。</div>
+          </div>
+          <div className="settings-v22-controls">
+            <select className="input settings-select-sm" aria-label="关闭主窗口时行为" value={desktopCloseBehavior} onChange={(e) => void handleChangeDesktopCloseBehavior(e.target.value as DesktopCloseBehavior)}>
+              <option value="ask">每次询问（首次关闭确认）</option>
+              <option value="exit">完全退出</option>
+              <option value="tray">最小化到系统托盘</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="settings-policy-section" data-settings-desktop-notif="true">
+          <div className="settings-policy-head">
+            <span className="settings-policy-title">桌面原生轻通知</span>
+            <span className="muted small">仅 Windows 桌面端生效，不推送飞书/微信。</span>
+          </div>
+
+          <div className="settings-v22-row">
+            <div>
+              <div className="settings-v22-label">桌面原生轻通知</div>
+            </div>
+            <IosSwitch
+              checked={desktopNotif.enabled}
+              ariaLabel="桌面原生轻通知开关"
+              statusText={desktopNotif.enabled ? '已开启' : '已关闭'}
+              onChange={(checked) =>
+                void saveDesktopNotifications(
+                  { ...desktopNotif, enabled: checked },
+                  '桌面原生轻通知'
+                )
+              }
+            />
+          </div>
+
+          {desktopNotif.enabled ? (
+            <>
+              <div className="settings-v22-row" data-settings-desktop-notif-meeting="true">
+                <div>
+                  <div className="settings-v22-label">日程开始前 10 分钟提醒</div>
+                </div>
+                <IosSwitch
+                  checked={desktopNotif.meetingBefore10m}
+                  ariaLabel="会前10分钟桌面通知"
+                  statusText={desktopNotif.meetingBefore10m ? '已开启' : '已关闭'}
+                  onChange={(checked) =>
+                    void saveDesktopNotifications(
+                      { ...desktopNotif, meetingBefore10m: checked },
+                      '会前提醒'
+                    )
+                  }
+                />
+              </div>
+
+              <div className="settings-v22-row" data-settings-desktop-notif-eod="true">
+                <div>
+                  <div className="settings-v22-label">下班总结草稿就绪提醒</div>
+                </div>
+                <IosSwitch
+                  checked={desktopNotif.eodReady}
+                  ariaLabel="下班总结桌面通知"
+                  statusText={desktopNotif.eodReady ? '已开启' : '已关闭'}
+                  onChange={(checked) =>
+                    void saveDesktopNotifications(
+                      { ...desktopNotif, eodReady: checked },
+                      '下班总结提醒'
+                    )
+                  }
+                />
+              </div>
+            </>
+          ) : null}
+
+          <div className="settings-v22-row settings-desktop-notif-test-row">
+            <div>
+              <div className="settings-v22-label">测试桌面原生通知</div>
+              {canSendDesktopNotification ? null : (
+                <div className="muted small">仅桌面客户端支持系统通知</div>
+              )}
+              {desktopNotifTestState ? (
+                <span
+                  className={`settings-inline-status ${
+                    desktopNotifTestState.ok ? 'is-ok' : 'is-error'
+                  }`}
+                  role="status"
+                >
+                  {desktopNotifTestState.text}
+                </span>
+              ) : null}
+            </div>
+            <div className="settings-v22-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-test-desktop-notification="true"
+                disabled={!canSendDesktopNotification || desktopNotifTesting}
+                onClick={() => void handleTestDesktopNotification()}
+              >
+                {desktopNotifTesting ? '发送中…' : '发送测试通知'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </section>
+      </section>
+
+      {/* 4. 工作节奏与日历 */}
+      <section className="settings-group" id="settings-group-schedule" data-settings-group="schedule">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">工作节奏与日历</h2>
+          <p className="settings-group-desc">工作与午休时段、早晚巡检提醒及手动日历导入</p>
+        </header>
+
+      <section className="card card-pad settings-card" data-settings-card="schedule">
+        <div className="settings-card-head">
+          <div>
+            <h2>工作节奏与提醒</h2>
           </div>
         </div>
 
@@ -3026,265 +3420,227 @@ export function SettingsView() {
           </div>
         </div>
 
-        <div className="settings-policy-section" data-settings-desktop-notif="true">
-          <div className="settings-policy-head">
-            <span className="settings-policy-title">桌面原生轻通知</span>
-            <span className="muted small">仅 Windows 桌面端生效，不推送飞书/微信。</span>
-          </div>
-
-          <div className="settings-v22-row">
-            <div>
-              <div className="settings-v22-label">桌面原生轻通知</div>
-            </div>
-            <IosSwitch
-              checked={desktopNotif.enabled}
-              ariaLabel="桌面原生轻通知开关"
-              statusText={desktopNotif.enabled ? '已开启' : '已关闭'}
-              onChange={(checked) =>
-                void saveDesktopNotifications(
-                  { ...desktopNotif, enabled: checked },
-                  '桌面原生轻通知'
-                )
-              }
-            />
-          </div>
-
-          {desktopNotif.enabled ? (
-            <>
-              <div className="settings-v22-row" data-settings-desktop-notif-meeting="true">
-                <div>
-                  <div className="settings-v22-label">日程开始前 10 分钟提醒</div>
-                </div>
-                <IosSwitch
-                  checked={desktopNotif.meetingBefore10m}
-                  ariaLabel="会前10分钟桌面通知"
-                  statusText={desktopNotif.meetingBefore10m ? '已开启' : '已关闭'}
-                  onChange={(checked) =>
-                    void saveDesktopNotifications(
-                      { ...desktopNotif, meetingBefore10m: checked },
-                      '会前提醒'
-                    )
-                  }
-                />
-              </div>
-
-              <div className="settings-v22-row" data-settings-desktop-notif-eod="true">
-                <div>
-                  <div className="settings-v22-label">下班总结草稿就绪提醒</div>
-                </div>
-                <IosSwitch
-                  checked={desktopNotif.eodReady}
-                  ariaLabel="下班总结桌面通知"
-                  statusText={desktopNotif.eodReady ? '已开启' : '已关闭'}
-                  onChange={(checked) =>
-                    void saveDesktopNotifications(
-                      { ...desktopNotif, eodReady: checked },
-                      '下班总结提醒'
-                    )
-                  }
-                />
-              </div>
-            </>
-          ) : null}
-
-          <div className="settings-v22-row settings-desktop-notif-test-row">
-            <div>
-              <div className="settings-v22-label">测试桌面原生通知</div>
-              {canSendDesktopNotification ? null : (
-                <div className="muted small">仅桌面客户端支持系统通知</div>
-              )}
-              {desktopNotifTestState ? (
-                <span
-                  className={`settings-inline-status ${
-                    desktopNotifTestState.ok ? 'is-ok' : 'is-error'
-                  }`}
-                  role="status"
-                >
-                  {desktopNotifTestState.text}
-                </span>
-              ) : null}
-            </div>
-            <div className="settings-v22-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-test-desktop-notification="true"
-                disabled={!canSendDesktopNotification || desktopNotifTesting}
-                onClick={() => void handleTestDesktopNotification()}
-              >
-                {desktopNotifTesting ? '发送中…' : '发送测试通知'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="settings-policy-section">
-          <div className="settings-policy-head">
-            <span className="settings-policy-title">今日建议与日程</span>
-            <span className="muted small">同日重复生成会替换未处理的旧建议。</span>
-          </div>
-
-          <div className="settings-v22-row">
-            <div>
-              <div className="settings-v22-label">允许微调已有任务</div>
-              <div className="muted small">优先建议顺延截止日、调优先级或转等待。</div>
-            </div>
-            <IosSwitch
-              checked={allowTaskAdjust}
-              ariaLabel="允许微调已有任务"
-              statusText={allowTaskAdjust ? '已开启' : '已关闭'}
-              onChange={(checked) => void toggleTodayPolicy('allowTaskAdjust', checked)}
-            />
-          </div>
-
-          <div className="settings-v22-row">
-            <div>
-              <div className="settings-v22-label">临期项目自动补漏任务</div>
-              <div className="muted small">临期或高风险项目无待办时补 1–2 条，自动去重。</div>
-            </div>
-            <IosSwitch
-              checked={allowGapCreateTask}
-              ariaLabel="临期项目自动补漏任务"
-              statusText={allowGapCreateTask ? '已开启' : '已关闭'}
-              onChange={(checked) => void toggleTodayPolicy('allowGapCreateTask', checked)}
-            />
-          </div>
-
-          <div className="settings-v22-row">
-            <div>
-              <div className="settings-v22-label">允许 AI 主动规划日程时间块</div>
-              <div className="muted small">关闭后只排真实约定或你指定的时间。</div>
-            </div>
-            <IosSwitch
-              checked={allowAutoSchedule}
-              ariaLabel="允许 AI 主动规划日程时间块"
-              statusText={allowAutoSchedule ? '已开启' : '已关闭'}
-              onChange={(checked) => void toggleTodayPolicy('allowAutoSchedule', checked)}
-            />
-          </div>
-        </div>
       </section>
 
-      {/* AI 模型 */}
-      <section className="card card-pad settings-card" data-settings-card="models">
+      {/* 日历（独立区块：开源 0.4.0 保留手动 .ics 导入） */}
+      <section className="card card-pad settings-card" data-settings-card="calendar">
         <div className="settings-card-head">
           <div>
-            <h2>AI 模型</h2>
+            <h2>日历</h2>
+            <p className="muted small">手动导入 Outlook 或飞书导出的 .ics 日历文件，自动去重并以只读日程展示。</p>
           </div>
         </div>
-        <div className="settings-grid">
-          {renderSlotCard('chat', '日常助手')}
-          {renderSlotCard('news', '新闻整理')}
-        </div>
-        <div className="settings-footer">
-          <div className="settings-footer-info">
-            <span className="muted small">选择即自动保存，仅对新对话和新闻整理生效。</span>
+
+        <div className="settings-v22-row">
+          <div>
+            <div className="settings-v22-label">日历</div>
           </div>
-          <div className="settings-footer-actions">
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => void resetAllSlots()}
-            >
-              恢复全部默认
-            </button>
-          </div>
+          <IosSwitch
+            checked={moduleOn('calendar')}
+            ariaLabel="日历模块"
+            statusText={moduleOn('calendar') ? '已启用' : '已停用'}
+            onChange={(checked) => void toggleModule('calendar', checked, '日历')}
+          />
         </div>
+
+
+        <details className="audit-details">
+          <summary>导入 Outlook / 飞书日历（.ics）</summary>
+          <form className="form-grid settings-details-body" onSubmit={handleSyncIcal}>
+            <textarea
+              className="textarea"
+              rows={4}
+              value={icalText}
+              onChange={(e) => setIcalText(e.target.value)}
+              placeholder="粘贴 .ics 内容，自动去重，只读展示"
+              aria-label=".ics 日历文本"
+            />
+            <div>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={syncingIcal}>
+                {syncingIcal ? '导入中…' : '导入日历'}
+              </button>
+            </div>
+          </form>
+        </details>
+      </section>
       </section>
 
-      {/* 运行状态 */}
-      <section className="card card-pad settings-card" data-settings-card="status">
-        <div className="settings-card-head settings-status-head">
+      {/* 5. 账号与安全 */}
+      <section className="settings-group" id="settings-group-security" data-settings-group="security">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">账号与安全</h2>
+          <p className="settings-group-desc">本地口令锁、登录密码与外部助手接入</p>
+        </header>
+
+      {/* 登录密码（独立区块：本地口令锁与个人登录密码） */}
+      <section className="card card-pad settings-card" data-settings-card="password">
+        <div className="settings-card-head">
           <div>
-            <h2>运行状态</h2>
+            <h2>登录密码</h2>
+            <p className="muted small">
+              管理当前账号的登录密码{standaloneDesktop ? '与本机桌面端本地口令锁' : ''}。
+            </p>
           </div>
-          <div className="settings-status-actions">
-            <span
-              className={`settings-status-pill ${aiOnline ? 'is-online' : 'is-offline'}`}
-              data-settings-online={aiOnline ? 'online' : 'offline'}
-            >
-              {aiOnline ? '助手在线' : '助手离线'}
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={aiRefreshing}
-              onClick={() => void handleRefreshStatus()}
-            >
-              刷新
+        </div>
+
+        {standaloneDesktop ? (
+          <div className="settings-local-lock-box" data-standalone-lock="true">
+            <div className="settings-v22-row">
+              <div>
+                <div className="settings-v22-label">本地口令锁</div>
+                <div className="muted small">
+                  {standaloneLockIssue ? '已锁定（需恢复）' : standaloneLockOn ? '已开启' : '已关闭'}
+                </div>
+              </div>
+              <div className="settings-local-lock-actions">
+                {standaloneLockIssue ? null : standaloneLockOn ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => openStandaloneLockForm('change')}
+                    >
+                      修改口令
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => openStandaloneLockForm('disable')}
+                    >
+                      关闭口令锁
+                    </button>
+                  </>
+                ) : standaloneLockConfigured ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`btn btn-sm${lockFormOp ? '' : ' btn-primary'}`}
+                      onClick={() => openStandaloneLockForm('enable_existing')}
+                    >
+                      重新开启
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => openStandaloneLockForm('change')}
+                    >
+                      修改口令
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${lockFormOp ? '' : ' btn-primary'}`}
+                    onClick={() => openStandaloneLockForm('enable_initial')}
+                  >
+                    开启口令锁
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {standaloneLockIssue ? (
+              <div className="settings-inline-status is-error" role="alert" data-standalone-lock-recovery="true">
+                {standaloneLockIssue.message}
+              </div>
+            ) : lockFormOp ? (
+              <form
+                className="settings-local-lock-form"
+                onSubmit={(e) => void handleSubmitStandaloneLock(e)}
+              >
+                {lockFormOp === 'enable_existing' ||
+                lockFormOp === 'change' ||
+                lockFormOp === 'disable' ? (
+                  <input
+                    className="input input-sm"
+                    type="password"
+                    value={lockCurPwd}
+                    onChange={(e) => setLockCurPwd(e.target.value)}
+                    placeholder="当前口令"
+                    aria-label="当前口令"
+                    autoComplete="current-password"
+                  />
+                ) : null}
+                {lockFormOp === 'enable_initial' || lockFormOp === 'change' ? (
+                  <>
+                    <input
+                      className="input input-sm"
+                      type="password"
+                      minLength={6}
+                      value={lockNewPwd}
+                      onChange={(e) => setLockNewPwd(e.target.value)}
+                      placeholder="新口令（至少 6 位）"
+                      aria-label="新口令"
+                      autoComplete="new-password"
+                    />
+                    <input
+                      className="input input-sm"
+                      type="password"
+                      minLength={6}
+                      value={lockConfirmPwd}
+                      onChange={(e) => setLockConfirmPwd(e.target.value)}
+                      placeholder="再次输入新口令"
+                      aria-label="确认新口令"
+                      autoComplete="new-password"
+                    />
+                  </>
+                ) : null}
+                <div className="settings-local-lock-actions">
+                  <button type="submit" className="btn btn-sm btn-primary" disabled={lockBusy}>
+                    {lockBusy
+                      ? '提交中…'
+                      : lockFormOp === 'disable'
+                        ? '确认关闭'
+                        : lockFormOp === 'change'
+                          ? '确认修改'
+                          : '确认开启'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={lockBusy}
+                    onClick={resetStandaloneLockForm}
+                  >
+                    取消
+                  </button>
+                </div>
+                {lockError ? (
+                  <div className="settings-inline-status is-error" role="alert">
+                    {lockError}
+                  </div>
+                ) : null}
+              </form>
+            ) : null}
+          </div>
+        ) : null}
+
+        <details className="audit-details">
+          <summary>修改个人登录密码</summary>
+          <form className="inline-row-form settings-details-body" onSubmit={handleChangePassword}>
+            <input
+              className="input input-sm grow"
+              type="password"
+              value={curPwd}
+              onChange={(e) => setCurPwd(e.target.value)}
+              placeholder="当前密码"
+              aria-label="当前密码"
+              autoComplete="current-password"
+            />
+            <input
+              className="input input-sm grow"
+              type="password"
+              minLength={6}
+              value={newPwd}
+              onChange={(e) => setNewPwd(e.target.value)}
+              placeholder="新密码（至少 6 位）"
+              aria-label="新密码"
+              autoComplete="new-password"
+            />
+            <button type="submit" className="btn btn-sm btn-primary" disabled={changingPwd}>
+              {changingPwd ? '更新中…' : '更新密码'}
             </button>
-          </div>
-        </div>
-
-        <div className="settings-status-grid">
-          <div className="settings-status-block">
-            <h3>当前使用中</h3>
-            <div className="settings-summary-list">
-              <div className="settings-summary-row" data-settings-connected-agent>
-                <span className="settings-summary-label">当前连接 Agent</span>
-                <span className="settings-summary-value">
-                  {aiOnline
-                    ? aiAgentDisplayName
-                    : aiConfigured
-                      ? '待验证'
-                      : '未连接'}
-                </span>
-              </div>
-              <div className="settings-summary-row">
-                <span className="settings-summary-label">日常助手</span>
-                <span className="settings-summary-value">
-                  <span className="settings-summary-model">{effectiveChatModel}</span>
-                  <span className="settings-summary-reasoning"> · 思考 {effectiveChatReasoning}</span>
-                </span>
-              </div>
-              <div className="settings-summary-row">
-                <span className="settings-summary-label">新闻整理</span>
-                <span className="settings-summary-value">
-                  <span className="settings-summary-model">{effectiveNewsModel}</span>
-                  <span className="settings-summary-reasoning"> · 思考 {effectiveNewsReasoning}</span>
-                </span>
-              </div>
-              <div className="settings-summary-row">
-                <span className="settings-summary-label">可用模型</span>
-                <span className="settings-summary-value">{catalogCount} 个</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="settings-status-block">
-            <h3>新闻整理进度</h3>
-            <div className="settings-queue-grid">
-              <div className="settings-queue-item" data-settings-queue="ready">
-                <span className="settings-queue-value">
-                  {queueValue(['summarized', 'readyOverviews', 'done', 'organized', 'ready', 'completed'])}
-                </span>
-                <span className="settings-queue-label">已整理</span>
-              </div>
-              <div className="settings-queue-item" data-settings-queue="queued">
-                <span className="settings-queue-value">
-                  {queueValue(['queued', 'pending', 'waiting'])}
-                </span>
-                <span className="settings-queue-label">待整理</span>
-              </div>
-              <div className="settings-queue-item" data-settings-queue="running">
-                <span className="settings-queue-value">
-                  {queueValue(['runningJobs', 'running', 'processing', 'active'])}
-                </span>
-                <span className="settings-queue-label">整理中</span>
-              </div>
-              <div className="settings-queue-item" data-settings-queue="failed">
-                <span className="settings-queue-value">
-                  {queueValue(['failedJobs', 'failed', 'error', 'errors'])}
-                </span>
-                <span className="settings-queue-label">异常</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <p className="settings-security-note">
-          密钥仅存服务端；AI 改动须你确认后生效。
-        </p>
+          </form>
+        </details>
       </section>
 
       {/* 外部助手接入 */}
@@ -3693,6 +4049,14 @@ export function SettingsView() {
           )}
         </details>
       </section>
+      </section>
+
+      {/* 6. 数据备份与迁移 */}
+      <section className="settings-group" id="settings-group-backup" data-settings-group="backup">
+        <header className="settings-group-head">
+          <h2 className="settings-group-title">数据备份与迁移</h2>
+          <p className="settings-group-desc">JSON/CSV 备份导出与数据迁移预检</p>
+        </header>
 
       {/* 备份与迁移 */}
       <section className="card card-pad settings-card" data-settings-card="portability">
@@ -3831,205 +4195,6 @@ export function SettingsView() {
           </div>
         ) : null}
       </section>
-
-      {/* 日历（独立区块：开源 0.4.0 保留手动 .ics 导入） */}
-      <section className="card card-pad settings-card" data-settings-card="calendar">
-        <div className="settings-card-head">
-          <div>
-            <h2>日历</h2>
-            <p className="muted small">手动导入 Outlook 或飞书导出的 .ics 日历文件，自动去重并以只读日程展示。</p>
-          </div>
-        </div>
-
-        <details className="audit-details">
-          <summary>导入 Outlook / 飞书日历（.ics）</summary>
-          <form className="form-grid settings-details-body" onSubmit={handleSyncIcal}>
-            <textarea
-              className="textarea"
-              rows={4}
-              value={icalText}
-              onChange={(e) => setIcalText(e.target.value)}
-              placeholder="粘贴 .ics 内容，自动去重，只读展示"
-              aria-label=".ics 日历文本"
-            />
-            <div>
-              <button type="submit" className="btn btn-sm btn-primary" disabled={syncingIcal}>
-                {syncingIcal ? '导入中…' : '导入日历'}
-              </button>
-            </div>
-          </form>
-        </details>
-      </section>
-
-      {/* 登录密码（独立区块：本地口令锁与个人登录密码） */}
-      <section className="card card-pad settings-card" data-settings-card="password">
-        <div className="settings-card-head">
-          <div>
-            <h2>登录密码</h2>
-            <p className="muted small">
-              管理当前账号的登录密码{standaloneDesktop ? '与本机桌面端本地口令锁' : ''}。
-            </p>
-          </div>
-        </div>
-
-        {standaloneDesktop ? (
-          <div className="settings-local-lock-box" data-standalone-lock="true">
-            <div className="settings-v22-row">
-              <div>
-                <div className="settings-v22-label">本地口令锁</div>
-                <div className="muted small">
-                  {standaloneLockIssue ? '已锁定（需恢复）' : standaloneLockOn ? '已开启' : '已关闭'}
-                </div>
-              </div>
-              <div className="settings-local-lock-actions">
-                {standaloneLockIssue ? null : standaloneLockOn ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => openStandaloneLockForm('change')}
-                    >
-                      修改口令
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => openStandaloneLockForm('disable')}
-                    >
-                      关闭口令锁
-                    </button>
-                  </>
-                ) : standaloneLockConfigured ? (
-                  <>
-                    <button
-                      type="button"
-                      className={`btn btn-sm${lockFormOp ? '' : ' btn-primary'}`}
-                      onClick={() => openStandaloneLockForm('enable_existing')}
-                    >
-                      重新开启
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => openStandaloneLockForm('change')}
-                    >
-                      修改口令
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className={`btn btn-sm${lockFormOp ? '' : ' btn-primary'}`}
-                    onClick={() => openStandaloneLockForm('enable_initial')}
-                  >
-                    开启口令锁
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {standaloneLockIssue ? (
-              <div className="settings-inline-status is-error" role="alert" data-standalone-lock-recovery="true">
-                {standaloneLockIssue.message}
-              </div>
-            ) : lockFormOp ? (
-              <form
-                className="settings-local-lock-form"
-                onSubmit={(e) => void handleSubmitStandaloneLock(e)}
-              >
-                {lockFormOp === 'enable_existing' ||
-                lockFormOp === 'change' ||
-                lockFormOp === 'disable' ? (
-                  <input
-                    className="input input-sm"
-                    type="password"
-                    value={lockCurPwd}
-                    onChange={(e) => setLockCurPwd(e.target.value)}
-                    placeholder="当前口令"
-                    aria-label="当前口令"
-                    autoComplete="current-password"
-                  />
-                ) : null}
-                {lockFormOp === 'enable_initial' || lockFormOp === 'change' ? (
-                  <>
-                    <input
-                      className="input input-sm"
-                      type="password"
-                      minLength={6}
-                      value={lockNewPwd}
-                      onChange={(e) => setLockNewPwd(e.target.value)}
-                      placeholder="新口令（至少 6 位）"
-                      aria-label="新口令"
-                      autoComplete="new-password"
-                    />
-                    <input
-                      className="input input-sm"
-                      type="password"
-                      minLength={6}
-                      value={lockConfirmPwd}
-                      onChange={(e) => setLockConfirmPwd(e.target.value)}
-                      placeholder="再次输入新口令"
-                      aria-label="确认新口令"
-                      autoComplete="new-password"
-                    />
-                  </>
-                ) : null}
-                <div className="settings-local-lock-actions">
-                  <button type="submit" className="btn btn-sm btn-primary" disabled={lockBusy}>
-                    {lockBusy
-                      ? '提交中…'
-                      : lockFormOp === 'disable'
-                        ? '确认关闭'
-                        : lockFormOp === 'change'
-                          ? '确认修改'
-                          : '确认开启'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    disabled={lockBusy}
-                    onClick={resetStandaloneLockForm}
-                  >
-                    取消
-                  </button>
-                </div>
-                {lockError ? (
-                  <div className="settings-inline-status is-error" role="alert">
-                    {lockError}
-                  </div>
-                ) : null}
-              </form>
-            ) : null}
-          </div>
-        ) : null}
-
-        <details className="audit-details">
-          <summary>修改个人登录密码</summary>
-          <form className="inline-row-form settings-details-body" onSubmit={handleChangePassword}>
-            <input
-              className="input input-sm grow"
-              type="password"
-              value={curPwd}
-              onChange={(e) => setCurPwd(e.target.value)}
-              placeholder="当前密码"
-              aria-label="当前密码"
-              autoComplete="current-password"
-            />
-            <input
-              className="input input-sm grow"
-              type="password"
-              minLength={6}
-              value={newPwd}
-              onChange={(e) => setNewPwd(e.target.value)}
-              placeholder="新密码（至少 6 位）"
-              aria-label="新密码"
-              autoComplete="new-password"
-            />
-            <button type="submit" className="btn btn-sm btn-primary" disabled={changingPwd}>
-              {changingPwd ? '更新中…' : '更新密码'}
-            </button>
-          </form>
-        </details>
       </section>
     </div>
   );

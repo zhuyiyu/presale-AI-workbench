@@ -12,6 +12,7 @@ import { AssistantPanel } from './components/AssistantPanel';
 import { CloudPairingGuide } from './components/CloudPairingGuide';
 import { SelectionQuoteToolbar } from './components/SelectionQuoteToolbar';
 import { DailyShutdownModal } from './components/DailyShutdownModal';
+import { DesktopCloseConfirmHost } from './components/DesktopCloseConfirmModal';
 import { FirstUseOnboarding } from './components/FirstUseOnboarding';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import {
@@ -552,6 +553,7 @@ export function App() {
   return (
     <WorkbenchProvider>
       <WorkbenchShell />
+      <DesktopCloseConfirmHost />
     </WorkbenchProvider>
   );
 }
