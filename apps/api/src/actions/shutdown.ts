@@ -10,7 +10,7 @@ const TaskDispositionSchema = z.object({
   action: z.enum(['postpone_tomorrow', 'reschedule', 'to_waiting', 'done', 'drop_today', 'cancel']),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   waitingFor: z.string().max(200).optional(),
-  followUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  followUpDate: z.union([z.literal(''), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).optional(),
   scheduledDate: z.string().optional(),
   baseVersion: z.number().int().min(1).optional(),
 });
@@ -89,7 +89,7 @@ export const shutdownActionHandlers: Record<string, ActionHandler> = {
         }
         patch.status = 'waiting';
         patch.waitingFor = waitingFor;
-        if (disp.followUpDate) patch.followUpDate = disp.followUpDate;
+        if (disp.followUpDate !== undefined) patch.followUpDate = disp.followUpDate;
         patch.pinnedTop3Date = '';
       } else if (disp.action === 'done') {
         patch.status = 'done';

@@ -87,6 +87,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
   const [waitDateDrafts, setWaitDateDrafts] = useState<Record<string, string>>({});
   const [waitPrevChoice, setWaitPrevChoice] = useState<Record<string, TaskDispositionChoice>>({});
   const [waitBusyTaskId, setWaitBusyTaskId] = useState<string | null>(null);
+  const [waitError, setWaitError] = useState<string | null>(null);
   const [waitReceipts, setWaitReceipts] = useState<Record<string, WaitReceipt>>({});
   const [taskVersions, setTaskVersions] = useState<Record<string, number>>({});
   const [progressEnabled, setProgressEnabled] = useState<Record<string, boolean>>({});
@@ -94,6 +95,9 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
   const [selectedTop3, setSelectedTop3] = useState<Record<string, boolean>>({});
   const [selectedBlocks, setSelectedBlocks] = useState<Record<string, boolean>>({});
   const mountedRef = useRef(true);
+  const waitBusyRef = useRef(false);
+  const committingRef = useRef(false);
+  const isActionBusy = Boolean(waitBusyTaskId) || committing;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -104,13 +108,13 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || committing) return;
+      if (e.key !== 'Escape' || e.isComposing || isActionBusy) return;
       e.preventDefault();
       onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [committing, onClose]);
+  }, [isActionBusy, onClose]);
 
   useEffect(() => {
     let active = true;
@@ -173,11 +177,20 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
     };
   }, [getAccountSession, showToast]);
 
-  const openWaitForm = (t: ShutdownUnfinishedItem) => {
-    const currentChoice = dispositions[t.id] ?? 'postpone_tomorrow';
+  const openWaitForm = (t: ShutdownUnfinishedItem, explicitPrevChoice?: TaskDispositionChoice) => {
+    if (waitBusyRef.current || committingRef.current) return;
+    setWaitError(null);
+    const currentChoice = explicitPrevChoice ?? (dispositions[t.id] ?? 'postpone_tomorrow');
     if (currentChoice !== 'to_waiting') {
       setWaitPrevChoice((prev) => ({ ...prev, [t.id]: currentChoice }));
     }
+    setDispositions((prev) => {
+      const next: Record<string, TaskDispositionChoice> = { ...prev, [t.id]: 'to_waiting' };
+      if (waitFormTaskId && waitFormTaskId !== t.id && next[waitFormTaskId] === 'to_waiting') {
+        next[waitFormTaskId] = waitPrevChoice[waitFormTaskId] ?? 'postpone_tomorrow';
+      }
+      return next;
+    });
     setWaitForDrafts((prev) => ({ ...prev, [t.id]: prev[t.id] ?? t.waitingFor ?? '' }));
     setWaitDateDrafts((prev) => ({
       ...prev,
@@ -187,6 +200,8 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
   };
 
   const cancelWaitForm = (taskId: string) => {
+    if (waitBusyRef.current || committingRef.current) return;
+    setWaitError(null);
     setWaitFormTaskId((cur) => (cur === taskId ? null : cur));
     setDispositions((prev) => {
       if (prev[taskId] !== 'to_waiting') return prev;
@@ -194,13 +209,39 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
     });
   };
 
+  const findUnconfirmedWaitTaskId = (): string | null => {
+    if (waitFormTaskId) return waitFormTaskId;
+    if (!preview) return null;
+    const pending = preview.unfinishedTasks.find((t) => dispositions[t.id] === 'to_waiting');
+    return pending ? pending.id : null;
+  };
+
+  const guardStepLeave = (targetStep: 1 | 2 | 3) => {
+    if (waitBusyRef.current || committingRef.current) return;
+    if (targetStep !== 1) {
+      const unconfirmedId = findUnconfirmedWaitTaskId();
+      if (unconfirmedId) {
+        setWaitFormTaskId(unconfirmedId);
+        setStep(1);
+        const msg = '请先点击「确认转等待」或「取消」，再继续下班收口';
+        setWaitError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+    }
+    setWaitError(null);
+    setStep(targetStep);
+  };
+
   const handleConfirmWait = async (e: React.FormEvent, t: ShutdownUnfinishedItem) => {
     e.preventDefault();
-    if (waitBusyTaskId || committing) return;
+    if (waitBusyRef.current || committingRef.current) return;
     const waitingFor = (waitForDrafts[t.id] ?? '').trim();
     const followUpDate = (waitDateDrafts[t.id] ?? '').trim();
     if (!waitingFor) {
-      showToast('请填写等待对象', 'error');
+      const msg = '请填写等待对象';
+      setWaitError(msg);
+      showToast(msg, 'error');
       return;
     }
     const startSession = mountSessionRef.current;
@@ -210,13 +251,15 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       return cur.generation === startSession.generation && cur.userId === startSession.userId;
     };
     if (!isCurrent()) return;
+    waitBusyRef.current = true;
     setWaitBusyTaskId(t.id);
+    setWaitError(null);
     try {
       const payload: Record<string, unknown> = {
         id: t.id,
         waitingFor,
+        followUpDate,
       };
-      if (followUpDate) payload.followUpDate = followUpDate;
       const res = await runAction<{ task?: { version?: number } }>(
         'task.to_waiting',
         payload,
@@ -240,14 +283,19 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       }));
       setDispositions((prev) => ({ ...prev, [t.id]: 'keep' }));
       setWaitFormTaskId((cur) => (cur === t.id ? null : cur));
+    } catch (err) {
+      if (isCurrent()) {
+        setWaitError(err instanceof Error ? err.message : '转为等待失败，请稍后重试');
+      }
     } finally {
+      waitBusyRef.current = false;
       if (isCurrent()) setWaitBusyTaskId(null);
     }
   };
 
   const handleUndoWait = async (t: ShutdownUnfinishedItem) => {
     const receipt = waitReceipts[t.id];
-    if (!receipt?.batchId || waitBusyTaskId || committing) return;
+    if (!receipt?.batchId || waitBusyRef.current || committingRef.current) return;
     const startSession = mountSessionRef.current;
     const isCurrent = () => {
       if (!mountedRef.current) return false;
@@ -255,7 +303,9 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       return cur.generation === startSession.generation && cur.userId === startSession.userId;
     };
     if (!isCurrent()) return;
+    waitBusyRef.current = true;
     setWaitBusyTaskId(t.id);
+    setWaitError(null);
     try {
       await runAction(
         'inbox.undo',
@@ -276,13 +326,18 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
         ...prev,
         [t.id]: waitPrevChoice[t.id] ?? 'postpone_tomorrow',
       }));
+    } catch (err) {
+      if (isCurrent()) {
+        setWaitError(err instanceof Error ? err.message : '撤销转等待失败，请稍后重试');
+      }
     } finally {
+      waitBusyRef.current = false;
       if (isCurrent()) setWaitBusyTaskId(null);
     }
   };
 
   const handleCommit = async () => {
-    if (!preview || committing) return;
+    if (!preview || committingRef.current || waitBusyRef.current) return;
     const startSession = mountSessionRef.current;
     const isCurrent = () => {
       if (!mountedRef.current) return false;
@@ -290,15 +345,18 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       return cur.generation === startSession.generation && cur.userId === startSession.userId;
     };
     if (!isCurrent()) return;
-    for (const t of preview.unfinishedTasks) {
-      if (dispositions[t.id] === 'to_waiting' && !(waitForDrafts[t.id] ?? '').trim()) {
-        setWaitFormTaskId(t.id);
-        setStep(1);
-        showToast(`请为「${t.title}」填写等待对象`, 'error');
-        return;
-      }
+    const unconfirmedId = findUnconfirmedWaitTaskId();
+    if (unconfirmedId) {
+      setWaitFormTaskId(unconfirmedId);
+      setStep(1);
+      const msg = '请先点击「确认转等待」或「取消」，再继续下班收口';
+      setWaitError(msg);
+      showToast(msg, 'error');
+      return;
     }
+    committingRef.current = true;
     setCommitting(true);
+    setWaitError(null);
     try {
       const taskDispositions = preview.unfinishedTasks
         .filter((t) => dispositions[t.id] && dispositions[t.id] !== 'keep')
@@ -314,7 +372,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
             ...(action === 'to_waiting'
               ? {
                   waitingFor: (waitForDrafts[t.id] ?? '').trim(),
-                  ...(waitDateDrafts[t.id] ? { followUpDate: waitDateDrafts[t.id] } : {}),
+                  followUpDate: (waitDateDrafts[t.id] ?? '').trim(),
                 }
               : {}),
           };
@@ -363,7 +421,12 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       if (!isCurrent()) return;
       dismissEodReadyNotice();
       onClose();
+    } catch (err) {
+      if (isCurrent()) {
+        setWaitError(err instanceof Error ? err.message : '提交下班总结失败，请稍后重试');
+      }
     } finally {
+      committingRef.current = false;
       if (isCurrent()) setCommitting(false);
     }
   };
@@ -380,7 +443,15 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                 : '正在汇总今日进度与明日空档…'}
             </p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭下班收口">
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={isActionBusy}
+            onClick={() => {
+              if (!isActionBusy) onClose();
+            }}
+            aria-label="关闭下班收口"
+          >
             ✕
           </button>
         </div>
@@ -391,7 +462,8 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
             role="tab"
             aria-selected={step === 1}
             className={`v31-step-tab ${step === 1 ? 'is-active' : ''}`}
-            onClick={() => setStep(1)}
+            disabled={isActionBusy}
+            onClick={() => guardStepLeave(1)}
           >
             1. 未完清账（{preview?.unfinishedTasks.length ?? 0}）
           </button>
@@ -400,7 +472,8 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
             role="tab"
             aria-selected={step === 2}
             className={`v31-step-tab ${step === 2 ? 'is-active' : ''}`}
-            onClick={() => setStep(2)}
+            disabled={isActionBusy}
+            onClick={() => guardStepLeave(2)}
           >
             2. 进展沉淀（{preview?.progressDrafts.length ?? 0}）
           </button>
@@ -409,13 +482,19 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
             role="tab"
             aria-selected={step === 3}
             className={`v31-step-tab ${step === 3 ? 'is-active' : ''}`}
-            onClick={() => setStep(3)}
+            disabled={isActionBusy}
+            onClick={() => guardStepLeave(3)}
           >
             3. 明日预演
           </button>
         </div>
 
         <div className="v31-modal-scroll">
+          {waitError ? (
+            <div className="eod-wait-error" role="alert" data-eod-wait-error="true">
+              {waitError}
+            </div>
+          ) : null}
           {loading ? (
             <div className="muted small">正在准备收口清单…</div>
           ) : !preview ? (
@@ -445,17 +524,21 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                           className="select select-sm"
                           aria-label={`处理方式：${t.title}`}
                           value={choice}
-                          disabled={rowBusy}
+                          disabled={isActionBusy}
                           onChange={(e) => {
+                            const prevChoice = choice;
                             const next = e.target.value as TaskDispositionChoice;
-                            setDispositions((prev) => ({
-                              ...prev,
-                              [t.id]: next,
-                            }));
                             if (next === 'to_waiting') {
-                              openWaitForm(t);
-                            } else if (waitFormTaskId === t.id) {
-                              setWaitFormTaskId(null);
+                              openWaitForm(t, prevChoice);
+                            } else {
+                              setWaitError(null);
+                              setDispositions((prev) => ({
+                                ...prev,
+                                [t.id]: next,
+                              }));
+                              if (waitFormTaskId === t.id) {
+                                setWaitFormTaskId(null);
+                              }
                             }
                           }}
                         >
@@ -472,6 +555,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                             type="date"
                             className="input input-sm"
                             aria-label={`改期日期：${t.title}`}
+                            disabled={isActionBusy}
                             value={rescheduleDates[t.id] ?? preview.tomorrowDate}
                             onChange={(e) =>
                               setRescheduleDates((prev) => ({ ...prev, [t.id]: e.target.value }))
@@ -482,7 +566,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                           type="button"
                           className="btn btn-sm btn-ghost eod-wait-open-btn"
                           data-action="eod-wait-open"
-                          disabled={rowBusy}
+                          disabled={isActionBusy}
                           onClick={() => (waitFormOpen ? cancelWaitForm(t.id) : openWaitForm(t))}
                         >
                           转等待
@@ -502,6 +586,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                           maxLength={200}
                           placeholder="等待对象（如：客户/厂商）"
                           aria-label={`等待对象：${t.title}`}
+                          disabled={isActionBusy}
                           value={waitForDrafts[t.id] ?? ''}
                           onChange={(e) =>
                             setWaitForDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
@@ -514,6 +599,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                           className="input input-sm tabular-nums eod-wait-date"
                           name="followUpDate"
                           aria-label={`跟进日期：${t.title}`}
+                          disabled={isActionBusy}
                           value={waitDateDrafts[t.id] ?? preview.tomorrowDate}
                           onChange={(e) =>
                             setWaitDateDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
@@ -524,7 +610,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                             type="button"
                             className="btn btn-sm btn-ghost"
                             data-action="eod-wait-cancel"
-                            disabled={rowBusy}
+                            disabled={isActionBusy}
                             onClick={() => cancelWaitForm(t.id)}
                           >
                             取消
@@ -533,7 +619,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                             type="submit"
                             className="btn btn-sm btn-primary"
                             data-action="eod-wait-confirm"
-                            disabled={rowBusy}
+                            disabled={isActionBusy}
                           >
                             {rowBusy ? '保存中…' : '确认转等待'}
                           </button>
@@ -551,7 +637,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                             type="button"
                             className="btn btn-sm btn-ghost btn-danger"
                             data-action="eod-wait-undo"
-                            disabled={rowBusy}
+                            disabled={isActionBusy}
                             onClick={() => void handleUndoWait(t)}
                           >
                             撤销
@@ -658,7 +744,14 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
         </div>
 
         <div className="modal-foot modal-foot-split">
-          <button type="button" className="btn" onClick={onClose}>
+          <button
+            type="button"
+            className="btn"
+            disabled={isActionBusy}
+            onClick={() => {
+              if (!isActionBusy) onClose();
+            }}
+          >
             稍后再收
           </button>
           <div className="toolbar-group">
@@ -666,7 +759,8 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
               <button
                 type="button"
                 className="btn"
-                onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+                disabled={isActionBusy}
+                onClick={() => guardStepLeave(step === 3 ? 2 : 1)}
               >
                 上一步
               </button>
@@ -675,7 +769,8 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                disabled={isActionBusy}
+                onClick={() => guardStepLeave(step === 1 ? 2 : 3)}
               >
                 下一步
               </button>
@@ -683,7 +778,7 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={committing || loading}
+                disabled={isActionBusy || loading}
                 onClick={() => void handleCommit()}
               >
                 {committing ? '提交中…' : '完成收口（可一键撤销）'}

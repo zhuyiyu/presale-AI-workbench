@@ -593,6 +593,15 @@
   font-size: 12px;
 }
 
+.eod-wait-error {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--signal-red-border);
+  background: var(--signal-red-soft);
+  color: var(--signal-red);
+  font-size: 12px;
+}
+
 @media (max-width: 540px) {
   .v31-capture-item {
     flex-direction: column;

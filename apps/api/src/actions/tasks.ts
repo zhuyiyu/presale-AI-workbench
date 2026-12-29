@@ -76,7 +76,7 @@ export const TaskToWaitingSchema = z.object({
   waitingFor: z.string().min(1).max(200),
   waitContact: z.string().max(120).optional(),
   waitContactRole: WaitContactRoleSchema.optional(),
-  followUpDate: z.string().default(''),
+  followUpDate: z.string().optional(),
   note: z.string().optional(),
 });
 
@@ -395,7 +395,7 @@ export const taskActionHandlers: Record<string, ActionHandler> = {
     };
     if (d.waitContact !== undefined) patch.waitContact = d.waitContact;
     if (d.waitContactRole !== undefined) patch.waitContactRole = d.waitContactRole;
-    if (d.followUpDate) patch.followUpDate = d.followUpDate;
+    if (d.followUpDate !== undefined) patch.followUpDate = d.followUpDate;
     if (d.note !== undefined) patch.note = d.note;
     const out = taskActionHandlers['task.update']!(ctx, patch);
     const title = (out.data.task as { title?: string })?.title ?? d.id;
