@@ -3832,11 +3832,43 @@ export function SettingsView() {
         ) : null}
       </section>
 
-      {/* V3 addition: 日历与登录密码 */}
-      <section className="card card-pad settings-card">
+      {/* 日历（独立区块：开源 0.4.0 保留手动 .ics 导入） */}
+      <section className="card card-pad settings-card" data-settings-card="calendar">
         <div className="settings-card-head">
           <div>
-            <h2>日历与登录密码</h2>
+            <h2>日历</h2>
+            <p className="muted small">手动导入 Outlook 或飞书导出的 .ics 日历文件，自动去重并以只读日程展示。</p>
+          </div>
+        </div>
+
+        <details className="audit-details">
+          <summary>导入 Outlook / 飞书日历（.ics）</summary>
+          <form className="form-grid settings-details-body" onSubmit={handleSyncIcal}>
+            <textarea
+              className="textarea"
+              rows={4}
+              value={icalText}
+              onChange={(e) => setIcalText(e.target.value)}
+              placeholder="粘贴 .ics 内容，自动去重，只读展示"
+              aria-label=".ics 日历文本"
+            />
+            <div>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={syncingIcal}>
+                {syncingIcal ? '导入中…' : '导入日历'}
+              </button>
+            </div>
+          </form>
+        </details>
+      </section>
+
+      {/* 登录密码（独立区块：本地口令锁与个人登录密码） */}
+      <section className="card card-pad settings-card" data-settings-card="password">
+        <div className="settings-card-head">
+          <div>
+            <h2>登录密码</h2>
+            <p className="muted small">
+              管理当前账号的登录密码{standaloneDesktop ? '与本机桌面端本地口令锁' : ''}。
+            </p>
           </div>
         </div>
 
@@ -3972,27 +4004,8 @@ export function SettingsView() {
         ) : null}
 
         <details className="audit-details">
-          <summary>导入 Outlook / 飞书日历（.ics）</summary>
-          <form className="form-grid" onSubmit={handleSyncIcal}>
-            <textarea
-              className="textarea"
-              rows={4}
-              value={icalText}
-              onChange={(e) => setIcalText(e.target.value)}
-              placeholder="粘贴 .ics 内容，自动去重，只读展示"
-              aria-label=".ics 日历文本"
-            />
-            <div>
-              <button type="submit" className="btn btn-sm btn-primary" disabled={syncingIcal}>
-                {syncingIcal ? '导入中…' : '导入日历'}
-              </button>
-            </div>
-          </form>
-        </details>
-
-        <details className="audit-details">
           <summary>修改个人登录密码</summary>
-          <form className="inline-row-form" onSubmit={handleChangePassword}>
+          <form className="inline-row-form settings-details-body" onSubmit={handleChangePassword}>
             <input
               className="input input-sm grow"
               type="password"

@@ -1103,8 +1103,30 @@
 }
 
 .settings-local-lock-box {
-  margin-top: 8px;
-  padding-top: 4px;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.settings-card .audit-details summary {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.settings-details-body {
+  margin-top: 12px;
+}
+
+@media (max-width: 760px) {
+  .settings-card[data-settings-card="password"] .settings-details-body.inline-row-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-card[data-settings-card="password"] .settings-details-body.inline-row-form .btn-primary {
+    margin-left: 0;
+    align-self: flex-start;
+  }
 }
 
 .settings-local-lock-actions {
