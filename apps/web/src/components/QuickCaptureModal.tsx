@@ -242,7 +242,7 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
             ) : null}
           </form>
 
-          <div className="card-head">
+          <div className="card-head v31-capture-section-head">
             <div className="toolbar-group">
               <strong>待整理闪念</strong>
               <span className="v31-count-pill">{captures.length}</span>
@@ -267,13 +267,13 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
             <div className="v31-capture-list">
               {captures.map((cap) => (
                 <div key={cap.id} className="v31-capture-item">
-                  <div>
+                  <div className="v31-capture-item-body">
                     <div className="v31-capture-content">{cap.content}</div>
                     <div className="v31-capture-meta">
                       来源：{cap.source} · {cap.createdAt.slice(0, 16).replace('T', ' ')}
                     </div>
                   </div>
-                  <div className="toolbar-group">
+                  <div className="toolbar-group v31-capture-item-actions">
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"

@@ -407,18 +407,28 @@
 }
 
 .v31-modal-lg {
-  width: min(680px, 94vw);
+  width: min(680px, 100%);
+  max-width: 680px;
   max-height: 86vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .v31-modal-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding-right: 2px;
+}
+
+.v31-capture-section-head {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-faint);
 }
 
 .v31-capture-list {
@@ -433,11 +443,20 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   padding: 10px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--surface-card);
+}
+
+.v31-capture-item-body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.v31-capture-item-actions {
+  flex-shrink: 0;
 }
 
 .v31-capture-content {
@@ -474,18 +493,24 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .v31-step-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-subtle);
   color: var(--ink-muted);
   border-radius: var(--radius-md);
-  padding: 8px 10px;
+  padding: 7px 10px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.3;
   cursor: pointer;
-  text-align: left;
+  text-align: center;
 }
 
 .v31-step-tab.is-active {
@@ -498,8 +523,8 @@
 .v31-shutdown-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--surface-card);
@@ -511,6 +536,61 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.v31-shutdown-row-info {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.v31-shutdown-row-meta {
+  margin-top: 2px;
+}
+
+.v31-shutdown-row-controls {
+  flex-shrink: 0;
+}
+
+@media (max-width: 540px) {
+  .v31-capture-item {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .v31-capture-item-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-faint);
+  }
+
+  .v31-stepper {
+    gap: 6px;
+  }
+
+  .v31-step-tab {
+    padding: 6px 6px;
+    font-size: 11.5px;
+  }
+
+  .v31-shutdown-row-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .v31-shutdown-row-info {
+    flex: none;
+  }
+
+  .v31-shutdown-row-controls {
+    width: 100%;
+  }
+
+  .v31-shutdown-row-controls .select,
+  .v31-shutdown-row-controls .input {
+    width: 100%;
+    min-height: 36px;
+  }
 }
 
 .v31-impact-hint {

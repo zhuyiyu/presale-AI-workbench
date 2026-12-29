@@ -284,13 +284,13 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                 return (
                   <div key={t.id} className="v31-shutdown-row">
                     <div className="v31-shutdown-row-head">
-                      <div>
+                      <div className="v31-shutdown-row-info">
                         <strong>{t.title}</strong>
-                        <span className="muted small">
-                          {t.projectName ? ` · ${t.projectName}` : ''} · 优先级 {t.priority}
-                        </span>
+                        <div className="muted small v31-shutdown-row-meta">
+                          {t.projectName ? `${t.projectName} · ` : ''}优先级 {t.priority}
+                        </div>
                       </div>
-                      <div className="toolbar-group">
+                      <div className="toolbar-group v31-shutdown-row-controls">
                         <select
                           className="select select-sm"
                           aria-label={`处理方式：${t.title}`}

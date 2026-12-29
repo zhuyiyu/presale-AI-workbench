@@ -2136,7 +2136,7 @@ export function TodayView() {
                   const bidDue = projectBidDue(p);
                   const deadline = bidDue || p.due_date || '';
                   const isPrivate = p.ai_scope_policy === 'isolated';
-                  const subLine = p.next_step || p.progress_summary || p.type || '未分类';
+                  const subLine = (p.next_step || p.progress_summary || '').trim();
                   return (
                     <div
                       key={p.id}
@@ -2156,7 +2156,7 @@ export function TodayView() {
                           <span className="project-brief-name task-title">{p.name || '未命名项目'}</span>
                           <span className="project-brief-stage">{p.stage || '待确认'}</span>
                         </div>
-                        <div className="project-brief-sub">{subLine}</div>
+                        {subLine ? <div className="project-brief-sub">{subLine}</div> : null}
                         <div className="project-brief-foot">
                           <span className="mono-tag">{p.type || '项目'}</span>
                           {p.risk === '高' || p.risk === '紧急' ? (

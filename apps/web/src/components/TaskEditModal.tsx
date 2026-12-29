@@ -86,7 +86,7 @@ export function TaskEditModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="编辑任务详情">
-      <div className="modal-card modal-card-wide">
+      <div className="modal-card modal-card-wide modal-card-flex">
         <div className="modal-head">
           <h3 className="modal-title">编辑任务</h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
@@ -94,7 +94,8 @@ export function TaskEditModal({
           </button>
         </div>
 
-        <form className="form-grid" onSubmit={handleSubmit}>
+        <form className="modal-form" onSubmit={handleSubmit}>
+          <div className="modal-body form-grid">
           <div>
             <label className="field-label" htmlFor="edit-task-title">
               任务标题
@@ -334,6 +335,7 @@ export function TaskEditModal({
               projectId={projectId || null}
               placeholder="补充背景、交付要求或联系人…"
             />
+          </div>
           </div>
 
           <div className="modal-foot modal-foot-split">
