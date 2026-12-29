@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DocumentVersionModal } from '../components/DocumentVersionModal';
 import { FollowupDraftModal } from '../components/FollowupDraftModal';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { addDaysYmdLocal, todayYmdLocal } from '../lib/api';
@@ -337,6 +338,152 @@ function CreateTaskModal({
   );
 }
 
+interface TaskMoreMenuItem {
+  key: string;
+  label: string;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+function TaskMoreMenu({
+  taskId,
+  taskTitle,
+  open,
+  items,
+  onOpenChange,
+}: {
+  taskId: string;
+  taskTitle: string;
+  open: boolean;
+  items: TaskMoreMenuItem[];
+  onOpenChange: (nextOpen: boolean) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusRef = useRef<'first' | 'last' | null>(null);
+  const menuId = `task-more-menu-${taskId}`;
+
+  useEffect(() => {
+    if (!open) return;
+    const focusTarget = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (focusTarget && menuRef.current) {
+      const buttons = [...menuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      const target = focusTarget === 'last' ? buttons[buttons.length - 1] : buttons[0];
+      target?.focus();
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      if (hostRef.current && !hostRef.current.contains(e.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenChange(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, onOpenChange]);
+
+  const onTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      if (!open) {
+        e.preventDefault();
+        pendingFocusRef.current = 'first';
+        onOpenChange(true);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+        first?.focus();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) {
+        pendingFocusRef.current = 'last';
+        onOpenChange(true);
+      } else {
+        const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+        buttons[buttons.length - 1]?.focus();
+      }
+    }
+  };
+
+  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    if (buttons.length === 0) return;
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      buttons[(idx + 1 + buttons.length) % buttons.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      buttons[(idx - 1 + buttons.length) % buttons.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      buttons[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    } else if (e.key === 'Tab') {
+      onOpenChange(false);
+    }
+  };
+
+  if (items.length === 0) return null;
+
+  return (
+    <div ref={hostRef} className="task-more-host">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="btn btn-sm btn-ghost task-more-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={`更多操作：${taskTitle}`}
+        onClick={() => onOpenChange(!open)}
+        onKeyDown={onTriggerKeyDown}
+      >
+        更多
+      </button>
+      {open ? (
+        <div
+          ref={menuRef}
+          id={menuId}
+          role="menu"
+          aria-label={`${taskTitle} 更多操作`}
+          className="task-more-menu"
+          onKeyDown={onMenuKeyDown}
+        >
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              className={`task-more-item${item.danger ? ' is-danger' : ''}`}
+              onClick={() => {
+                onOpenChange(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function TasksView() {
   const {
     projects,
@@ -345,6 +492,7 @@ export function TasksView() {
     globalModal,
     setGlobalModal,
     runAction,
+    showToast,
     setActiveView,
     setSelectedProjectId,
     setAssistantOpen,
@@ -359,6 +507,13 @@ export function TasksView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
   const [followupTask, setFollowupTask] = useState<TaskItem | null>(null);
+  const [docTask, setDocTask] = useState<{
+    taskId: string;
+    taskTitle: string;
+    projectId: string;
+    projectName: string;
+  } | null>(null);
+  const [openMenuTaskId, setOpenMenuTaskId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
 
@@ -510,6 +665,54 @@ export function TasksView() {
             ? ' is-waiting'
             : '';
 
+    const menuOpen = openMenuTaskId === t.id;
+    const moreItems: TaskMoreMenuItem[] = [];
+    if (t.status === 'waiting' && !isDone) {
+      moreItems.push({
+        key: 'followup',
+        label: '催办话术',
+        onSelect: () => setFollowupTask(t),
+      });
+    }
+    if (!isDone && (isPinned || showFocusPin)) {
+      moreItems.push({
+        key: 'pin',
+        label: isPinned ? '取消置顶' : '置顶今日 TOP 3',
+        onSelect: () =>
+          void runAction(
+            'task.set_top3',
+            { id: t.id, date: today, pinned: !isPinned },
+            {
+              baseVersion: t.version,
+              toastMessage: isPinned ? '已移出 TOP 3' : '已置顶今日 TOP 3',
+            }
+          ),
+      });
+    }
+    if (!isDone) {
+      moreItems.push({
+        key: 'postpone',
+        label: '顺延明日',
+        onSelect: () =>
+          void runAction(
+            'task.postpone',
+            { id: t.id, dueDate: tomorrow },
+            { baseVersion: t.version, toastMessage: `已顺延至 ${tomorrow}` }
+          ),
+      });
+    }
+    moreItems.push({
+      key: 'delete',
+      label: '删除任务',
+      danger: true,
+      onSelect: () =>
+        void runAction(
+          'task.delete',
+          { id: t.id },
+          { baseVersion: t.version, toastMessage: '已删除任务' }
+        ),
+    });
+
     return (
       <div
         key={t.id}
@@ -517,8 +720,8 @@ export function TasksView() {
         data-task-id={t.id}
         data-quote-boundary="true"
         className={`task-row task-row-v2 hover-host${isDone ? ' is-done' : ''}${rowUrgencyClass}${
-          highlightedId === t.id ? ' pulse-highlight' : ''
-        }`}
+          menuOpen ? ' is-menu-open' : ''
+        }${highlightedId === t.id ? ' pulse-highlight' : ''}`}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') setHoveredTaskId(t.id);
         }}
@@ -615,81 +818,50 @@ export function TasksView() {
         </div>
 
         <div className="task-right">
-          {hoveredTaskId !== t.id ? (
+          {hoveredTaskId !== t.id && !menuOpen ? (
             <span className={`task-date-col ${dateMeta.cls}`}>{dateMeta.text}</span>
           ) : null}
         </div>
         <div className="hover-actions">
-            {t.status === 'waiting' && !isDone ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setFollowupTask(t)}
-              >
-                催办话术
-              </button>
-            ) : null}
+          {pid ? (
             <button
               type="button"
-              className="btn btn-sm btn-ghost task-ai-btn"
-              onClick={() => askAi(t)}
-              title="把这条任务交给右侧个人 Agent"
-            >
-              问 AI
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setEditingTask(t)}
-            >
-              编辑
-            </button>
-            {!isDone && (isPinned || showFocusPin) ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost task-pin-btn"
-                onClick={() =>
-                  void runAction(
-                    'task.set_top3',
-                    { id: t.id, date: today, pinned: !isPinned },
-                    {
-                      baseVersion: t.version,
-                      toastMessage: isPinned ? '已移出 TOP 3' : '已置顶今日 TOP 3',
-                    }
-                  )
-                }
-              >
-                {isPinned ? '取消置顶' : '置顶'}
-              </button>
-            ) : null}
-            {!isDone ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() =>
-                  void runAction(
-                    'task.postpone',
-                    { id: t.id, dueDate: tomorrow },
-                    { baseVersion: t.version, toastMessage: `已顺延至 ${tomorrow}` }
-                  )
-                }
-              >
-                顺延明日
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost btn-danger"
+              className="btn btn-sm btn-ghost task-doc-btn"
               onClick={() =>
-                void runAction(
-                  'task.delete',
-                  { id: t.id },
-                  { baseVersion: t.version, toastMessage: '已删除任务' }
-                )
+                setDocTask({
+                  taskId: t.id,
+                  taskTitle: t.title || '未命名任务',
+                  projectId: pid,
+                  projectName: projName || pid,
+                })
               }
+              title="打开该任务的 Markdown 文档"
             >
-              删除
+              文档
             </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => setEditingTask(t)}
+          >
+            编辑
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost task-ai-btn"
+            onClick={() => askAi(t)}
+            title="把这条任务交给右侧个人 Agent"
+          >
+            问 AI
+          </button>
+          <TaskMoreMenu
+            taskId={t.id}
+            taskTitle={t.title || '未命名任务'}
+            open={menuOpen}
+            items={moreItems}
+            onOpenChange={(nextOpen) => setOpenMenuTaskId(nextOpen ? t.id : null)}
+          />
         </div>
       </div>
     );
@@ -804,6 +976,20 @@ export function TasksView() {
 
       {followupTask ? (
         <FollowupDraftModal task={followupTask} onClose={() => setFollowupTask(null)} />
+      ) : null}
+
+      {docTask ? (
+        <DocumentVersionModal
+          key={`${docTask.projectId}:${docTask.taskId}`}
+          projectId={docTask.projectId}
+          projectName={docTask.projectName}
+          taskId={docTask.taskId}
+          taskTitle={docTask.taskTitle}
+          onClose={() => setDocTask(null)}
+          onToast={(message, tone) =>
+            showToast(message, tone === 'error' || tone === 'warning' ? tone : 'success')
+          }
+        />
       ) : null}
 
       {editingTask ? (

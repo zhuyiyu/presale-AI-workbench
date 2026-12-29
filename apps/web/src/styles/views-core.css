@@ -387,11 +387,77 @@
 }
 
 .task-row-v2:hover > .hover-actions,
-.task-row-v2:focus-within > .hover-actions {
+.task-row-v2:focus-within > .hover-actions,
+.task-row-v2.is-menu-open > .hover-actions {
   opacity: 1;
   pointer-events: auto;
   background: var(--surface-canvas-alt);
   box-shadow: -14px 0 14px var(--surface-canvas-alt);
+}
+
+.task-row-v2.is-menu-open {
+  z-index: 6;
+}
+
+.task-more-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.task-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 8;
+}
+
+.task-more-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.task-more-item:hover,
+.task-more-item:focus-visible {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  outline: none;
+}
+
+.task-more-item:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--ink-primary);
+}
+
+.task-more-item.is-danger {
+  color: var(--signal-red);
+}
+
+.task-more-item.is-danger:hover,
+.task-more-item.is-danger:focus-visible {
+  background: var(--signal-red-soft);
+  color: var(--signal-red);
 }
 
 @media (hover: none), (max-width: 640px) {
@@ -405,8 +471,10 @@
     transform: none;
     opacity: 1;
     pointer-events: auto;
-    width: 100%;
-    padding: 4px 0 0 28px;
+    width: auto;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    padding: 0;
     background: transparent;
     box-shadow: none;
     flex-wrap: wrap;
@@ -3334,12 +3402,14 @@ button.task-proj-ref:hover {
     padding: 12px 14px;
   }
 
-/* V2.5 mobile task rows: keep checkbox + title same line, due date and actions aligned below */
+/* V2.5 mobile task rows: keep checkbox + title same line, date and primary actions compactly paired below */
   .task-row-v2,
   .task-row,
   .focus-list .focus-item {
     flex-wrap: wrap;
     align-items: flex-start;
+    padding: 8px 10px;
+    gap: 6px 10px;
   }
 
   .task-row-v2 .task-body {
@@ -3350,12 +3420,15 @@ button.task-proj-ref:hover {
   .task-row-v2 .task-due-right {
     width: 100%;
     margin-left: 0;
-    padding-left: 28px;
+    padding-left: 26px;
     text-align: left;
   }
 
   .task-row-v2 .task-right {
-    padding-left: 28px;
+    width: auto;
+    padding-left: 26px;
+    margin-top: 0;
+    align-self: center;
   }
 
   .task-row-v2 .task-date-col {
@@ -3368,20 +3441,23 @@ button.task-proj-ref:hover {
     transform: none;
     opacity: 1;
     pointer-events: auto;
-    width: 100%;
-    padding: 6px 0 0 28px;
-    gap: 6px;
+    width: auto;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    padding: 0;
+    gap: 4px;
     background: transparent;
     box-shadow: none;
     flex-wrap: wrap;
   }
 
   .task-row-v2 > .hover-actions .btn {
-    min-height: 30px;
-    padding: 4px 9px;
+    min-height: 36px;
+    padding: 0 8px;
     border: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
     border-radius: var(--radius-sm);
+    white-space: nowrap;
   }
 
   .focus-list .focus-item .focus-main {
