@@ -40,6 +40,8 @@ import {
 } from './db/repositories.js';
 import {
   PersonalModeExtension,
+  createDailyAiQuotaGuard,
+  noopAiQuotaGuard,
   type AiQuotaGuard,
   type AuthProvider,
   type PolicyEvaluator,
@@ -322,7 +324,9 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
     }
     const isInternalShutdown =
       standaloneDesktop && c.req.method === 'POST' && c.req.path === '/api/internal/shutdown';
-    if (draining && !isInternalShutdown) {
+    const isInflightRelayReceipt =
+      c.req.method === 'POST' && (c.req.path === '/api/relay/reply' || c.req.path === '/api/relay/heartbeat');
+    if (draining && !isInternalShutdown && !isInflightRelayReceipt) {
       const res = c.json(
         { ok: false, code: 'server_draining', error: '服务正在关停中，暂不接收新请求' },
         503
@@ -744,7 +748,7 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
       db,
       relayBridge,
       actionEngine,
-      quotaGuard: options.quotaGuard,
+      quotaGuard: options.quotaGuard ?? (edition === 'enterprise' ? createDailyAiQuotaGuard(db) : noopAiQuotaGuard),
       sseHub,
       isDraining: () => draining,
       onBackgroundJobDrain: (drain) => {

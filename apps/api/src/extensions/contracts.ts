@@ -11,6 +11,7 @@ import type { ActionEngine } from '../actions/engine.js';
 import type { RelayBridge } from '../ai/relay-bridge.js';
 import type { AuthEnv, WorkbenchEdition } from '../auth/middleware.js';
 import type { SseHub } from '../sse/hub.js';
+import { readStoredUserAiPolicy, type DbUserRow } from '../db/repositories.js';
 
 export interface AuthProviderResult {
   actor: Actor;
@@ -59,6 +60,27 @@ export interface AiQuotaGuard {
 export const noopAiQuotaGuard: AiQuotaGuard = {
   check: () => ({ allowed: true }),
 };
+
+/** Enterprise daily AI quota: counts today's completed user turns plus active chat jobs. */
+export function createDailyAiQuotaGuard(db: DatabaseSync): AiQuotaGuard {
+  return {
+    check(actor) {
+      const row = db.prepare('SELECT role, ai_policy_json FROM users WHERE id = ?').get(actor.userId) as Pick<DbUserRow, 'role' | 'ai_policy_json'> | undefined;
+      if (!row) return { allowed: true };
+      const limit = readStoredUserAiPolicy(row, 'enterprise').effective.dailyLimit;
+      if (!(limit > 0)) return { allowed: true };
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const from = start.toISOString(), to = new Date(start.getTime() + 86_400_000).toISOString();
+      const done = db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE user_id = ? AND role = 'user' AND created_at >= ? AND created_at < ?").get(actor.userId, from, to) as { n: number } | undefined;
+      const active = db.prepare("SELECT COUNT(*) AS n FROM ai_jobs WHERE user_id = ? AND kind = 'chat' AND status IN ('queued', 'running')").get(actor.userId) as { n: number } | undefined;
+      const used = Number(done?.n ?? 0) + Number(active?.n ?? 0);
+      return used >= limit
+        ? { allowed: false, reason: `今日 AI 助手调用次数已达每日限额（${limit} 次），请明日再试或联系管理员调整` }
+        : { allowed: true };
+    },
+  };
+}
 
 export interface ExtensionRouteContext {
   app: Hono<AuthEnv>;

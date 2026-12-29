@@ -1264,7 +1264,7 @@ export function mapInboxSuggestionRow(r: DbInboxSuggestionRow): MappedInboxSugge
     status: r.status,
     source: sanitizePublicSource(rawSource),
     payload: norm && norm.ok ? norm.payload : rawPayload,
-    summaryZh: norm && norm.ok ? norm.summaryZh : invalidSummary,
+    summaryZh: norm && norm.ok ? (rawSource.manualEdit && r.summary_zh.trim() ? r.summary_zh : norm.summaryZh) : invalidSummary,
     result: r.result_json ? safeJsonParse<Record<string, unknown>>(r.result_json, {}) : null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
