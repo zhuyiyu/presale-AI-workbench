@@ -593,7 +593,7 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-start;
-    gap: 6px;
+    gap: 5px;
     width: 100%;
   }
 
@@ -606,13 +606,13 @@
   }
 
   .topbar-actions .btn {
-    min-height: 34px;
-    padding: 6px 10px;
-    font-size: 12.5px;
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 12px;
   }
 
   .topbar .btn.btn-ghost.topbar-agent-btn {
-    padding-inline: 10px;
+    padding-inline: 8px;
     border: 1px solid var(--border-subtle);
     background: var(--surface-card);
     color: var(--ink-primary);

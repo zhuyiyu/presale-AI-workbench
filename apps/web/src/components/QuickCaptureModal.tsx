@@ -176,8 +176,8 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="闪念">
-      <div className="modal-card v31-modal-lg">
-        <div className="modal-head">
+      <div className="modal-card v31-modal-lg v31-capture-modal">
+        <div className="modal-head v31-capture-head">
           <div>
             <h3 className="modal-title">闪念</h3>
           </div>
@@ -186,9 +186,9 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
           </button>
         </div>
 
-        <div className="v31-modal-scroll">
+        <div className="v31-modal-scroll v31-capture-body">
           <form
-            className="form-grid"
+            className="form-grid v31-capture-composer-card"
             onSubmit={(e) => {
               e.preventDefault();
               void submitCapture();
@@ -211,7 +211,9 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
               aria-label="闪念输入框"
               autoFocus
               footerLeft={
-                <span className="muted small">Ctrl/⌘+Enter 保存 · 可贴图或口述</span>
+                <span className="muted small">
+                  <span className="v31-kbd-only">Ctrl/⌘+Enter 保存 · </span>可贴图或口述
+                </span>
               }
               footerRight={
                 <button
@@ -249,7 +251,7 @@ export function QuickCaptureModal({ onClose }: QuickCaptureModalProps) {
             </div>
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm"
               disabled={triaging || captures.length === 0}
               onClick={() => void handleTriageAll()}
             >

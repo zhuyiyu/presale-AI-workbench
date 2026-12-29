@@ -497,6 +497,14 @@
   margin-bottom: 4px;
 }
 
+.modal-card textarea {
+  resize: vertical;
+}
+
+.modal-card textarea[readonly] {
+  resize: none;
+}
+
 .modal-foot {
   display: flex;
   justify-content: flex-end;

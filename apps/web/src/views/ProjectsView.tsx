@@ -2207,7 +2207,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           </div>
         </td>
         <td className="cell-progress">
-          <div>
+          <div className="proj-progress-summary">
             {p.progress_summary ? (
               <QuotableText
                 entityType="project"
@@ -2233,9 +2233,10 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             )}
           </div>
           {p.next_step && p.progress_summary ? (
-            <div className="muted small cell-sub">
-              下一步：
+            <div className="proj-next-step-line">
+              <span className="proj-next-step-tag">下一步</span>
               <QuotableText
+                className="proj-next-step-text"
                 entityType="project"
                 entityId={p.id}
                 projectId={p.id}

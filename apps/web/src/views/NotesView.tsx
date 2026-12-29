@@ -279,7 +279,9 @@ export function NotesView() {
       <section className="card card-pad note-form-card" aria-label="快速记录">
         <div className="note-composer-head card-head">
           <h2>快速记录</h2>
-          <span className="muted small">Ctrl/⌘ + Enter 保存 · 仅保存在工作台</span>
+          <span className="muted small">
+            <span className="note-kbd-hint">Ctrl/⌘ + Enter 保存 · </span>仅保存在工作台
+          </span>
         </div>
         <form
           className="note-composer-form form-grid"

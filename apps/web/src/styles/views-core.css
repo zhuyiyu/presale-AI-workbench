@@ -1587,9 +1587,15 @@
 }
 
 .project-brief-stage {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--signal-blue-border);
+  background: var(--signal-blue-soft);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--ink-primary);
+  color: var(--signal-blue);
   white-space: nowrap;
   flex: none;
 }
@@ -3392,10 +3398,20 @@ button.task-proj-ref:hover {
 
 .task-group-title,
 .task-group-link {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text-strong);
   letter-spacing: -0.01em;
+}
+
+.task-group-head .mono-count {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas-alt);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .task-group-link {
@@ -4193,10 +4209,77 @@ svg .review-bar-added.is-zero {
   gap: 6px;
 }
 
+.projects-table-desktop .data-table th,
+.projects-table-desktop .data-table td {
+  vertical-align: top;
+}
+
+.projects-table-desktop .data-table th:nth-child(1),
+.projects-table-desktop .data-table td:nth-child(1) {
+  min-width: 156px;
+  max-width: 210px;
+}
+
+.projects-table-desktop .data-table th:nth-child(2),
+.projects-table-desktop .data-table td:nth-child(2) {
+  min-width: 108px;
+  white-space: nowrap;
+}
+
+.projects-table-desktop .data-table th:nth-child(5),
+.projects-table-desktop .data-table td:nth-child(5),
+.projects-table-desktop .data-table th:nth-child(6),
+.projects-table-desktop .data-table td:nth-child(6) {
+  white-space: nowrap;
+}
+
+.projects-table-desktop .data-table .project-link {
+  text-align: left;
+  line-height: 1.4;
+}
+
 .cell-progress {
-  max-width: 280px;
+  min-width: 200px;
+  max-width: 320px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.proj-progress-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.proj-next-step-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-faint);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.proj-next-step-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas-alt);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.proj-next-step-text {
+  min-width: 0;
+  color: var(--ink-secondary);
 }
 
 .row-actions {
@@ -4801,6 +4884,30 @@ svg .review-bar-added.is-zero {
   border-color: var(--border-strong);
   background: var(--surface-card);
   color: var(--ink-primary);
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 761px) {
+  .note-card .note-actions {
+    opacity: 0.35;
+    transition: opacity 0.14s ease;
+  }
+  .note-card:hover .note-actions,
+  .note-card:focus-within .note-actions {
+    opacity: 1;
+  }
+  .note-card .note-actions .btn {
+    border-color: transparent;
+    background: transparent;
+  }
+  .note-card:hover .note-actions .btn,
+  .note-card:focus-within .note-actions .btn {
+    border-color: var(--border-subtle);
+    background: var(--surface-canvas-alt);
+  }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .note-kbd-hint {
+    display: none;
+  }
 }
 @media (max-width: 760px) {
   .toolbar-primary .search-input-wrap {

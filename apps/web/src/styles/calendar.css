@@ -394,13 +394,14 @@
 }
 
 .cal-time-day-col-head.is-today {
-  background: var(--signal-orange-soft);
-  color: var(--signal-orange);
+  background: var(--surface-card);
+  color: var(--signal-orange-text);
   font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--signal-orange);
 }
 
 .cal-time-day-col-head.is-today strong {
-  color: var(--signal-orange);
+  color: var(--signal-orange-text);
 }
 
 .cal-allday-row {
@@ -1041,41 +1042,77 @@
   border-color: var(--signal-green);
 }
 
-/* Three-Type Soft Surface Accents (declared after base rules so borders win cascade) */
+/* Three-Type Neutral-Surface + Signal-Edge Accents (keeps 5-signal area < 8% even on 390px day view) */
 .cal-accent-orange {
-  background: #fff6f0;
-  border-color: #f8cbb7;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-orange);
+}
+.cal-accent-orange:hover,
+.cal-accent-orange:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-orange-border);
+  border-left-color: var(--signal-orange);
 }
 .cal-accent-blue {
-  background: #eff5ff;
-  border-color: #c8def8;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-blue);
 }
+.cal-accent-blue:hover,
+.cal-accent-blue:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-blue-border);
+  border-left-color: var(--signal-blue);
+}
 .cal-accent-green {
-  background: #edf9f3;
-  border-color: #b8e6cf;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-green);
 }
+.cal-accent-green:hover,
+.cal-accent-green:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-green-border);
+  border-left-color: var(--signal-green);
+}
 .cal-accent-amber {
-  background: #fef8e7;
-  border-color: #f3dca0;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-amber);
 }
+.cal-accent-amber:hover,
+.cal-accent-amber:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-amber-border);
+  border-left-color: var(--signal-amber);
+}
 .cal-accent-red {
-  background: #fef2f2;
-  border-color: #f7c5c5;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-red);
 }
+.cal-accent-red:hover,
+.cal-accent-red:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-red-border);
+  border-left-color: var(--signal-red);
+}
 .cal-accent-task {
-  background: #fff6f0;
-  border-color: #f8cbb7;
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
   border-left: 3px solid var(--signal-orange);
 }
+.cal-accent-task:hover,
+.cal-accent-task:focus-visible {
+  background: var(--surface-canvas-alt);
+  border-color: var(--signal-orange-border);
+  border-left-color: var(--signal-orange);
+}
 .cal-accent-readonly {
-  background: #f2f2ee;
-  border-color: #dcdcd6;
-  border-left: 3px dashed #8a8a93;
+  background: var(--surface-subtle);
+  border-color: var(--border-subtle);
+  border-left: 3px dashed var(--ink-light);
   color: var(--ink-secondary);
 }
 
