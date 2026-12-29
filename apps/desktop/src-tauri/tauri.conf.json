@@ -20,7 +20,7 @@
         "transparent": true,
         "resizable": false,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "shadow": false
       },
       {

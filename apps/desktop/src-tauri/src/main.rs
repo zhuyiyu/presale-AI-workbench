@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_embed;
+mod desktop_prefs;
 #[cfg(feature = "standalone-sidecar")]
 mod sidecar;
 
@@ -8,9 +9,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use desktop_prefs::{
+    close_decision, normalize_close_behavior, parse_confirm_close_action, CloseDecision,
+    ConfirmCloseAction, DesktopPrefs, DesktopPrefsState, CLOSE_BEHAVIOR_ASK,
+    DESKTOP_CLOSE_REQUEST_EVENT, DESKTOP_SHUTDOWN_REMINDER_EVENT,
+};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, Url, WebviewWindow,
@@ -603,6 +609,7 @@ fn pairing_entry() -> Result<keyring::Entry, String> {
 fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) -> Result<(), String> {
     #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     {
+        let app = window.app_handle().clone();
         ensure_shell_caller(&window)?;
         let (trimmed_url, trimmed_token) = (server_url.trim(), token.trim());
         if !trimmed_url.is_empty() {
@@ -610,8 +617,18 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
             if parsed.scheme() != "http" && parsed.scheme() != "https" { return Err("服务地址仅支持 http 或 https".to_string()); }
         }
         if trimmed_token.is_empty() || trimmed_token.chars().any(|c| c.is_control()) { return Err("访问密钥格式无效".to_string()); }
-        #[cfg(target_os = "windows")] { pairing_entry()?.set_password(trimmed_token).map_err(|e| format!("写入系统凭据库失败: {e}")) }
-        #[cfg(not(target_os = "windows"))] { let _ = trimmed_token; Err("当前平台不支持系统凭据库".to_string()) }
+        let result: Result<(), String> = {
+            #[cfg(target_os = "windows")] { pairing_entry()?.set_password(trimmed_token).map_err(|e| format!("写入系统凭据库失败: {e}")) }
+            #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
+        };
+        result?;
+        if let Some(state) = app.try_state::<DesktopPrefsState>() {
+            let _ = state.update(|p| p.paired_server_url = Some(trimmed_url.to_string()));
+            if state.snapshot().widget_visible {
+                apply_widget_window_visibility(&app, true);
+            }
+        }
+        Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
     { let _ = (window, server_url, token); Err("仅云端轻壳模式支持配对凭据库".to_string()) }
@@ -634,10 +651,19 @@ fn load_pairing_token(window: WebviewWindow) -> Result<Option<String>, String> {
 fn clear_pairing_token(window: WebviewWindow) -> Result<(), String> {
     #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     {
+        let app = window.app_handle().clone();
         ensure_shell_caller(&window)?;
-        #[cfg(target_os = "windows")]
-        { match pairing_entry()?.delete_credential() { Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), Err(e) => Err(format!("清除系统凭据库失败: {e}")) } }
-        #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
+        let result: Result<(), String> = {
+            #[cfg(target_os = "windows")]
+            { match pairing_entry()?.delete_credential() { Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), Err(e) => Err(format!("清除系统凭据库失败: {e}")) } }
+            #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
+        };
+        result?;
+        if let Some(state) = app.try_state::<DesktopPrefsState>() {
+            let _ = state.update(|p| p.paired_server_url = None);
+        }
+        apply_widget_window_visibility(&app, false);
+        Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
     { let _ = window; Err("仅云端轻壳模式支持配对凭据库".to_string()) }
@@ -704,8 +730,7 @@ fn open_main_window(app: AppHandle, server_url: Option<String>) -> Result<(), St
     Ok(())
 }
 
-#[tauri::command]
-fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+fn send_notification_internal(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
     let trimmed_title = title.trim();
     if trimmed_title.is_empty() {
         return Err("Notification title cannot be empty".to_string());
@@ -727,7 +752,7 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
     }
 
     #[cfg(target_os = "windows")]
-    ensure_windows_aumid_registered(&app);
+    ensure_windows_aumid_registered(app);
 
     app.notification()
         .builder()
@@ -735,6 +760,165 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
         .body(body)
         .show()
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    send_notification_internal(&app, &title, &body)
+}
+
+/// Off-work ("下班到点") desktop reminder: native toast notification + optional focus of
+/// the main workbench window and a `desktop-shutdown-reminder` event for front-end modal hook.
+#[tauri::command]
+fn send_shutdown_reminder(
+    app: AppHandle,
+    title: Option<String>,
+    body: Option<String>,
+    focus_main: Option<bool>,
+) -> Result<(), String> {
+    let title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("下班总结提醒")
+        .to_string();
+    let body = body
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("已到下班时间，可打开工作台完成今日下班总结。")
+        .to_string();
+    send_notification_internal(&app, &title, &body)?;
+    if let Err(e) = app.emit_to("main", DESKTOP_SHUTDOWN_REMINDER_EVENT, ()) {
+        eprintln!("[workbench-desktop] failed to emit shutdown reminder event: {e}");
+    }
+    if focus_main.unwrap_or(false) {
+        focus_main_window(&app)?;
+    }
+    Ok(())
+}
+
+fn apply_widget_window_visibility(app: &AppHandle, visible: bool) {
+    if let Some(win) = app.get_webview_window("widget") {
+        let result = if visible { win.show() } else { win.hide() };
+        if let Err(e) = result {
+            eprintln!("[workbench-desktop] widget visibility update failed: {e}");
+        }
+    }
+}
+
+fn focus_main_window(app: &AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    win.show().map_err(|e| e.to_string())?;
+    win.unminimize().map_err(|e| e.to_string())?;
+    win.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn exit_app(app: &AppHandle) {
+    shutdown_sidecar_once(app);
+    app.exit(0);
+}
+
+#[cfg(not(feature = "standalone-sidecar"))]
+fn is_cloud_pairing_configured(app: &AppHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    if let Ok(entry) = pairing_entry() {
+        if entry
+            .get_password()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    app.try_state::<DesktopPrefsState>()
+        .and_then(|state| state.snapshot().paired_server_url)
+        .map(|u| !u.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn is_widget_launch_ready(app: &AppHandle) -> bool {
+    #[cfg(feature = "standalone-sidecar")]
+    {
+        let _ = app;
+        true
+    }
+    #[cfg(not(feature = "standalone-sidecar"))]
+    {
+        is_cloud_pairing_configured(app)
+    }
+}
+
+#[tauri::command]
+fn set_widget_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    let state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+    state.update(|p| p.widget_visible = visible)?;
+    apply_widget_window_visibility(&app, visible);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_widget_visible(app: AppHandle) -> Result<bool, String> {
+    let state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+    Ok(state.snapshot().widget_visible)
+}
+
+#[tauri::command]
+fn set_close_behavior(app: AppHandle, behavior: String) -> Result<(), String> {
+    let normalized = normalize_close_behavior(&behavior).to_string();
+    let state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+    state.update(|p| p.close_behavior = normalized)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_close_behavior(app: AppHandle) -> Result<String, String> {
+    let state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+    Ok(state.snapshot().close_behavior)
+}
+
+#[tauri::command]
+fn get_desktop_prefs(app: AppHandle) -> Result<DesktopPrefs, String> {
+    let state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+fn confirm_desktop_close(app: AppHandle, action: String, remember: bool) -> Result<(), String> {
+    let parsed = parse_confirm_close_action(&action)
+        .ok_or_else(|| format!("Unsupported desktop close action: {action}"))?;
+    if remember {
+        let state = app
+            .try_state::<DesktopPrefsState>()
+            .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
+        let behavior = parsed.close_behavior().to_string();
+        state.update(|p| p.close_behavior = behavior)?;
+    }
+    match parsed {
+        ConfirmCloseAction::Exit => {
+            exit_app(&app);
+            Ok(())
+        }
+        ConfirmCloseAction::MinimizeToTray => {
+            if let Some(win) = app.get_webview_window("main") {
+                win.hide().map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+    }
 }
 
 #[tauri::command]
@@ -832,12 +1016,14 @@ fn is_trusted_mic_origin(app: &AppHandle, url: &Url) -> bool {
 
 fn toggle_widget_visibility(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("widget") {
-        let visible = win.is_visible().unwrap_or(false);
-        if visible {
-            let _ = win.hide();
-        } else {
-            let _ = win.show();
+        let next_visible = !win.is_visible().unwrap_or(false);
+        if let Some(state) = app.try_state::<DesktopPrefsState>() {
+            if state.update(|p| p.widget_visible = next_visible).is_ok() {
+                apply_widget_window_visibility(app, next_visible);
+                return;
+            }
         }
+        apply_widget_window_visibility(app, next_visible);
     }
 }
 
@@ -896,6 +1082,11 @@ fn main() {
         .setup(|app| {
             app.manage(NotificationDedupeState::default());
             app.manage(TrustedOriginsState::default());
+            let prefs_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir());
+            app.manage(DesktopPrefsState::load_from_dir(&prefs_dir));
             #[cfg(feature = "standalone-sidecar")]
             app.manage(SidecarState::default());
 
@@ -928,21 +1119,64 @@ fn main() {
                 }
             }
 
-            // 2. Dock widget to right edge, then embed onto Windows desktop wallpaper layer (Win+D resilient)
+            // 2. Dock widget to right edge, attach desktop layer, then apply launch visibility gate.
+            // Floating widget never auto-pops before cloud pairing / connection is configured.
+            let prefs = app
+                .try_state::<DesktopPrefsState>()
+                .map(|state| state.snapshot())
+                .unwrap_or_default();
+            let launch_ready = is_widget_launch_ready(app.handle());
             if let Some(widget_win) = app.get_webview_window("widget") {
                 dock_widget_right_edge(&widget_win, WIDGET_COLLAPSED_W, WIDGET_COLLAPSED_H);
                 let _ = desktop_embed::attach_widget_to_desktop_layer(&widget_win);
             }
+            apply_widget_window_visibility(app.handle(), launch_ready && prefs.widget_visible);
 
-            // 3. Intercept main window close -> hide to tray instead of terminating app
+            // 3. Intercept main window close according to persisted close_behavior (ask / exit / tray).
             if let Some(main_win) = app.get_webview_window("main") {
-                let cloned = main_win.clone();
+                let app_handle = main_win.app_handle().clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = cloned.hide();
+                        let behavior = app_handle
+                            .try_state::<DesktopPrefsState>()
+                            .map(|state| state.snapshot().close_behavior)
+                            .unwrap_or_else(|| CLOSE_BEHAVIOR_ASK.to_string());
+                        match close_decision(&behavior) {
+                            CloseDecision::Exit => {
+                                api.prevent_close();
+                                exit_app(&app_handle);
+                            }
+                            CloseDecision::HideToTray => {
+                                api.prevent_close();
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.hide();
+                                }
+                            }
+                            CloseDecision::AskUser => {
+                                api.prevent_close();
+                                let _ = focus_main_window(&app_handle);
+                                let payload = serde_json::json!({
+                                    "reason": "close_requested",
+                                    "source": "main_window_close",
+                                    "forceAsk": true,
+                                });
+                                if let Err(e) = app_handle.emit_to(
+                                    "main",
+                                    DESKTOP_CLOSE_REQUEST_EVENT,
+                                    payload,
+                                ) {
+                                    eprintln!("[workbench-desktop] close event emit failed: {e}");
+                                }
+                            }
+                        }
                     }
                 });
+            }
+
+            // Show the main workbench on normal launch, and always when pairing is not yet configured.
+            let minimized_autostart = std::env::args().any(|arg| arg == "--minimized");
+            if !minimized_autostart || !launch_ready {
+                let _ = focus_main_window(app.handle());
             }
 
             // 4. Register global hotkeys Alt+Shift+W (widget) & Alt+Shift+V (quick voice capture)
@@ -1009,6 +1243,17 @@ fn main() {
                     }
                     _ => {}
                 })
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::DoubleClick { .. }
+                    | TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } => {
+                        let _ = focus_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                })
                 .build(app)?;
 
             Ok(())
@@ -1024,6 +1269,13 @@ fn main() {
             clear_pairing_token,
             open_main_window,
             send_desktop_notification,
+            send_shutdown_reminder,
+            set_widget_visible,
+            get_widget_visible,
+            set_close_behavior,
+            get_close_behavior,
+            get_desktop_prefs,
+            confirm_desktop_close,
             set_widget_pinned,
             set_widget_collapsed,
             start_widget_drag

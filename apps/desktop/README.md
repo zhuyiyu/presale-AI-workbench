@@ -34,7 +34,10 @@
 ## 桌面壳通用桌面能力
 
 - **悬浮待办窗**：无边框透明窗口，收起悬浮球尺寸 `76×76`、展开 `384×584`（边距 12px，常量见 `src-tauri/src/main.rs`）；支持拖动（`start_widget_drag`）、图钉置顶（`set_widget_pinned`）、收起/展开（`set_widget_collapsed`）。标签页为「本周待办」（按周一至周日真实日期分桶展示本周未完成任务与「本周进度」）与「今日日程」（当天日程时间轴与空闲时段）。
-- **快捷键与托盘**：全局热键 `Alt+Shift+W` 切换悬浮窗显示/隐藏，`Alt+Shift+V` 极速语音捕获。托盘菜单含「打开完整工作台」「极速语音捕获 (Alt+Shift+V)」「显示 / 隐藏悬浮待办 (Alt+Shift+W)」「切换开机自启（无需管理员）」「退出个人工作台」。开机自启由 `tauri-plugin-autostart` 写当前用户 `HKCU` 注册表，不弹 UAC。Windows 下单实例互斥锁防止重复启动同一版本。
+- **快捷键与托盘**：全局热键 `Alt+Shift+W` 切换悬浮窗显示/隐藏，`Alt+Shift+V` 极速语音捕获。托盘菜单含「打开完整工作台」「极速语音捕获 (Alt+Shift+V)」「显示 / 隐藏悬浮待办 (Alt+Shift+W)」「切换开机自启（无需管理员）」「退出个人工作台」。单击/双击托盘图标显示并聚焦主工作台窗口。开机自启由 `tauri-plugin-autostart` 写当前用户 `HKCU` 注册表，不弹 UAC。Windows 下单实例互斥锁防止重复启动同一版本。
+- **悬浮窗显隐门禁与偏好持久化**：偏好保存在应用数据目录 `desktop-prefs.json`（`widgetVisible` 默认 `true`、`closeBehavior` 默认 `ask`、`pairedServerUrl`）。云同步轻量版未完成配对连接前启动不弹出悬浮窗，直接显示主工作台大窗口完成配对；完成 `save_pairing_token` 或前端 `set_widget_visible` 后按偏好即时显示/隐藏。提供 IPC：`set_widget_visible` / `get_widget_visible` / `set_close_behavior` / `get_close_behavior` / `get_desktop_prefs`（与 `apps/web/src/lib/desktop-ipc.ts` 对齐）。
+- **主窗口关闭行为**：`CloseRequested` 按 `closeBehavior` 分流：`ask` 阻止默认关闭并向前端发送 `desktop-close-requested`（`forceAsk: true`）事件，由前端弹窗确认后调用 `confirm_desktop_close`（`action: "exit" | "minimize_to_tray"`, `remember`）执行退出或最小化到托盘（`remember=true` 时同步持久化偏好）；`tray` 直接隐藏主窗口到托盘；`exit` 退出桌面进程（含 sidecar 优雅停机）。
+- **下班到点桌面提醒**：已有 `send_desktop_notification`（`title`, `body`）发送系统原生通知；新增 `send_shutdown_reminder`（可选 `title`、`body`、`focusMain`）弹出下班提醒系统通知并向主窗发送 `desktop-shutdown-reminder` 事件，`focusMain: true` 时同时显示、还原并聚焦主工作台窗口，供前端进入下班总结。
 
 ## 本地开发与构建（Windows）
 
