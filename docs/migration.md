@@ -64,7 +64,30 @@ JSON 顶层是对象，包含 `projects`、`tasks`、`events`、`notes` 中的�
 
 ## 从旧版本迁移到 0.4.0
 
-- **早期 JSON 状态库 / 0.3.x 非 V2 格式数据库**：不要用旧 `app/` 启动器强行打开 0.4 数据库。把旧版导出的 JSON 按上面格式整理（补齐 `name`/`title`、`projects`/`tasks` 结构）后走网页预检导入；需要人工把关时也可交给已接入的 Agent 按小批用 `wb propose` 生成建议卡到收件箱确认。
+### 上一公开版 v0.3.1 导出的 JSON（先显式转换，再走现有网页导入）
+
+v0.3.1「导出 JSON」（`/api/export?format=json`，结构为 `{ schemaVersion: 1, counts, state: { projects, tasks, events, notes, inbox, settings }, documents }`）**不要直接**喂给 0.4.0 网页导入：直接导入会把 `status: "todo", waiting: true` 的 9 类等待任务当普通待办导入，并丢失 `start`/`end` 日程时间。请用仓库自带独立转换脚本先转成现有导入字段（纯 Node 内置模块、Node ≥ 22 可直接运行，不连库、不依赖 npm 包）：
+
+```bash
+# 推荐且唯一建议的落盘方式：显式 -o（原子写入；失败退出码非 0 且不产生/改动目标文件）
+node scripts/convert-legacy-json.mjs /path/to/v031-backup.json -o ./v031-for-0.4.0.json
+```
+
+- **只推荐 `-o` 安全写出，不推荐 shell `>` 重定向**：`node ... > out.json` 在 shell 层会先创建 0 字节文件或截断已有 `out.json`，即使脚本随后报错退出也会留下空文件/半文件；脚本自身的临时文件 + rename 原子写出与防覆盖保护只作用于 `-o`。`-o` 默认拒绝覆盖已存在目标（需 `--force` 显式覆盖），且绝不覆盖输入文件（同路径、软/硬链接均拒绝）。不传 `-o` 时脚本仅在全部成功后写标准输出，供程序管道自行原子落盘使用。
+- **脚本不在桌面包或容器镜像内（源码取件方式）**：当前发布流水线（`.github/workflows/release.yml` 仅附 zip/exe 与校验文件）和 Docker 构建（`.dockerignore` 排除 `scripts`）均未内置本脚本，`git archive` 或源码克隆会包含它。若你只有桌面包或容器部署、本地没有仓库源码，请在与目标 0.4.0 版本一致源码中取件：
+  - 完整源码：`git clone https://github.com/zhuyiyu/presale-AI-workbench.git` 后 `git checkout <对应 0.4.0 标签或提交>`，运行 `node scripts/convert-legacy-json.mjs ...`；或下载 GitHub 对应 tag/commit 的 Source code 压缩包解压取 `scripts/convert-legacy-json.mjs`。
+  - 仅取单文件（脚本零第三方依赖）：`curl -fsSL https://raw.githubusercontent.com/zhuyiyu/presale-AI-workbench/<tag或提交>/scripts/convert-legacy-json.mjs -o convert-legacy-json.mjs`，在装有 Node ≥ 22 的主机上执行 `node convert-legacy-json.mjs 旧备份.json -o 转换后.json`，再把生成的 JSON 上传到网页导入；脚本在宿主机生成文件即可，无需放进正在运行的容器或桌面安装目录。
+- **字段映射、既有新字段优先级与冲突报错**：
+  - 旧任务 `waiting: true`（非 done/cancelled 态）转 `status: "waiting"`，`done: true` 转 `done`；显式新 `status`（`waiting`/`done`/`cancelled`）优先于旧布尔标记。旧日程 `date`+`start`+`end` 转 `startDate`/`endDate`/`startTime`/`endTime`（`start`/`end` 兼容严格完整 ISO 日期时间并校验其日期部分）。任务 `projectId` 经现有导入器映射关联到本文件项目。
+  - 严格日期时间：纯日期字段必须整体为真实存在的 `YYYY-MM-DD`（拒绝 `2026-12-29abc`、`2026-02-30`）；时间须为合法 `HH:mm`（或 `:00` 秒），ISO 时间须整串合法、时分秒及偏移均在有效范围，拒绝 `10:00:99`、`T12:05oops` 及非零秒静默截断。日程 `endDate < startDate` 或同日 `endTime <= startTime` 一律报错（与旧版表单「结束时间需晚于开始时间」一致）。
+  - 冲突处理：同名多别名非空但归一化值不一致（如 `startTime`≠`start`、`dueDate`≠`due`、`content`≠`text`）、`cancelled`+`done=true`、`aiScopePolicy` 与 `excludeFromGlobalAi` 冲突、同集合重复 `id`、超长名称/标题或超长/非法 `id`，均整单报错退出非 0，不静默选值或丢值。
+- **项目级 `owner`/`waiting`/`waitingFor`/`followUp` 不静默丢失**：这四个旧项目字段在 0.4.0 现有 JSON 导入字段中没有语义等价可写入的入口（导入器不透传项目 `extra`）。非空（`owner`/`waitingFor`/`followUp` 非空、`waiting=true`）时**默认报错**，逐字段列出名称、数量、涉及项目及值摘要；若确认放弃，显式加 `--allow-unmapped-project-fields` 后转换成功退出 0，但 stderr 仍逐项输出带数量、项目与值的具体警告。项目 `progress`/`nextStep`/`due` 正常映射为 `progressSummary`/`nextStep`/`dueDate`。
+- **其他防丢保护**：旧备份非空 `inbox` 或 `documents` 默认报错，需 `--allow-unmapped-extras` 显式放行（stderr 给出跳过数量）；`settings` 不导入并在 stderr 警告；`due` 与 `bidDue` 不同、或 `projectId` 不在文件 `projects` 内也会给具体警告（`--strict-refs` 可将后者升级为报错）。
+- **如何导入与复跑去重**（沿用现有入口和冲突策略）：登录 0.4.0「设置 → 备份与迁移 → 从文件导入」，格式选「JSON 备份」，选中转换文件 -> 点「预览」（`import-preview`）确认错误为 0 -> 「遇重复记录」选默认「跳过保留现有」（`skip`）或「覆盖更新」（`overwrite`）-> 点「确认导入」（`import-apply`）。默认 `skip` 下重复导入同一文件全部判重跳过（无新增），不同项目同名任务仍按既有规则判重，请核对预览重复数；现有导入器逐条写入非整体事务，预览错误为 0 后再确认。新版 0.4.0 `/api/agent/export?format=json` 备份（含 snake_case 项目/任务与 camelCase 日程）同样可直导或经本脚本转换后导入，保留 `waiting` 与日程起止。
+
+### SQLite 数据库迁移与通用旧 JSON
+
+- **0.3.x JSON 状态库（非标准导出文件）**：不要用旧 `app/` 启动器强行打开 0.4 数据库。把旧版导出的 JSON 按上面「JSON 文件格式」整理后走网页预检导入；需要人工把关时也可交给已接入的 Agent 按小批用 `wb propose` 生成建议卡到收件箱确认。
 - **V2.5 SQLite 数据库（含旧 `users`/`projects`/`tasks`/`document_versions` 等表）**：仓库内置离线迁移脚本 `apps/api/src/db/migrate-v2-to-v3.ts`（对应源码 `migrateV2ToV3`）。它用 `readOnly: true` **只读打开源库**，幂等写入新的目标库，自动归一化旧项目类型别名、旧隐私字段（`excludeFromGlobalAi`/`forbidCrossProject` -> `ai_scope_policy = 'isolated'`）和建议动作名，并输出逐表行数对比 `sourceCounts`/`targetCounts`、`mismatches` 与抽样核对 `sampleChecks`。
   1. 先停止旧服务并备份源 `.sqlite` 文件（含 `-wal`/`-shm` 一并保留）。
   2. 在仓库根目录、已执行 `npm ci` 的环境（`tsx` 是 `@workbench/api` 的开发依赖）运行下面命令，**显式设置强随机密码**并输出到**全新的目标文件**（脚本在未设 `WB_INIT_ADMIN_PASSWORD` 时会给管理员写入一个内置占位口令，所以生产迁移必须显式设置）：
