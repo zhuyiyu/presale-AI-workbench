@@ -205,6 +205,7 @@ export interface NewsChatTurn {
 
 export interface NewsArticleItem {
   id: string;
+  version: number;
   title: string;
   titleZh?: string;
   originalTitle?: string;

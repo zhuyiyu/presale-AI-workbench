@@ -36,7 +36,7 @@ function formatAskAiShortcut(platform?: string): string {
 }
 
 function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkbench> }): React.ReactElement | null {
-  const { actor, projects, tasks, events, notes, selectedProjectId, focusedEntity, accountGeneration, quoteContextGeneration, applyQuoteChip, setAssistantOpen, showToast, isQuoteSourceCurrent, invalidateQuoteContext } = ctx;
+  const { actor, projects, tasks, events, notes, newsItems, selectedProjectId, focusedEntity, accountGeneration, quoteContextGeneration, applyQuoteChip, setAssistantOpen, showToast, isQuoteSourceCurrent, invalidateQuoteContext } = ctx;
   const [pending, setPending] = useState<PendingQuote | null>(null);
   const pendingRef = useRef<PendingQuote | null>(null);
   pendingRef.current = pending;
@@ -133,7 +133,7 @@ function SelectionQuoteToolbarInner({ ctx }: { ctx: ReturnType<typeof useWorkben
     if (!pending || pendingQuoteValid(pending, quoteContextGeneration, isQuoteSourceCurrent)) return;
     if (pending.source && !isQuoteSourceCurrent(pending.source)) invalidateQuoteContext();
     setPending(null); window.getSelection()?.removeAllRanges();
-  }, [pending, quoteContextGeneration, isQuoteSourceCurrent, invalidateQuoteContext, tasks, events, notes, projects, selectedProjectId, focusedEntity, actor?.userId, accountGeneration]);
+  }, [pending, quoteContextGeneration, isQuoteSourceCurrent, invalidateQuoteContext, tasks, events, notes, projects, newsItems, selectedProjectId, focusedEntity, actor?.userId, accountGeneration]);
   useEffect(() => {
     const el = toolbarRef.current;
     if (!pending || !el) return;

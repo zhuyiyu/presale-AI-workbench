@@ -7,7 +7,7 @@ const QUOTE_BODY_ATTR = 'data-quote-body';
 const QUOTE_BOUNDARY_ATTR = 'data-quote-boundary';
 const QUOTE_SENSITIVE_ATTR = 'data-quote-sensitive';
 const REG_ATTRS = [QUOTE_BODY_ATTR, 'data-quote-entity-type', 'data-quote-entity-id', 'data-quote-project-id', 'data-quote-field', 'data-quote-version'] as const;
-const ENTITY_TYPES: readonly QuoteSourceEntityType[] = ['task', 'event', 'note', 'project'];
+const ENTITY_TYPES: readonly QuoteSourceEntityType[] = ['task', 'event', 'note', 'project', 'news'];
 /** 校验并规范化来源描述符；缺失/畸形/版本非法返回 null（按未登记处理）。 */
 export function parseQuoteRegistration(raw: unknown): QuoteSourceDescriptor | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -20,6 +20,7 @@ export function parseQuoteRegistration(raw: unknown): QuoteSourceDescriptor | nu
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) return null;
   if (o.projectId !== null && o.projectId !== undefined && typeof o.projectId !== 'string') return null;
   const projectId = typeof o.projectId === 'string' && o.projectId.trim() ? o.projectId.trim() : null;
+  if (o.entityType === 'news' && (projectId !== null || (field !== 'body' && field !== 'translation'))) return null;
   return { entityType: o.entityType as QuoteSourceEntityType, entityId, projectId, field, version };
 }
 export function parseQuoteRegistrationFromAttrs(getAttr: (name: string) => string | null): QuoteSourceDescriptor | null {
@@ -184,6 +185,7 @@ export function decideQuoteSend(chip: QuoteChipState | null, ctx: QuoteSendConte
 export interface QuoteVersionSlices {
   tasks?: ReadonlyArray<{ id: string; version: number }>; notes?: ReadonlyArray<{ id: string; version: number }>;
   events?: ReadonlyArray<{ id: string; masterId?: string; version: number }>; projects?: ReadonlyArray<{ id: string; version: number }>;
+  newsItems?: ReadonlyArray<{ id: string; version: number }>;
 }
 /** 已加载数据切片中对象版本变化即失效（切片未加载不误判，由服务端复核兜底）。 */
 export function quoteEntityVersionChanged(chip: QuoteChipState | null, slices: QuoteVersionSlices): boolean {
@@ -194,7 +196,13 @@ export function quoteEntityVersionChanged(chip: QuoteChipState | null, slices: Q
     return Boolean(hit && hit.version !== source.version);
   }
   const list: ReadonlyArray<{ id: string; version: number }> =
-    source.entityType === 'task' ? slices.tasks ?? [] : source.entityType === 'note' ? slices.notes ?? [] : slices.projects ?? [];
+    source.entityType === 'task'
+      ? slices.tasks ?? []
+      : source.entityType === 'note'
+        ? slices.notes ?? []
+        : source.entityType === 'news'
+          ? slices.newsItems ?? []
+          : slices.projects ?? [];
   const hit = list.find((x) => x.id === source.entityId);
   return Boolean(hit && hit.version !== source.version);
 }

@@ -30,7 +30,7 @@ import { getDesktopModeInfo, sendDesktopNotification } from '../lib/desktop';
 import { nextRecoveryDelayMs } from '../lib/assistant-job-recovery';
 import { resolveBootstrapEntry } from '../lib/onboarding-flow';
 import { loadWidgetConnectionAsync } from '../lib/offline/sync-queue';
-import { resolveStageTemplateEntries, stagesOfProjectType } from '@workbench/shared';
+import { resolveModuleEnabled, resolveStageTemplateEntries, stagesOfProjectType } from '@workbench/shared';
 import type { BootstrapStatusResponse, QuoteSourceDescriptor, StageTemplateEntry } from '@workbench/shared';
 import {
   quoteEntityVersionChanged,
@@ -375,7 +375,13 @@ export function quoteSourceVersionMatches(source: QuoteSourceDescriptor | null, 
   if (!source) return true;
   const hit = source.entityType === 'event'
     ? (slices.events ?? []).find((e) => (e.masterId ?? e.id) === source.entityId)
-    : (source.entityType === 'task' ? slices.tasks ?? [] : source.entityType === 'note' ? slices.notes ?? [] : slices.projects ?? []).find((x) => x.id === source.entityId);
+    : (source.entityType === 'task'
+      ? slices.tasks ?? []
+      : source.entityType === 'note'
+        ? slices.notes ?? []
+        : source.entityType === 'news'
+          ? slices.newsItems ?? []
+          : slices.projects ?? []).find((x) => x.id === source.entityId);
   return !hit || hit.version === source.version;
 }
 export interface QuoteSourceMeta { source: QuoteSourceDescriptor; contextKey: string; generation: number }
@@ -542,8 +548,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const quoteContextGenerationRef = useRef(0);
   const quoteApplySeqRef = useRef(0);
   const quoteContextKeyRef = useRef('');
-  const quoteVersionSlicesRef = useRef<QuoteVersionSlices>({ tasks, events, notes, projects });
-  quoteVersionSlicesRef.current = { tasks, events, notes, projects };
+  const quoteVersionSlicesRef = useRef<QuoteVersionSlices>({ tasks, events, notes, projects, newsItems });
+  quoteVersionSlicesRef.current = { tasks, events, notes, projects, newsItems };
   const invalidateQuoteContext = useCallback(() => {
     quoteContextGenerationRef.current += 1; setQuoteContextGeneration(quoteContextGenerationRef.current); setQuoteChip(null); setLastQuoteSourceMeta({});
   }, []);
@@ -573,12 +579,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, [quoteContextKey, invalidateQuoteContext]);
   // 来源版本变化同样递增统一代次（清浮条/芯片/提示并丢弃晚到回调）；芯片已清理时仍按最近记录来源核验版本。
   useEffect(() => {
-    if (quoteChip && quoteEntityVersionChanged(quoteChip, { tasks, events, notes, projects })) invalidateQuoteContext();
-    else if (anyTrackedQuoteSourceChanged(lastQuoteSourceMeta, quoteContextKey, { tasks, events, notes, projects })) {
+    const slices = { tasks, events, notes, projects, newsItems };
+    if (quoteChip && quoteEntityVersionChanged(quoteChip, slices)) invalidateQuoteContext();
+    else if (anyTrackedQuoteSourceChanged(lastQuoteSourceMeta, quoteContextKey, slices)) {
       setLastQuoteSourceMeta({});
       invalidateQuoteContext();
     }
-  }, [tasks, events, notes, projects, quoteChip, lastQuoteSourceMeta, quoteContextKey, invalidateQuoteContext]);
+  }, [tasks, events, notes, projects, newsItems, quoteChip, lastQuoteSourceMeta, quoteContextKey, invalidateQuoteContext]);
+  // 新闻模块关闭/失权时立即撤销新闻引用芯片与待应用来源
+  const newsModuleEnabled = resolveModuleEnabled(actor, 'news');
+  useEffect(() => {
+    if (newsModuleEnabled) return;
+    const hasNewsChip = quoteChip?.source?.entityType === 'news';
+    const hasTrackedNews = Object.values(lastQuoteSourceMeta).some((m) => m.source.entityType === 'news');
+    if (hasNewsChip || hasTrackedNews) invalidateQuoteContext();
+  }, [newsModuleEnabled, quoteChip, lastQuoteSourceMeta, invalidateQuoteContext]);
   const applyQuoteChip = useCallback((input: { kind: QuoteChipState['kind']; text?: string; source?: QuoteSourceDescriptor | null }) => {
     quoteApplySeqRef.current += 1;
     setQuoteChip({

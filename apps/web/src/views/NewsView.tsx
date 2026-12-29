@@ -3,6 +3,7 @@ import { MarkdownView } from '../components/MarkdownView';
 import { HighlightedNewsText, NewsHighlightsPanel, NewsKnowledgeArchive, VaultDraftModal, type VaultSavedDraft } from '../components/NewsKnowledgeArchive';
 import { apiFetch } from '../lib/api';
 import { validateBodySelection, type NewsHighlight, type NewsKnowledgeValue } from '../lib/news-highlights';
+import { quoteBodyAttrs } from '../lib/selection-quote';
 import type { NewsArticleItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
@@ -40,7 +41,7 @@ function formatTime(iso: string): string {
 }
 
 export function NewsView() {
-  const { newsItems, refreshSlice, showToast } = useWorkbench();
+  const { newsItems, refreshSlice, showToast, setFocusedEntity, invalidateQuoteContext } = useWorkbench();
   const [category, setCategory] = useState('全部');
   const [filter, setFilter] = useState<NewsFilter>('all');
   const [sort, setSort] = useState<NewsSort>('recommended');
@@ -107,6 +108,7 @@ export function NewsView() {
     : null;
 
   useEffect(() => {
+    setFocusedEntity(selectedId ? { type: 'news', id: selectedId } : null);
     setNotesDraft(activeItem?.notes ?? '');
     setChatInput('');
     setChatError('');
@@ -117,7 +119,17 @@ export function NewsView() {
     setSavedError(''); setValueBusy(false); setValueError('');
     // Only re-seed drafts when switching articles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId]);
+  }, [selectedId, setFocusedEntity]);
+
+  useEffect(() => () => {
+    setFocusedEntity(null);
+  }, [setFocusedEntity]);
+
+  const handleBilingualModeChange = (nextMode: BilingualMode) => {
+    if (nextMode === bilingualMode) return;
+    setBilingualMode(nextMode);
+    invalidateQuoteContext();
+  };
 
   useEffect(() => {
     if (!vaultModalOpen) return;
@@ -296,6 +308,10 @@ export function NewsView() {
     const vaultDraftPath = ext.vaultDraftPath ?? ''; const vaultSavedAt = ext.vaultSavedAt ?? '';
     const knowledgeValue = ext.knowledgeValue ?? null;
     const renderBodyText = (text: string) => highlights.length > 0 ? <HighlightedNewsText text={text} highlights={highlights} /> : <MarkdownView markdown={text} />;
+    const newsQuoteAttrs = (field: 'body' | 'translation'): Record<string, string> =>
+      typeof item.version === 'number' && Number.isInteger(item.version) && item.version >= 1
+        ? quoteBodyAttrs({ entityType: 'news', entityId: item.id, projectId: null, field, version: item.version })
+        : {};
 
     const bodyBlock =
       body || translation ? (
@@ -307,21 +323,21 @@ export function NewsView() {
                 <button
                   type="button"
                   className={`news-lang-btn${bilingualMode === 'compare' ? ' active' : ''}`}
-                  onClick={() => setBilingualMode('compare')}
+                  onClick={() => handleBilingualModeChange('compare')}
                 >
                   双语对照
                 </button>
                 <button
                   type="button"
                   className={`news-lang-btn${bilingualMode === 'translation' ? ' active' : ''}`}
-                  onClick={() => setBilingualMode('translation')}
+                  onClick={() => handleBilingualModeChange('translation')}
                 >
                   仅中文译文
                 </button>
                 <button
                   type="button"
                   className={`news-lang-btn${bilingualMode === 'original' ? ' active' : ''}`}
-                  onClick={() => setBilingualMode('original')}
+                  onClick={() => handleBilingualModeChange('original')}
                 >
                   仅原文
                 </button>
@@ -330,31 +346,31 @@ export function NewsView() {
           </div>
           {hasBilingual ? (
             bilingualMode === 'translation' ? (
-              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs('translation')}>
                 {renderBodyText(translation)}
               </div>
             ) : bilingualMode === 'original' ? (
-              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+              <div className="news-body-single news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs('body')}>
                 {renderBodyText(body)}
               </div>
             ) : (
               <div className="news-bilingual">
                 <div className="news-bilingual-col">
                   <h3>原文</h3>
-                  <div className="news-article-body news-body-text" data-news-capture-scope>
+                  <div className="news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs('body')}>
                     {renderBodyText(body)}
                   </div>
                 </div>
                 <div className="news-bilingual-col">
                   <h3>中文译文</h3>
-                  <div className="news-article-body news-body-text" data-news-capture-scope>
+                  <div className="news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs('translation')}>
                     {renderBodyText(translation)}
                   </div>
                 </div>
               </div>
             )
           ) : (
-            <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
+            <div className="news-body-single news-article-body news-body-text" data-news-capture-scope {...newsQuoteAttrs(body ? 'body' : 'translation')}>
               {renderBodyText(body || translation)}
             </div>
           )}
