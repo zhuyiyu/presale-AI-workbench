@@ -147,3 +147,99 @@ export function resolveNewsImageFile(imageName: string, options: ResolveNewsImag
   }
   return null;
 }
+const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const LATIN_CHAR_RE = /[A-Za-z]/g;
+/** 标题是否英文为主（缺乏中文字符且拉丁字母占比高）。 */
+export function isEnglishDominantTitle(raw: unknown): boolean {
+  const title = typeof raw === 'string' ? raw : '';
+  const han = title.match(CJK_CHAR_RE)?.length ?? 0;
+  const latin = title.match(LATIN_CHAR_RE)?.length ?? 0;
+  if (latin < 4) return false;
+  if (han === 0) return true;
+  return han <= 2 && latin / (latin + han) >= 0.7;
+}
+/** 读取新闻记录已有的中文标题（data_json 优先于 ai_cache_json）。 */
+export function readNewsTitleZh(data: Record<string, unknown>, ai: Record<string, unknown>): string {
+  for (const value of [data.titleZh, data.title_zh, ai.titleZh, ai.title_zh]) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+function stripReplyFence(raw: string): string {
+  const match = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  return (match ? match[1]! : raw).trim();
+}
+function parseReplyJsonObject(raw: string): Record<string, unknown> | null {
+  const attempt = (text: string): Record<string, unknown> | null => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const candidate = stripReplyFence(raw);
+  const direct = attempt(candidate);
+  if (direct) return direct;
+  const brace = /\{[\s\S]*\}/.exec(candidate);
+  return brace ? attempt(brace[0]) : null;
+}
+function pickReplyString(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+/** 解析后台概述+标题翻译回复（JSON / 标签行 / 双行纯文本 / 单行概述）。 */
+export function parseNewsOverviewTranslationReply(reply: string): { titleZh: string; overview: string } {
+  const raw = (typeof reply === 'string' ? reply : '').trim();
+  const obj = parseReplyJsonObject(raw);
+  let titleZh = '';
+  let overview = '';
+  if (obj) {
+    titleZh = pickReplyString(obj, ['titleZh', 'title_zh', 'title', '标题']);
+    overview = pickReplyString(obj, ['overview', 'summary', 'content', '概述', '摘要']);
+  } else {
+    const titleMatch = /(?:^|\n)\s*(?:titleZh|title_zh|标题)\s*[:：]\s*(.+)/i.exec(raw);
+    const overviewMatch = /(?:^|\n)\s*(?:overview|summary|摘要|概述)\s*[:：]\s*(.+)/i.exec(raw);
+    if (titleMatch) titleZh = titleMatch[1]!.trim();
+    if (overviewMatch) overview = overviewMatch[1]!.trim();
+    if (!titleZh && !overview) {
+      const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (lines.length >= 2) {
+        titleZh = lines[0]!.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '');
+        overview = lines.slice(1).join(' ');
+      } else if (lines.length === 1) overview = lines[0]!;
+    }
+  }
+  return { titleZh: titleZh.slice(0, 200), overview: overview.slice(0, 2000) };
+}
+/** 解析详情正文翻译回复（JSON 优先，纯文本译文兜底）。 */
+export function parseNewsBodyTranslationReply(reply: string): { translation: string; titleZh: string } {
+  const raw = (typeof reply === 'string' ? reply : '').trim();
+  const obj = parseReplyJsonObject(raw);
+  if (obj) {
+    const translation = pickReplyString(obj, ['translation', 'translationZh', 'translation_zh', '译文', 'body', 'text']);
+    const titleZh = pickReplyString(obj, ['titleZh', 'title_zh', '标题']);
+    return { translation: translation.slice(0, 20000), titleZh: titleZh.slice(0, 200) };
+  }
+  return { translation: stripReplyFence(raw).slice(0, 20000), titleZh: '' };
+}
+/** 合并 news_items.data_json 字段（保留既有字段，仅在变化时写库）。 */
+export function mergeNewsDataFields(db: DatabaseSync, itemId: string, patch: Record<string, unknown>): void {
+  const row = db.prepare('SELECT data_json FROM news_items WHERE id = ?').get(itemId) as { data_json: string } | undefined;
+  if (!row) return;
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(row.data_json);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+  } catch {
+    data = {};
+  }
+  const next = { ...data, ...patch };
+  if (JSON.stringify(next) === JSON.stringify(data)) return;
+  db.prepare('UPDATE news_items SET data_json = ? WHERE id = ?').run(JSON.stringify(next), itemId);
+}

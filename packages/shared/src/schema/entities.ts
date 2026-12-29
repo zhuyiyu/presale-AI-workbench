@@ -44,6 +44,11 @@ export const ModuleFlagsSchema = z.object({
 });
 export type ModuleFlags = z.infer<typeof ModuleFlagsSchema>;
 
+export const NewsAutoTranslateSettingSchema = z.object({
+  newsAutoTranslateEn: z.boolean().default(false),
+});
+export type NewsAutoTranslateSetting = z.infer<typeof NewsAutoTranslateSettingSchema>;
+
 export const AiPolicySchema = z.object({
   chat: z.boolean().default(true),
   directWrite: z.boolean().default(false),
