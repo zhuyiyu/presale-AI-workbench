@@ -863,7 +863,7 @@ async function readDeployerCode(tmpDir) {
     }
     await sleep(120);
   }
-  throw new Error(`无法从 ${tmpDir} 读取云端部署者验证码文件`);
+  throw new Error('agent-setup 初始化失败 step=read-deployer-code');
 }
 
 async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
@@ -883,25 +883,35 @@ async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
   });
   const body = await res.json().catch(() => null);
   if (res.status !== 201 || body?.ok !== true) {
-    throw new Error(`agent-setup 初始化失败 status=${res.status} body=${truncateText(JSON.stringify(body), 300)}`);
+    throw new Error(`agent-setup 初始化失败 step=response-validation (HTTP ${res.status})`);
   }
   if (body.createdBy !== 'agent' || body.passwordGenerated !== true) {
-    throw new Error('agent-setup 未按一次性助手流程生成初始密码');
+    throw new Error(
+      `agent-setup 初始化失败 step=response-validation (HTTP ${res.status}): 未按一次性助手流程生成初始密码`
+    );
   }
   const pwKey = Object.keys(body).find((k) => /^initial.?password$/i.test(k));
   const ownerPassword = pwKey ? body[pwKey] : undefined;
   if (typeof ownerPassword !== 'string' || ownerPassword.length < 16) {
-    throw new Error('agent-setup 响应缺少合规的一次性初始密码');
+    throw new Error(
+      `agent-setup 初始化失败 step=response-validation (HTTP ${res.status}): 缺少合规的一次性初始密码`
+    );
   }
   if ('sessionId' in body) {
-    throw new Error('agent-setup 响应不得暴露 sessionId');
+    throw new Error(
+      `agent-setup 初始化失败 step=response-validation (HTTP ${res.status}): 不得暴露 sessionId`
+    );
   }
   if (typeof body.credentialsNote !== 'string' || body.credentialsNote.length === 0) {
-    throw new Error('agent-setup 响应缺少 credentialsNote');
+    throw new Error(
+      `agent-setup 初始化失败 step=response-validation (HTTP ${res.status}): 缺少 credentialsNote`
+    );
   }
   const deployerFile = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt'));
   if (deployerFile) {
-    throw new Error('agent-setup 成功后部署者验证码文件应被删除');
+    throw new Error(
+      `agent-setup 初始化失败 step=deployer-code-cleanup (HTTP ${res.status}): 部署者验证码文件应被删除`
+    );
   }
   const statusRes = await fetch(`${baseUrl}/api/auth/bootstrap-status`);
   const statusBody = await statusRes.json().catch(() => null);
@@ -910,7 +920,7 @@ async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
     statusBody?.needsBootstrap !== false ||
     statusBody?.state !== 'initialized'
   ) {
-    throw new Error(`agent-setup 后初始化状态未就绪 status=${statusRes.status}`);
+    throw new Error(`agent-setup 初始化失败 step=status-check (HTTP ${statusRes.status})`);
   }
   return ownerPassword;
 }

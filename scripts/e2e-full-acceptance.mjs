@@ -407,7 +407,7 @@ async function readDeployerCode(tmpDir) {
     }
     await sleep(120);
   }
-  throw new Error(`Could not read cloud deployer code from ${tmpDir}`);
+  throw new Error('agent-setup failed at step=read-deployer-code');
 }
 
 async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
@@ -428,30 +428,36 @@ async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
   const body = await res.json().catch(() => null);
   assert(
     res.status === 201 && body?.ok === true,
-    `agent-setup failed status=${res.status} body=${JSON.stringify(body)}`
+    `agent-setup failed at step=response-validation (HTTP ${res.status})`
   );
   assert(
     body.createdBy === 'agent' && body.passwordGenerated === true,
-    'agent-setup must create one-time agent-generated password'
+    `agent-setup failed at step=response-validation (HTTP ${res.status}): one-time agent-generated password required`
   );
   const pwKey = Object.keys(body).find((k) => /^initial.?password$/i.test(k));
   const ownerPassword = pwKey ? body[pwKey] : undefined;
   assert(
     typeof ownerPassword === 'string' && ownerPassword.length >= 16,
-    'agent-setup initial password missing or too short'
+    `agent-setup failed at step=response-validation (HTTP ${res.status}): initial password missing or too short`
   );
-  assert(!('sessionId' in body), 'agent-setup response must not expose sessionId');
+  assert(
+    !('sessionId' in body),
+    `agent-setup failed at step=response-validation (HTTP ${res.status}): sessionId must not be exposed`
+  );
   assert(
     typeof body.credentialsNote === 'string' && body.credentialsNote.length > 0,
-    'agent-setup credentialsNote missing'
+    `agent-setup failed at step=response-validation (HTTP ${res.status}): credentialsNote missing`
   );
   const deployerFile = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt'));
-  assert(!deployerFile, 'deployer code file must be deleted after successful agent-setup');
+  assert(
+    !deployerFile,
+    `agent-setup failed at step=deployer-code-cleanup (HTTP ${res.status}): deployer code file must be deleted`
+  );
   const statusRes = await fetch(`${baseUrl}/api/auth/bootstrap-status`);
   const statusBody = await statusRes.json().catch(() => null);
   assert(
     statusRes.status === 200 && statusBody?.needsBootstrap === false && statusBody?.state === 'initialized',
-    `bootstrap status not initialized after agent-setup (status=${statusRes.status})`
+    `agent-setup failed at step=status-check (HTTP ${statusRes.status})`
   );
   return ownerPassword;
 }
