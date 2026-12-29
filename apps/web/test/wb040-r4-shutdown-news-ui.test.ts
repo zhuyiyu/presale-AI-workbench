@@ -21,9 +21,17 @@ test('F2-1: DailyShutdownModal renders one-page checklist with AI/rule status, i
   assert.ok(src.includes('助手离线，已按规则预选方案'), 'Must show rule fallback banner');
   assert.ok(src.includes('data-plan-source={planSource}'), 'Must expose planSource attribute');
 
-  // Both sections on one page
-  assert.ok(src.includes('今日未完成任务'), 'Must render unfinished tasks section');
-  assert.ok(src.includes('明日重点预览'), 'Must render tomorrow top3 section');
+  // Five real-data groups on one page
+  for (const heading of ['今日完成', '到期及逾期未完成', '等待与到期跟进', '今日随手记', '明日安排']) {
+    assert.ok(src.includes(heading), `Must render ${heading} group`);
+  }
+  assert.ok(src.includes('data-shutdown-section="done"'), 'Must render completed-today section');
+  assert.ok(src.includes('data-shutdown-section="due"'), 'Must render due/overdue section');
+  assert.ok(src.includes('data-shutdown-section="waiting"'), 'Must render waiting/follow-up section');
+  assert.ok(src.includes('data-shutdown-section="notes"'), 'Must render today-notes section');
+  assert.ok(src.includes('data-shutdown-section="tomorrow"'), 'Must render tomorrow-plan section');
+  assert.ok(src.includes('tomorrowTasks'), 'Must render full tomorrow plan rather than top3-only');
+  assert.ok(!src.includes('明日重点预览'), 'Must not keep a separate top3-only section');
 
   // All 5 recommended actions + inline waiting fields submitted via shutdown.commit decisions
   for (const act of ['defer_tomorrow', 'to_waiting', 'keep_today', 'complete', 'drop']) {

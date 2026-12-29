@@ -342,6 +342,75 @@ export function createShutdownRoutes(
         (isoToLocalYmd(n.created_at) === today || n.created_at.slice(0, 10) === today)
     ).slice(0, 30);
 
+    const visibleProjectName = (projectId: string | null): string =>
+      projectId ? projectMap.get(projectId)?.name ?? '' : '';
+    const completedTodayItems = completedToday.map((t) => ({
+      taskId: t.id,
+      id: t.id,
+      title: t.title,
+      projectId: t.project_id,
+      projectName: visibleProjectName(t.project_id),
+      completedAt: t.completed_at || t.updated_at || '',
+    }));
+    const notesTodayItems = notesToday.map((n) => ({
+      id: n.id,
+      projectId: n.project_id,
+      projectName: n.project_id
+        ? visibleProjectName(n.project_id) || '关联项目'
+        : '日常与通用事项',
+      category: n.category || '其他',
+      content: n.content.trim(),
+      createdAt: n.created_at,
+    }));
+
+    const isWaitingFollowUpRow = (t: DbTaskRow): boolean => {
+      const waitingFor = (t.waiting_for ?? '').trim();
+      const followUp = (t.follow_up_date ?? '').trim();
+      return t.status === 'waiting' || waitingFor !== '' || (followUp !== '' && followUp <= today);
+    };
+    const toDisplayTask = (t: DbTaskRow) => ({
+      id: t.id,
+      projectId: t.project_id,
+      projectName: visibleProjectName(t.project_id),
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+      dueDate: t.due_date,
+      waitingFor: t.waiting_for,
+      followUpDate: t.follow_up_date,
+      scheduledDate: t.scheduled_date,
+      pinnedTop3Date: t.pinned_top3_date,
+      version: t.version,
+    });
+    const waitingTasks = sortTasksByCriticalDate(
+      allTasks.filter(
+        (t: DbTaskRow) =>
+          t.status !== 'done' &&
+          t.status !== 'cancelled' &&
+          (!t.project_id || !isolatedIds.has(t.project_id)) &&
+          isWaitingFollowUpRow(t)
+      ),
+      today
+    ).map(toDisplayTask);
+    const tomorrowTasks = sortTasksByCriticalDate(
+      allTasks.filter((t: DbTaskRow) => {
+        if (t.status === 'done' || t.status === 'cancelled') return false;
+        if (t.project_id && isolatedIds.has(t.project_id)) return false;
+        return (
+          t.scheduled_date === tomorrowDate ||
+          t.due_date === tomorrowDate ||
+          (t.follow_up_date ?? '') === tomorrowDate ||
+          t.pinned_top3_date === tomorrowDate
+        );
+      }),
+      tomorrowDate
+    ).map((t) => ({
+      ...toDisplayTask(t),
+      taskId: t.id,
+      scheduledStart: t.scheduled_start,
+      scheduledEnd: t.scheduled_end,
+    }));
+
     const groupKeys = new Map<
       string,
       { projectId: string | null; projectName: string; completed: string[]; notes: string[] }
@@ -487,7 +556,7 @@ export function createShutdownRoutes(
       if (!task || task.status === 'done' || task.status === 'cancelled') return false;
       if (task.project_id && isolatedIds.has(task.project_id)) return false;
       const action = plannedActionById.get(id);
-      return action !== 'complete' && action !== 'drop';
+      return action !== 'complete' && action !== 'drop' && action !== 'to_waiting';
     };
     const fixedTomorrow = new Set<string>();
     const pinnedRows = db
@@ -549,7 +618,11 @@ export function createShutdownRoutes(
       date: today,
       tomorrowDate,
       unfinishedTasks: plannedUnfinished,
-      completedTodayCount: completedToday.length,
+      completedTodayCount: completedTodayItems.length,
+      completedToday: completedTodayItems,
+      notesToday: notesTodayItems,
+      waitingTasks,
+      tomorrowTasks,
       progressDrafts,
       tomorrowTop3: scheduledTop3,
       tomorrowBlocks,

@@ -63,7 +63,7 @@ export function ProjectBriefDrawer({ projectId, projectName, onClose }: ProjectB
         <div className="modal-head">
           <div>
             <h3 className="modal-title">30 秒对外同步卡</h3>
-            <p className="muted small">{projectName} · 可直接口播或发群</p>
+            <p className="muted small">{projectName}</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭同步卡">
             ✕

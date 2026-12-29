@@ -540,7 +540,90 @@
 .v31-shutdown-sheet {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
+}
+
+.v31-eod-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.v31-eod-list li {
+  padding: 4px 2px;
+  word-break: break-word;
+}
+
+.v31-eod-note-cat {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.v31-shutdown-tomorrow-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.v31-shutdown-tomorrow-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+}
+
+.v31-shutdown-tomorrow-item input[type='checkbox'] {
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.v31-shutdown-tomorrow-dot {
+  width: 5px;
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 50%;
+  background: var(--ink-light);
+  flex-shrink: 0;
+}
+
+.v31-shutdown-tomorrow-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.v31-shutdown-candidate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-subtle);
+  background: var(--surface-canvas-alt);
+}
+
+.v31-shutdown-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v31-shutdown-row-static {
+  padding: 9px 12px;
 }
 
 .v31-shutdown-loading {
@@ -598,6 +681,9 @@
 
 .v31-shutdown-section-head h3 {
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 14px;
   font-weight: 600;
   color: var(--ink-primary);
@@ -874,20 +960,33 @@
   box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
-  padding: 20px;
-  gap: 14px;
+  padding: 16px 18px;
+  gap: 10px;
   overflow-y: auto;
 }
 
+.v31-drawer-panel .modal-head {
+  padding-bottom: 10px;
+  margin-bottom: 0;
+}
+
+.v31-drawer-panel .toolbar {
+  margin-bottom: 0;
+}
+
+.v31-drawer-panel .modal-title {
+  font-size: 15px;
+}
+
 .v31-brief-section {
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--surface-canvas-alt);
 }
 
 .v31-brief-section h4 {
-  margin: 0 0 8px 0;
+  margin: 0 0 5px 0;
   font-size: 13px;
   color: var(--ink-primary);
 }
@@ -897,8 +996,8 @@
   padding-left: 16px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
+  gap: 3px;
+  font-size: 12.5px;
   color: var(--ink-secondary);
 }
 
