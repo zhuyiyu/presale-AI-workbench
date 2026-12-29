@@ -11,6 +11,8 @@ interface ShutdownUnfinishedItem {
   status: string;
   priority: string;
   dueDate: string;
+  waitingFor?: string;
+  followUpDate?: string;
   version: number;
   postponeImpact: {
     hasRisks: boolean;
@@ -55,9 +57,16 @@ type TaskDispositionChoice =
   | 'keep'
   | 'postpone_tomorrow'
   | 'reschedule'
+  | 'to_waiting'
   | 'done'
   | 'drop_today'
   | 'cancel';
+
+interface WaitReceipt {
+  batchId: string | null;
+  waitingFor: string;
+  followUpDate: string;
+}
 
 interface DailyShutdownModalProps {
   onClose: () => void;
@@ -73,6 +82,13 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
 
   const [dispositions, setDispositions] = useState<Record<string, TaskDispositionChoice>>({});
   const [rescheduleDates, setRescheduleDates] = useState<Record<string, string>>({});
+  const [waitFormTaskId, setWaitFormTaskId] = useState<string | null>(null);
+  const [waitForDrafts, setWaitForDrafts] = useState<Record<string, string>>({});
+  const [waitDateDrafts, setWaitDateDrafts] = useState<Record<string, string>>({});
+  const [waitPrevChoice, setWaitPrevChoice] = useState<Record<string, TaskDispositionChoice>>({});
+  const [waitBusyTaskId, setWaitBusyTaskId] = useState<string | null>(null);
+  const [waitReceipts, setWaitReceipts] = useState<Record<string, WaitReceipt>>({});
+  const [taskVersions, setTaskVersions] = useState<Record<string, number>>({});
   const [progressEnabled, setProgressEnabled] = useState<Record<string, boolean>>({});
   const [progressTexts, setProgressTexts] = useState<Record<string, string>>({});
   const [selectedTop3, setSelectedTop3] = useState<Record<string, boolean>>({});
@@ -111,12 +127,21 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
         setPreview(res);
         const initDisp: Record<string, TaskDispositionChoice> = {};
         const initRescheduleDates: Record<string, string> = {};
+        const initWaitFor: Record<string, string> = {};
+        const initWaitDates: Record<string, string> = {};
+        const initVersions: Record<string, number> = {};
         for (const t of res.unfinishedTasks) {
           initDisp[t.id] = 'postpone_tomorrow';
           initRescheduleDates[t.id] = res.tomorrowDate;
+          initWaitFor[t.id] = t.waitingFor ?? '';
+          initWaitDates[t.id] = t.followUpDate || res.tomorrowDate;
+          initVersions[t.id] = t.version;
         }
         setDispositions(initDisp);
         setRescheduleDates(initRescheduleDates);
+        setWaitForDrafts(initWaitFor);
+        setWaitDateDrafts(initWaitDates);
+        setTaskVersions(initVersions);
 
         const initPE: Record<string, boolean> = {};
         const initPT: Record<string, string> = {};
@@ -148,6 +173,114 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
     };
   }, [getAccountSession, showToast]);
 
+  const openWaitForm = (t: ShutdownUnfinishedItem) => {
+    const currentChoice = dispositions[t.id] ?? 'postpone_tomorrow';
+    if (currentChoice !== 'to_waiting') {
+      setWaitPrevChoice((prev) => ({ ...prev, [t.id]: currentChoice }));
+    }
+    setWaitForDrafts((prev) => ({ ...prev, [t.id]: prev[t.id] ?? t.waitingFor ?? '' }));
+    setWaitDateDrafts((prev) => ({
+      ...prev,
+      [t.id]: prev[t.id] ?? (t.followUpDate || preview?.tomorrowDate || ''),
+    }));
+    setWaitFormTaskId(t.id);
+  };
+
+  const cancelWaitForm = (taskId: string) => {
+    setWaitFormTaskId((cur) => (cur === taskId ? null : cur));
+    setDispositions((prev) => {
+      if (prev[taskId] !== 'to_waiting') return prev;
+      return { ...prev, [taskId]: waitPrevChoice[taskId] ?? 'postpone_tomorrow' };
+    });
+  };
+
+  const handleConfirmWait = async (e: React.FormEvent, t: ShutdownUnfinishedItem) => {
+    e.preventDefault();
+    if (waitBusyTaskId || committing) return;
+    const waitingFor = (waitForDrafts[t.id] ?? '').trim();
+    const followUpDate = (waitDateDrafts[t.id] ?? '').trim();
+    if (!waitingFor) {
+      showToast('请填写等待对象', 'error');
+      return;
+    }
+    const startSession = mountSessionRef.current;
+    const isCurrent = () => {
+      if (!mountedRef.current) return false;
+      const cur = getAccountSession();
+      return cur.generation === startSession.generation && cur.userId === startSession.userId;
+    };
+    if (!isCurrent()) return;
+    setWaitBusyTaskId(t.id);
+    try {
+      const payload: Record<string, unknown> = {
+        id: t.id,
+        waitingFor,
+      };
+      if (followUpDate) payload.followUpDate = followUpDate;
+      const res = await runAction<{ task?: { version?: number } }>(
+        'task.to_waiting',
+        payload,
+        {
+          baseVersion: taskVersions[t.id] ?? t.version,
+          toastMessage: '已转为等待，可一键撤销',
+        }
+      );
+      if (!isCurrent()) return;
+      const nextVersion = res.data?.task?.version;
+      if (typeof nextVersion === 'number') {
+        setTaskVersions((prev) => ({ ...prev, [t.id]: nextVersion }));
+      }
+      setWaitReceipts((prev) => ({
+        ...prev,
+        [t.id]: {
+          batchId: res.batchId ?? null,
+          waitingFor,
+          followUpDate,
+        },
+      }));
+      setDispositions((prev) => ({ ...prev, [t.id]: 'keep' }));
+      setWaitFormTaskId((cur) => (cur === t.id ? null : cur));
+    } finally {
+      if (isCurrent()) setWaitBusyTaskId(null);
+    }
+  };
+
+  const handleUndoWait = async (t: ShutdownUnfinishedItem) => {
+    const receipt = waitReceipts[t.id];
+    if (!receipt?.batchId || waitBusyTaskId || committing) return;
+    const startSession = mountSessionRef.current;
+    const isCurrent = () => {
+      if (!mountedRef.current) return false;
+      const cur = getAccountSession();
+      return cur.generation === startSession.generation && cur.userId === startSession.userId;
+    };
+    if (!isCurrent()) return;
+    setWaitBusyTaskId(t.id);
+    try {
+      await runAction(
+        'inbox.undo',
+        { batchId: receipt.batchId },
+        { toastMessage: '已撤销转等待' }
+      );
+      if (!isCurrent()) return;
+      setWaitReceipts((prev) => {
+        const next = { ...prev };
+        delete next[t.id];
+        return next;
+      });
+      setTaskVersions((prev) => ({
+        ...prev,
+        [t.id]: (prev[t.id] ?? t.version) + 1,
+      }));
+      setDispositions((prev) => ({
+        ...prev,
+        [t.id]: waitPrevChoice[t.id] ?? 'postpone_tomorrow',
+      }));
+    } finally {
+      if (isCurrent()) setWaitBusyTaskId(null);
+    }
+  };
+
   const handleCommit = async () => {
     if (!preview || committing) return;
     const startSession = mountSessionRef.current;
@@ -157,6 +290,14 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
       return cur.generation === startSession.generation && cur.userId === startSession.userId;
     };
     if (!isCurrent()) return;
+    for (const t of preview.unfinishedTasks) {
+      if (dispositions[t.id] === 'to_waiting' && !(waitForDrafts[t.id] ?? '').trim()) {
+        setWaitFormTaskId(t.id);
+        setStep(1);
+        showToast(`请为「${t.title}」填写等待对象`, 'error');
+        return;
+      }
+    }
     setCommitting(true);
     try {
       const taskDispositions = preview.unfinishedTasks
@@ -166,9 +307,15 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
           return {
             taskId: t.id,
             action,
-            baseVersion: t.version,
+            baseVersion: taskVersions[t.id] ?? t.version,
             ...(action === 'reschedule'
               ? { dueDate: rescheduleDates[t.id] || preview.tomorrowDate }
+              : {}),
+            ...(action === 'to_waiting'
+              ? {
+                  waitingFor: (waitForDrafts[t.id] ?? '').trim(),
+                  ...(waitDateDrafts[t.id] ? { followUpDate: waitDateDrafts[t.id] } : {}),
+                }
               : {}),
           };
         });
@@ -281,8 +428,11 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
             ) : (
               preview.unfinishedTasks.map((t) => {
                 const choice = dispositions[t.id] ?? 'postpone_tomorrow';
+                const waitFormOpen = waitFormTaskId === t.id;
+                const waitReceipt = waitReceipts[t.id];
+                const rowBusy = waitBusyTaskId === t.id;
                 return (
-                  <div key={t.id} className="v31-shutdown-row">
+                  <div key={t.id} className="v31-shutdown-row" data-shutdown-task-id={t.id}>
                     <div className="v31-shutdown-row-head">
                       <div className="v31-shutdown-row-info">
                         <strong>{t.title}</strong>
@@ -295,15 +445,23 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                           className="select select-sm"
                           aria-label={`处理方式：${t.title}`}
                           value={choice}
-                          onChange={(e) =>
+                          disabled={rowBusy}
+                          onChange={(e) => {
+                            const next = e.target.value as TaskDispositionChoice;
                             setDispositions((prev) => ({
                               ...prev,
-                              [t.id]: e.target.value as TaskDispositionChoice,
-                            }))
-                          }
+                              [t.id]: next,
+                            }));
+                            if (next === 'to_waiting') {
+                              openWaitForm(t);
+                            } else if (waitFormTaskId === t.id) {
+                              setWaitFormTaskId(null);
+                            }
+                          }}
                         >
                           <option value="postpone_tomorrow">顺延明天（{preview.tomorrowDate}）</option>
                           <option value="reschedule">改期</option>
+                          <option value="to_waiting">转为等待</option>
                           <option value="done">标记已完成</option>
                           <option value="drop_today">移出今日聚焦</option>
                           <option value="cancel">放弃 / 取消</option>
@@ -320,8 +478,87 @@ export function DailyShutdownModal({ onClose }: DailyShutdownModalProps) {
                             }
                           />
                         ) : null}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost eod-wait-open-btn"
+                          data-action="eod-wait-open"
+                          disabled={rowBusy}
+                          onClick={() => (waitFormOpen ? cancelWaitForm(t.id) : openWaitForm(t))}
+                        >
+                          转等待
+                        </button>
                       </div>
                     </div>
+                    {waitFormOpen ? (
+                      <form
+                        className="eod-wait-inline"
+                        data-form="eod-wait-form"
+                        onSubmit={(e) => void handleConfirmWait(e, t)}
+                      >
+                        <input
+                          type="text"
+                          className="input input-sm eod-wait-input"
+                          name="waitingFor"
+                          maxLength={200}
+                          placeholder="等待对象（如：客户/厂商）"
+                          aria-label={`等待对象：${t.title}`}
+                          value={waitForDrafts[t.id] ?? ''}
+                          onChange={(e) =>
+                            setWaitForDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                          }
+                          required
+                          autoFocus
+                        />
+                        <input
+                          type="date"
+                          className="input input-sm tabular-nums eod-wait-date"
+                          name="followUpDate"
+                          aria-label={`跟进日期：${t.title}`}
+                          value={waitDateDrafts[t.id] ?? preview.tomorrowDate}
+                          onChange={(e) =>
+                            setWaitDateDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                          }
+                        />
+                        <div className="eod-wait-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            data-action="eod-wait-cancel"
+                            disabled={rowBusy}
+                            onClick={() => cancelWaitForm(t.id)}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn btn-sm btn-primary"
+                            data-action="eod-wait-confirm"
+                            disabled={rowBusy}
+                          >
+                            {rowBusy ? '保存中…' : '确认转等待'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : null}
+                    {waitReceipt ? (
+                      <div className="eod-wait-receipt" role="status" data-eod-wait-receipt="true">
+                        <span>
+                          已转等待 · 对象：{waitReceipt.waitingFor}
+                          {waitReceipt.followUpDate ? ` · 跟进 ${waitReceipt.followUpDate}` : ''}
+                        </span>
+                        {waitReceipt.batchId ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost btn-danger"
+                            data-action="eod-wait-undo"
+                            disabled={rowBusy}
+                            onClick={() => void handleUndoWait(t)}
+                          >
+                            撤销
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {choice === 'postpone_tomorrow' && t.postponeImpact.hasRisks ? (
                       <div
                         className={`v31-impact-hint ${t.postponeImpact.riskLevel === 'high' ? 'is-high' : ''}`}

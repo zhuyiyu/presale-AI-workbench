@@ -97,6 +97,8 @@ export function createShutdownRoutes(db: DatabaseSync): Hono<AuthEnv> {
         status: t.status,
         priority: t.priority,
         dueDate: t.due_date,
+        waitingFor: t.waiting_for,
+        followUpDate: t.follow_up_date,
         scheduledDate: t.scheduled_date,
         pinnedTop3Date: t.pinned_top3_date,
         version: t.version,

@@ -7,8 +7,10 @@ import type { ActionHandler } from './types.js';
 
 const TaskDispositionSchema = z.object({
   taskId: z.string().min(1),
-  action: z.enum(['postpone_tomorrow', 'reschedule', 'done', 'drop_today', 'cancel']),
+  action: z.enum(['postpone_tomorrow', 'reschedule', 'to_waiting', 'done', 'drop_today', 'cancel']),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  waitingFor: z.string().max(200).optional(),
+  followUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   scheduledDate: z.string().optional(),
   baseVersion: z.number().int().min(1).optional(),
 });
@@ -79,6 +81,15 @@ export const shutdownActionHandlers: Record<string, ActionHandler> = {
       } else if (disp.action === 'reschedule') {
         if (disp.dueDate) patch.dueDate = disp.dueDate;
         if (disp.scheduledDate !== undefined) patch.scheduledDate = disp.scheduledDate;
+        patch.pinnedTop3Date = '';
+      } else if (disp.action === 'to_waiting') {
+        const waitingFor = (disp.waitingFor ?? '').trim();
+        if (!waitingFor) {
+          throw new DomainError(400, 'validation_error', '转为等待需要填写等待对象');
+        }
+        patch.status = 'waiting';
+        patch.waitingFor = waitingFor;
+        if (disp.followUpDate) patch.followUpDate = disp.followUpDate;
         patch.pinnedTop3Date = '';
       } else if (disp.action === 'done') {
         patch.status = 'done';
