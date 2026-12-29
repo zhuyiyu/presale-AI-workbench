@@ -118,6 +118,49 @@ function priorityRank(p: string): number {
   return 3;
 }
 
+export function resolveReviewCopyPayload(opts: {
+  reviewEditMode: boolean;
+  draft: string | null;
+  savedMarkdown: string;
+  templateMarkdown: string;
+}): { text: string; label: string } {
+  const fallback = opts.savedMarkdown || opts.templateMarkdown;
+  const text = opts.draft ?? fallback;
+  if (opts.reviewEditMode) {
+    return { text, label: '编辑中的复盘草稿' };
+  }
+  const hasUnsavedDraft = opts.draft !== null && opts.draft !== opts.savedMarkdown;
+  return {
+    text,
+    label: hasUnsavedDraft ? '当前复盘草稿' : '当前复盘正文',
+  };
+}
+
+async function writeTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below when clipboard API is blocked
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.className = 'sr-only';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
 export function ReviewView() {
   const {
     projects,
@@ -500,6 +543,25 @@ export function ReviewView() {
     showToast('已填入右侧助手草稿，可补充问题后发送');
   };
 
+  const handleCopy = async () => {
+    const payload = resolveReviewCopyPayload({
+      reviewEditMode,
+      draft,
+      savedMarkdown,
+      templateMarkdown,
+    });
+    if (!payload.text.trim()) {
+      showToast('暂无可复制内容');
+      return;
+    }
+    const ok = await writeTextToClipboard(payload.text);
+    if (ok) {
+      showToast(`已复制${payload.label}`);
+    } else {
+      showToast('复制失败，请手动选中复制', 'error');
+    }
+  };
+
   const handleSave = async () => {
     const res = await runAction<{ document: { version: number } }>(
       'doc.save',
@@ -739,6 +801,15 @@ export function ReviewView() {
                 编辑
               </button>
             )}
+            <button
+              type="button"
+              className="btn small ghost review-copy-btn"
+              data-action="review-copy"
+              title={reviewEditMode ? '复制当前编辑中的复盘草稿' : '复制当前复盘正文'}
+              onClick={() => void handleCopy()}
+            >
+              复制
+            </button>
             <button type="button" className="btn small primary" onClick={() => void handleSave()}>
               保存复盘
             </button>
