@@ -1,6 +1,7 @@
 import { isPendingSuggestionActionable, safePending } from '../actions/suggestion-guard.js';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  can,
   resolveEffectiveFlows,
   sortTasksByCriticalDate,
   type Actor,
@@ -158,6 +159,8 @@ export interface HydratedScreenContext {
   focusedEntityId?: string | null;
   selectedQuote?: string;
   quoteSourceLabel?: string;
+  /** 已核实资讯标题（仅 news 来源携带，来自服务端可信记录而非客户端声明）。 */
+  quoteTitle?: string;
   privacyBlocked?: boolean;
   project?: HydratedProjectContext | null;
   task?: HydratedTaskContext | null;
@@ -282,6 +285,9 @@ export function hydrateUiContext(
   if (options.verifiedQuote && options.verifiedQuote.quote === quote) {
     result.selectedQuote = quote;
     result.quoteSourceLabel = options.verifiedQuote.label;
+    if (options.verifiedQuote.entityType === 'news' && options.verifiedQuote.title) {
+      result.quoteTitle = options.verifiedQuote.title;
+    }
   }
 
   const allVisibleProjects = listVisibleProjects(db, actor, { forGlobalAi: false });
@@ -393,8 +399,12 @@ export function hydrateUiContext(
     }
   }
 
-  // 3. News context
-  if (uiContext.focusedEntityType === 'news' || uiContext.view === 'news') {
+  // 3. News context：须当前用户具备 news.read；已核实新闻选文派发只带可信标题与选文，不再附带摘要列表。
+  if (
+    (uiContext.focusedEntityType === 'news' || uiContext.view === 'news') &&
+    can(actor, 'news.read') &&
+    options.verifiedQuote?.entityType !== 'news'
+  ) {
     if (uiContext.focusedEntityType === 'news' && uiContext.focusedEntityId) {
       const row = db
         .prepare(
@@ -639,7 +649,11 @@ function formatHydratedScreenContext(hydrated: HydratedScreenContext): string {
     lines.push(`日历范围 ${c.from} 至 ${c.to}：${c.summary}`);
   }
   if (hydrated.selectedQuote) {
-    const source = hydrated.quoteSourceLabel ? `（来源：${hydrated.quoteSourceLabel}）` : '';
+    const parts = [
+      hydrated.quoteSourceLabel ? `来源：${hydrated.quoteSourceLabel}` : '',
+      hydrated.quoteTitle ? `标题：${hydrated.quoteTitle}` : '',
+    ].filter(Boolean);
+    const source = parts.length > 0 ? `（${parts.join('；')}）` : '';
     lines.push(`用户划词引用：「${hydrated.selectedQuote}」${source}`);
   }
   if (hydrated.privacyBlocked) {

@@ -6,6 +6,7 @@ import {
   hasAgentTokenScope,
   isRestrictedTokenActor,
   isWidgetOnlyTokenActor,
+  resolveNewsQuoteContent,
   resolveRelayCapabilityMode,
   type Actor,
   type Permission,
@@ -319,6 +320,8 @@ export interface DbNewsRow {
 
 export interface MappedNewsItem {
   id: string;
+  /** 正文/译文/标题派生的内容版本（正整数），供划词来源 selectedQuoteSource.version 绑定。 */
+  version: number;
   title: string;
   titleZh?: string;
   originalTitle?: string;
@@ -384,12 +387,14 @@ export function mapNewsRow(r: DbNewsRow): MappedNewsItem {
     return '';
   };
 
+  const quoteContent = resolveNewsQuoteContent(data, ai);
   return {
     id: r.id,
-    title: String(data.title ?? '未命名资讯'),
+    version: quoteContent.version,
+    title: quoteContent.title,
     titleZh: pickString(data.titleZh, data.title_zh, ai.titleZh, ai.title_zh),
     originalTitle: pickString(data.originalTitle, data.original_title, ai.originalTitle, ai.original_title),
-    translation: pickString(data.translation, data.translationZh, data.translation_zh, ai.translation, ai.translationZh, ai.translation_zh),
+    translation: quoteContent.translation,
     source: String(data.source ?? data.site ?? '资讯源'),
     category: String(data.category ?? '科技与行业'),
     url: String(data.url ?? ''),
@@ -397,7 +402,7 @@ export function mapNewsRow(r: DbNewsRow): MappedNewsItem {
     summary: extractAiText(ai.summary) || String(data.summary ?? ''),
     overview: extractAiText(ai.overview) || String(data.overview ?? ''),
     analysis: extractAiText(ai.analysis) || String(data.analysis ?? ''),
-    body: String(data.body ?? data.content ?? data.excerpt ?? ''),
+    body: quoteContent.body,
     tags,
     valueScore: extractNewsValueScore(ai, data),
     imageUrl,

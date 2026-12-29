@@ -106,16 +106,16 @@ export type AiChannelTurnResult =
  * wb-040 事项16 划词来源契约（服务端权威核验，前端片3/4 按此登记来源）。
  * 页面/焦点/父容器/客户端隔离标志均无权替代出处；缺省 source 的纯文本划词一律受保护。
  */
-export type QuoteSourceEntityType = 'project' | 'task' | 'event' | 'note';
+export type QuoteSourceEntityType = 'project' | 'task' | 'event' | 'note' | 'news';
 
 export interface QuoteSourceDescriptor {
   entityType: QuoteSourceEntityType;
   entityId: string;
-  /** 捕获时对象的真实项目归属；无项目对象必须为 null，由服务端核实。 */
+  /** 捕获时对象的真实项目归属；无项目对象（含 news）必须为 null，由服务端核实。 */
   projectId: string | null;
-  /** 实选正文所在字段（task: title|note；event: title|note|location；note: content；project: name|client|progress_summary|next_step）。 */
+  /** 实选正文所在字段（task: title|note；event: title|note|location；note: content；project: name|client|progress_summary|next_step；news: body|translation）。 */
   field: string;
-  /** 捕获时对象版本；服务端比对当前版本，变化即失效。 */
+  /** 捕获时对象版本（news 为服务端内容派生的正整数版本，取自 /api/news 与 /api/news/:id 的 item.version）；服务端比对当前版本，变化即失效。 */
   version: number;
 }
 
@@ -125,3 +125,39 @@ export const ISOLATED_QUOTE_NOTICE = '这是隔离项目，暂不支持对选中
 export const QUOTE_SOURCE_UNVERIFIED_NOTICE = '无法确认选文来源，请重新选择。';
 /** 来源缺失/失效的错误码（HTTP 422，零落盘、零外发）。 */
 export const QUOTE_SOURCE_UNVERIFIED_CODE = 'quote_source_unverified';
+
+/** 新闻选文允许绑定的字段：对应可信新闻记录的正文（body）或译文（translation）。 */
+export const NEWS_QUOTE_FIELDS = ['body', 'translation'] as const;
+export type NewsQuoteField = (typeof NEWS_QUOTE_FIELDS)[number];
+
+/**
+ * 新闻选文派生版本（正整数，1..2^31-1）：覆盖可信标题、正文与译文，任一变化即改变版本。
+ * 无需数据库版本列；用户阅读状态（已读/收藏/批注）不参与派生。
+ */
+export function computeNewsQuoteVersion(input: { title: string; body: string; translation: string }): number {
+  const canonical = JSON.stringify([input.title, input.body, input.translation]);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i += 1) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return (hash & 0x7fffffff) || 1;
+}
+
+/** 从 news_items 的 data_json / ai_cache_json 解析可信标题、正文与译文，与资讯接口字段口径一致。 */
+export function resolveNewsQuoteContent(
+  dataInput: unknown,
+  aiInput: unknown
+): { title: string; body: string; translation: string; version: number } {
+  const asRecord = (v: unknown): Record<string, unknown> =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const data = asRecord(dataInput);
+  const ai = asRecord(aiInput);
+  const title = String(data.title ?? '未命名资讯');
+  const body = String(data.body ?? data.content ?? data.excerpt ?? '');
+  const translation = [
+    data.translation, data.translationZh, data.translation_zh,
+    ai.translation, ai.translationZh, ai.translation_zh,
+  ].find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() ?? '';
+  return { title, body, translation, version: computeNewsQuoteVersion({ title, body, translation }) };
+}
