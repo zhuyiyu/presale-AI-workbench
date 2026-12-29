@@ -76,3 +76,16 @@ test('NEWS-VAULT-01.004..006: AI offline error no fake value; archive-note indep
   assert.ok(!valueSlice.includes('level:') && !valueSlice.includes('knowledgeValue:'));
   hasAll(viewSrc, ["filter === 'archived' && !n.archived", '存入随手记']);
 });
+test('NEWS-VIS-01: news list and detail align to prod baseline while keeping unified highlights+notes card', () => {
+  const combinedHtml = render(NewsHighlightsPanel, {
+    highlights: [], text: '', note: '', saving: false, error: '',
+    onTextChange: () => {}, onNoteChange: () => {}, onCapture: () => {}, onSave: () => {}, onDelete: () => {},
+    notesDraft: '个人思考记录', onNotesChange: () => {}, onSaveNotes: () => {},
+  });
+  hasAll(combinedHtml, ['个人批注', 'id="news-notes-input"', '个人思考记录', '保存笔记', '摘录正文', '保存摘录']);
+  const viewSrc = readSrc('views/NewsView.tsx');
+  hasAll(viewSrc, ['← 返回新闻列表', 'badge badge-info', '查看原文', 'news-overview-section', 'news-overview-pending', 'news-controls-top', 'news-tags-section', 'notesDraft={notesDraft}']);
+  assert.ok(!/\bstyle\s*=/.test(viewSrc), 'NewsView must not contain inline style=');
+  const css = readSrc('styles/views-core.css');
+  hasAll(css, ['.news-overview-section', 'linear-gradient(135deg, #fbfcff, #f4f6ff)', '.news-overview-pending', '.news-controls-top', '.news-notes-form']);
+});

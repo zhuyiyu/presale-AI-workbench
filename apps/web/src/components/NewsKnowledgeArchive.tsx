@@ -25,18 +25,39 @@ export interface NewsHighlightsPanelProps {
   highlights: readonly NewsHighlight[]; text: string; note: string; saving: boolean; error: string;
   onTextChange: (value: string) => void; onNoteChange: (value: string) => void;
   onCapture: () => void; onSave: () => void; onDelete: (id: string) => void;
+  notesDraft?: string; onNotesChange?: (value: string) => void; onSaveNotes?: () => void;
 }
-export function NewsHighlightsPanel({ highlights, text, note, saving, error, onTextChange, onNoteChange, onCapture, onSave, onDelete }: NewsHighlightsPanelProps) {
+export function NewsHighlightsPanel({
+  highlights, text, note, saving, error, onTextChange, onNoteChange, onCapture, onSave, onDelete,
+  notesDraft, onNotesChange, onSaveNotes,
+}: NewsHighlightsPanelProps) {
   return (
     <section className="card card-pad news-section news-highlights-section">
       <div className="news-section-head">
         <h2>摘录与批注</h2>
         <button type="button" className="btn small" onMouseDown={(e) => e.preventDefault()} onClick={onCapture}>摘录选中文本</button>
       </div>
-      <p className="muted small">可直接在「AI 摘要与要点」或正文中选中文字，再点击「摘录选中文本」。</p>
+      {onNotesChange && onSaveNotes ? (
+        <form className="news-form news-notes-form" onSubmit={(e) => { e.preventDefault(); onSaveNotes(); }}>
+          <label className="news-field-label" htmlFor="news-notes-input">个人批注</label>
+          <textarea
+            id="news-notes-input"
+            className="textarea"
+            rows={3}
+            value={notesDraft ?? ''}
+            onChange={(e) => onNotesChange(e.target.value)}
+            placeholder="记录个人批注、思考或待跟进事项…"
+            aria-label="阅读笔记"
+          />
+          <div className="news-form-actions">
+            <button type="submit" className="btn small primary">保存笔记</button>
+          </div>
+        </form>
+      ) : null}
+      <p className="muted small news-capture-hint">可直接在「AI 概述」或正文中选中文字，再点击右上角「摘录选中文本」。</p>
       <form className="news-form news-highlight-form" onSubmit={(e) => { e.preventDefault(); onSave(); }}>
         <label className="news-field-label" htmlFor="news-highlight-text">摘录正文</label>
-        <textarea id="news-highlight-text" className="textarea" rows={2} maxLength={2000} value={text} onChange={(e) => onTextChange(e.target.value)} placeholder="在概述或正文中选中文字后点击“摘录选中文本”，或在此输入摘录…" />
+        <textarea id="news-highlight-text" className="textarea" rows={2} maxLength={2000} value={text} onChange={(e) => onTextChange(e.target.value)} placeholder="在正文中选中文字后点击“摘录选中文本”，或在此输入摘录…" />
         <label className="news-field-label" htmlFor="news-highlight-note">摘录批注（可选）</label>
         <input id="news-highlight-note" className="input" type="text" maxLength={2000} value={note} onChange={(e) => onNoteChange(e.target.value)} placeholder="补充这条摘录的要点…" />
         {error ? <div className="news-warning" role="alert">{error}</div> : null}

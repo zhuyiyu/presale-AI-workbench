@@ -299,32 +299,35 @@ export function NewsView() {
 
     const bodyBlock =
       body || translation ? (
-        <section className="card card-pad news-section">
-          {hasBilingual ? (
-            <div className="news-body-controls" role="group" aria-label="正文语言">
-              <button
-                type="button"
-                className={`news-lang-btn${bilingualMode === 'compare' ? ' active' : ''}`}
-                onClick={() => setBilingualMode('compare')}
-              >
-                双语对照
-              </button>
-              <button
-                type="button"
-                className={`news-lang-btn${bilingualMode === 'translation' ? ' active' : ''}`}
-                onClick={() => setBilingualMode('translation')}
-              >
-                仅中文译文
-              </button>
-              <button
-                type="button"
-                className={`news-lang-btn${bilingualMode === 'original' ? ' active' : ''}`}
-                onClick={() => setBilingualMode('original')}
-              >
-                仅原文
-              </button>
-            </div>
-          ) : null}
+        <section className="card card-pad news-section news-body-section">
+          <div className="news-section-head">
+            <h2>正文</h2>
+            {hasBilingual ? (
+              <div className="news-body-controls" role="group" aria-label="正文语言">
+                <button
+                  type="button"
+                  className={`news-lang-btn${bilingualMode === 'compare' ? ' active' : ''}`}
+                  onClick={() => setBilingualMode('compare')}
+                >
+                  双语对照
+                </button>
+                <button
+                  type="button"
+                  className={`news-lang-btn${bilingualMode === 'translation' ? ' active' : ''}`}
+                  onClick={() => setBilingualMode('translation')}
+                >
+                  仅中文译文
+                </button>
+                <button
+                  type="button"
+                  className={`news-lang-btn${bilingualMode === 'original' ? ' active' : ''}`}
+                  onClick={() => setBilingualMode('original')}
+                >
+                  仅原文
+                </button>
+              </div>
+            ) : null}
+          </div>
           {hasBilingual ? (
             bilingualMode === 'translation' ? (
               <div className="news-body-single news-article-body news-body-text" data-news-capture-scope>
@@ -358,49 +361,58 @@ export function NewsView() {
         </section>
       ) : null;
 
+    const hasActiveBadges = Boolean(item.archived || item.favorite || item.later);
+
     return (
       <div className="news-detail">
         <div className="news-detail-top">
           <button type="button" className="btn small" onClick={() => setSelectedId(null)}>
-            ← 返回资讯列表
+            ← 返回新闻列表
           </button>
           <span className="muted small">新闻详情</span>
         </div>
 
         <article className="card card-pad news-detail-card">
-          <div className="news-detail-badges">
-            {item.archived ? <span className="badge badge-success">已入库</span> : null}
-            {item.favorite ? <span className="badge badge-success">已收藏</span> : null}
-            {item.later ? <span className="badge badge-waiting">稍后阅读</span> : null}
-            {item.read ? (
-              <span className="badge">已读</span>
-            ) : (
-              <span className="badge badge-accent">未读</span>
-            )}
-          </div>
+          {hasActiveBadges ? (
+            <div className="news-detail-badges">
+              {item.archived ? <span className="badge badge-success">已入库</span> : null}
+              {item.favorite ? <span className="badge badge-success">已收藏</span> : null}
+              {item.later ? <span className="badge badge-waiting">稍后阅读</span> : null}
+            </div>
+          ) : null}
           <h1 className="news-detail-title">{shownTitle}</h1>
           {originalTitle ? <div className="news-detail-original muted">{originalTitle}</div> : null}
           <div className="news-detail-meta">
-            <span className="badge">{item.category}</span>
             <span>{item.source || '未知来源'}</span>
             <span>·</span>
-            <time>{formatTime(item.publishedAt)}</time>
+            <time className="tabular-nums">{formatTime(item.publishedAt)}</time>
+            {item.category ? <span className="badge badge-info">{item.category}</span> : null}
+            <span className="badge badge-muted">{item.read ? '已读' : '未读'}</span>
+            {typeof item.valueScore === 'number' ? (
+              <span className="badge badge-muted tabular-nums">价值评分 {item.valueScore}</span>
+            ) : null}
+          </div>
+
+          <div className="news-tags">
+            {tags.length > 0 ? (
+              tags.map((t) => (
+                <span key={t} className="news-tag">
+                  {t}
+                </span>
+              ))
+            ) : (
+              <span className="muted small">暂无主题标签</span>
+            )}
           </div>
 
           <div className="news-detail-actions">
-            <button
-              type="button"
-              className="btn small"
-              onClick={() =>
-                void updateState(
-                  item.id,
-                  { later: !item.later },
-                  item.later ? '已移出稍后阅读' : '已加入稍后阅读'
-                )
-              }
-            >
-              {item.later ? '已稍后读' : '稍后阅读'}
-            </button>
+            {href ? (
+              <a className="btn small primary" href={href} target="_blank" rel="noopener noreferrer">
+                查看原文
+              </a>
+            ) : (
+              <span className="news-disabled-note">原文链接不可用，可查看已保存正文</span>
+            )}
             <button
               type="button"
               className="btn small"
@@ -417,43 +429,41 @@ export function NewsView() {
             <button
               type="button"
               className="btn small"
+              onClick={() =>
+                void updateState(
+                  item.id,
+                  { later: !item.later },
+                  item.later ? '已移出稍后阅读' : '已加入稍后阅读'
+                )
+              }
+            >
+              {item.later ? '已稍后读' : '稍后阅读'}
+            </button>
+            <button type="button" className="btn small" onClick={() => void openVaultModal(item.id)}>
+              {item.archived ? '查看草稿' : '存入 Obsidian'}
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
               disabled={Boolean(item.archived)}
               onClick={() => void handleArchive(item)}
             >
               {item.archived ? '已入库' : '存入随手记'}
             </button>
-            {href ? (
-              <a className="btn small" href={href} target="_blank" rel="noopener noreferrer">
-                原文 ↗
-              </a>
-            ) : (
-              <span className="muted small">原文链接不可用</span>
-            )}
           </div>
-
-          {tags.length > 0 || typeof item.valueScore === 'number' ? (
-            <div className="news-tags">
-              {tags.map((t) => (
-                <span key={t} className="news-tag">
-                  {t}
-                </span>
-              ))}
-              {typeof item.valueScore === 'number' ? (
-                <span className="badge tabular-nums">价值评分 {item.valueScore}</span>
-              ) : null}
-            </div>
-          ) : null}
         </article>
 
         <section className="card card-pad news-section news-overview-section">
           <div className="news-section-head">
-            <h2>AI 摘要与要点</h2>
+            <h2>AI 概述</h2>
           </div>
           <div className="news-overview news-body-text" data-news-capture-scope>
             {overview ? (
               renderBodyText(overview)
             ) : (
-              <p className="news-overview-pending">暂无摘要</p>
+              <div className="news-overview-pending" role="status">
+                暂时还没有 AI 概述，可直接阅读下方正文或点击「查看原文」。
+              </div>
             )}
             {item.analysis ? (
               <div className="ai-overview-section">
@@ -463,36 +473,44 @@ export function NewsView() {
             ) : null}
           </div>
           <div className="news-overview-note">
-            内容由 AI 整理，关键信息以原文为准。
+            以上内容由 AI 根据已抓取资料整理，关键信息请以原文为准。
           </div>
+        </section>
+
+        <section className="card card-pad news-section news-tags-section">
+          <div className="news-section-head">
+            <h2>主题标签</h2>
+          </div>
+          {tags.length > 0 ? (
+            <div className="news-tags">
+              {tags.map((t) => (
+                <span key={`section-${t}`} className="news-tag">
+                  {t}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="muted small news-empty-inline">暂无主题标签。</p>
+          )}
         </section>
 
         {bodyBlock}
 
-        <NewsHighlightsPanel highlights={highlights} text={highlightText} note={highlightNote} saving={highlightSaving} error={highlightError} onTextChange={setHighlightText} onNoteChange={setHighlightNote} onCapture={captureSelection} onSave={() => void handleSaveHighlight(item.id)} onDelete={(id) => void handleDeleteHighlight(item.id, id)} />
-
-        <section className="card card-pad news-section">
-          <div className="news-section-head">
-            <h2>个人阅读笔记</h2>
-          </div>
-          <textarea
-            className="textarea"
-            rows={3}
-            value={notesDraft}
-            onChange={(e) => setNotesDraft(e.target.value)}
-            placeholder="记录这篇资讯对你工作的启发…"
-            aria-label="阅读笔记"
-          />
-          <div className="news-form-actions learn-quiz-actions">
-            <button
-              type="button"
-              className="btn small primary"
-              onClick={() => void updateState(item.id, { notes: notesDraft }, '阅读笔记已保存')}
-            >
-              保存笔记
-            </button>
-          </div>
-        </section>
+        <NewsHighlightsPanel
+          highlights={highlights}
+          text={highlightText}
+          note={highlightNote}
+          saving={highlightSaving}
+          error={highlightError}
+          onTextChange={setHighlightText}
+          onNoteChange={setHighlightNote}
+          onCapture={captureSelection}
+          onSave={() => void handleSaveHighlight(item.id)}
+          onDelete={(id) => void handleDeleteHighlight(item.id, id)}
+          notesDraft={notesDraft}
+          onNotesChange={setNotesDraft}
+          onSaveNotes={() => void updateState(item.id, { notes: notesDraft }, '阅读笔记已保存')}
+        />
 
         <NewsKnowledgeArchive archived={Boolean(item.archived)} vaultDraftPath={vaultDraftPath} vaultSavedAt={vaultSavedAt} knowledgeValue={knowledgeValue} valueBusy={valueBusy} valueError={valueError} savedLoading={savedLoading} savedError={savedError} savedDraft={savedDraft} onOpenVault={() => void openVaultModal(item.id)} onViewSaved={() => void handleViewSaved(item.id)} onEvaluate={() => void handleEvaluateValue(item.id)} />
 
@@ -571,45 +589,32 @@ export function NewsView() {
   }
 
   /* --------------------------------- Feed --------------------------------- */
+  const unreadCount = filtered.filter((n) => !n.read).length;
+
   return (
     <div className="news-page">
-      <div className="news-status" aria-label="新闻状态">
+      <section className="news-status card card-pad" aria-label="新闻状态">
         <div className="news-status-row">
-          <div className="news-tabs" role="tablist" aria-label="资讯分类">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                aria-selected={category === cat}
-                className={`news-tab${category === cat ? ' active' : ''}`}
-                onClick={() => setCategory(cat)}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="news-status-meta">
+            <span>共 <strong className="tabular-nums">{filtered.length}</strong> 篇</span>
+            <span className="news-dot" aria-hidden="true">·</span>
+            <span>未读 <strong className="tabular-nums">{unreadCount}</strong> 篇</span>
           </div>
-          <div className="news-status-meta muted small">
-            <span>共 {filtered.length} 条</span>
+          <div className="news-status-actions">
+            <button
+              type="button"
+              className="btn small primary"
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              {refreshing ? '刷新中…' : '刷新资讯'}
+            </button>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="news-controls">
-        <div className="news-toolbar">
-          <div className="news-filters" role="group" aria-label="阅读状态筛选">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                aria-pressed={filter === f.id}
-                className={`news-filter-btn${filter === f.id ? ' active' : ''}`}
-                onClick={() => setFilter(f.id)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+      <section className="news-controls" aria-label="新闻筛选与排序">
+        <div className="news-controls-top">
           <div className="news-tabs" role="tablist" aria-label="排序">
             {SORT_OPTIONS.map((s) => (
               <button
@@ -624,6 +629,34 @@ export function NewsView() {
               </button>
             ))}
           </div>
+          <div className="news-filters" role="group" aria-label="阅读状态筛选">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={filter === f.id}
+                className={`news-filter-btn${filter === f.id ? ' active' : ''}`}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="news-toolbar">
+          <div className="news-chips" role="group" aria-label="资讯分类">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={category === cat}
+                className={`news-chip${category === cat ? ' active' : ''}`}
+                onClick={() => setCategory(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
           <form className="news-search" role="search" onSubmit={(e) => e.preventDefault()}>
             <input
               type="search"
@@ -634,17 +667,14 @@ export function NewsView() {
               placeholder="搜索标题、摘要或来源…"
               aria-label="搜索新闻"
             />
+            {search.trim() ? (
+              <button type="button" className="btn small ghost" onClick={() => setSearch('')}>
+                清除
+              </button>
+            ) : null}
           </form>
-          <button
-            type="button"
-            className="btn small"
-            disabled={refreshing}
-            onClick={() => void handleRefresh()}
-          >
-            {refreshing ? '刷新中…' : '刷新资讯'}
-          </button>
         </div>
-      </div>
+      </section>
 
       {filtered.length === 0 ? (
         <section className="card card-pad news-empty">
@@ -658,6 +688,10 @@ export function NewsView() {
       ) : (
         <div className="news-grid">
           {filtered.map((item) => {
+            const extItem = item as NewsArticleExt;
+            const cardTitle = extItem.titleZh || item.title;
+            const cardOriginal =
+              extItem.titleZh && extItem.titleZh !== item.title ? item.title : extItem.originalTitle || '';
             const href = safeHttpUrl(item.url);
             const summary = item.overview || item.summary || '';
             const imageUrl = typeof item.imageUrl === 'string' && item.imageUrl ? item.imageUrl : '';
@@ -667,7 +701,7 @@ export function NewsView() {
                 className={`news-card${item.read ? ' is-read' : ''}`}
                 data-news-id={item.id}
                 tabIndex={0}
-                aria-label={`打开新闻：${item.title}`}
+                aria-label={`打开新闻：${cardTitle}`}
                 onClick={() => openDetail(item)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -679,11 +713,11 @@ export function NewsView() {
                 <div className="news-card-main">
                   <div className="news-card-text">
                     <div className="news-card-badges">
-                      {item.category ? <span className="badge">{item.category}</span> : null}
+                      {item.category ? <span className="badge badge-info">{item.category}</span> : null}
                       {item.read ? (
-                        <span className="badge">已读</span>
+                        <span className="badge badge-muted">已读</span>
                       ) : (
-                        <span className="badge badge-accent">未读</span>
+                        <span className="badge badge-muted">未读</span>
                       )}
                       {item.later ? <span className="badge badge-waiting">稍后阅读</span> : null}
                       {item.favorite ? <span className="badge badge-success">已收藏</span> : null}
@@ -697,12 +731,15 @@ export function NewsView() {
                         openDetail(item);
                       }}
                     >
-                      {item.title}
+                      {cardTitle}
                     </button>
+                    {cardOriginal ? (
+                      <div className="news-card-original muted small">{cardOriginal}</div>
+                    ) : null}
                     <div className="news-card-meta">
                       <span>{item.source || '未知来源'}</span>
                       <span>·</span>
-                      <time>{formatTime(item.publishedAt)}</time>
+                      <time className="tabular-nums">{formatTime(item.publishedAt)}</time>
                     </div>
                     {summary ? <p className="news-card-summary">{summary}</p> : null}
                   </div>
