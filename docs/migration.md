@@ -66,7 +66,7 @@ JSON 顶层是对象，包含 `projects`、`tasks`、`events`、`notes` 中的�
 
 ### 上一公开版 v0.3.1 导出的 JSON（先显式转换，再走现有网页导入）
 
-v0.3.1「导出 JSON」（`/api/export?format=json`，结构为 `{ schemaVersion: 1, counts, state: { projects, tasks, events, notes, inbox, settings }, documents }`）**不要直接**喂给 0.4.0 网页导入：直接导入会把 `status: "todo", waiting: true` 的 9 类等待任务当普通待办导入，并丢失 `start`/`end` 日程时间。请用仓库自带独立转换脚本先转成现有导入字段（纯 Node 内置模块、Node ≥ 22 可直接运行，不连库、不依赖 npm 包）：
+v0.3.1「导出 JSON」（`/api/export?format=json`，结构为 `{ schemaVersion: 1, counts, state: { projects, tasks, events, notes, inbox, settings }, documents }`）**不要直接**喂给 0.4.0 网页导入：直接导入会把 `status: "todo", waiting: true` 的 9 条等待任务当普通待办导入，并丢失 `start`/`end` 日程时间。请用仓库自带独立转换脚本先转成现有导入字段（纯 Node 内置模块、Node ≥ 22 可直接运行，不连库、不依赖 npm 包）：
 
 ```bash
 # 推荐且唯一建议的落盘方式：显式 -o（原子写入；失败退出码非 0 且不产生/改动目标文件）
