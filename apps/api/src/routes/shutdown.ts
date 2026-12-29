@@ -308,6 +308,46 @@ export function createShutdownRoutes(
     const projectMap = new Map(visibleProjects.map((p) => [p.id, p]));
     const allTasks = listVisibleTasks(db, actor, { forGlobalAi: true });
 
+    const fixedTomorrow = new Set<string>();
+    const pinnedRows = db
+      .prepare(
+        `SELECT DISTINCT t.id FROM tasks t
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+         WHERE (t.owner_id = ? OR (p.visibility = 'shared' AND pm.user_id IS NOT NULL))
+           AND t.pinned_top3_date = ? AND t.status NOT IN ('done', 'cancelled')`
+      )
+      .all(actor.userId, actor.userId, tomorrowDate) as Array<{ id: string }>;
+    for (const row of pinnedRows) fixedTomorrow.add(row.id);
+    const focusRow = db
+      .prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'focus'`)
+      .get(actor.userId) as { value_json: string } | undefined;
+    if (focusRow) {
+      const focusIds = [...readFocusPinnedIds(focusRow.value_json, tomorrowDate)];
+      if (focusIds.length > 0) {
+        const marks = focusIds.map(() => '?').join(',');
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT t.id FROM tasks t
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
+             WHERE t.id IN (${marks})
+               AND (t.owner_id = ? OR (p.visibility = 'shared' AND m.user_id IS NOT NULL))
+               AND t.status NOT IN ('done', 'cancelled')`
+          )
+          .all(actor.userId, ...focusIds, actor.userId) as Array<{ id: string }>;
+        for (const row of rows) fixedTomorrow.add(row.id);
+      }
+    }
+    const visibleTaskIds = new Set(allTasks.map((t) => t.id));
+    const tomorrowFocusFixedIds: string[] = [];
+    let tomorrowFocusHiddenCount = 0;
+    for (const id of fixedTomorrow) {
+      if (visibleTaskIds.has(id)) tomorrowFocusFixedIds.push(id);
+      else tomorrowFocusHiddenCount += 1;
+    }
+    const visibleFixedTomorrow = new Set(tomorrowFocusFixedIds);
+
     // Step 1: Today's unfinished due / overdue / follow-up tasks + postpone impact preview
     const unfinishedRaw = sortTasksByCriticalDate(
       allTasks.filter((t: DbTaskRow) => {
@@ -340,7 +380,7 @@ export function createShutdownRoutes(
         waitingFor: t.waiting_for,
         followUpDate: t.follow_up_date,
         scheduledDate: t.scheduled_date,
-        pinnedTop3Date: t.pinned_top3_date,
+        pinnedTop3Date: visibleFixedTomorrow.has(t.id) ? tomorrowDate : t.pinned_top3_date,
         version: t.version,
         postponeImpact: {
           hasRisks: impact.hasRisks,
@@ -411,45 +451,6 @@ export function createShutdownRoutes(
       pinnedTop3Date: t.pinned_top3_date,
       version: t.version,
     });
-    const fixedTomorrow = new Set<string>();
-    const pinnedRows = db
-      .prepare(
-        `SELECT DISTINCT t.id FROM tasks t
-         LEFT JOIN projects p ON p.id = t.project_id
-         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-         WHERE (t.owner_id = ? OR (p.visibility = 'shared' AND pm.user_id IS NOT NULL))
-           AND t.pinned_top3_date = ? AND t.status NOT IN ('done', 'cancelled')`
-      )
-      .all(actor.userId, actor.userId, tomorrowDate) as Array<{ id: string }>;
-    for (const row of pinnedRows) fixedTomorrow.add(row.id);
-    const focusRow = db
-      .prepare(`SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'focus'`)
-      .get(actor.userId) as { value_json: string } | undefined;
-    if (focusRow) {
-      const focusIds = [...readFocusPinnedIds(focusRow.value_json, tomorrowDate)];
-      if (focusIds.length > 0) {
-        const marks = focusIds.map(() => '?').join(',');
-        const rows = db
-          .prepare(
-            `SELECT DISTINCT t.id FROM tasks t
-             LEFT JOIN projects p ON p.id = t.project_id
-             LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
-             WHERE t.id IN (${marks})
-               AND (t.owner_id = ? OR (p.visibility = 'shared' AND m.user_id IS NOT NULL))
-               AND t.status NOT IN ('done', 'cancelled')`
-          )
-          .all(actor.userId, ...focusIds, actor.userId) as Array<{ id: string }>;
-        for (const row of rows) fixedTomorrow.add(row.id);
-      }
-    }
-    const visibleTaskIds = new Set(allTasks.map((t) => t.id));
-    const tomorrowFocusFixedIds: string[] = [];
-    let tomorrowFocusHiddenCount = 0;
-    for (const id of fixedTomorrow) {
-      if (visibleTaskIds.has(id)) tomorrowFocusFixedIds.push(id);
-      else tomorrowFocusHiddenCount += 1;
-    }
-    const visibleFixedTomorrow = new Set(tomorrowFocusFixedIds);
 
     const waitingTasks = sortTasksByCriticalDate(
       allTasks.filter(
@@ -629,6 +630,12 @@ export function createShutdownRoutes(
       const action = plannedActionById.get(id);
       return action !== 'complete' && action !== 'drop' && action !== 'to_waiting';
     };
+    const fixedAfterPlanned = new Set<string>();
+    for (const id of fixedTomorrow) {
+      const action = plannedActionById.get(id);
+      if (action === 'complete' || action === 'drop' || action === 'to_waiting') continue;
+      fixedAfterPlanned.add(id);
+    }
     const pickTop3 = (ids: string[], fixed: Set<string>): typeof tomorrowTop3 => {
       const selected: typeof tomorrowTop3 = [];
       if (fixed.size >= 3) return selected;
@@ -647,9 +654,9 @@ export function createShutdownRoutes(
       }
       return selected;
     };
-    let scheduledTop3 = pickTop3(tomorrowTop3.map((x) => x.taskId), new Set(fixedTomorrow));
+    let scheduledTop3 = pickTop3(tomorrowTop3.map((x) => x.taskId), new Set(fixedAfterPlanned));
     if (planSource === 'agent' && aiPlan && aiPlan.top3Ids.length > 0) {
-      const aiSelected = pickTop3(aiPlan.top3Ids, new Set(fixedTomorrow));
+      const aiSelected = pickTop3(aiPlan.top3Ids, new Set(fixedAfterPlanned));
       if (aiSelected.length > 0) scheduledTop3 = aiSelected;
     }
 

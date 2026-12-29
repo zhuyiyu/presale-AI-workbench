@@ -328,7 +328,7 @@ export function computeTomorrowFocusSummary(
     const unfinished = unfinishedById.get(id);
     if (unfinished) {
       const act = normalizeAction(decisions[id] ?? unfinished.recommendedAction);
-      if (act === 'complete' || act === 'drop' || act === 'to_waiting' || act === 'defer_tomorrow') {
+      if (act === 'complete' || act === 'drop' || act === 'to_waiting') {
         continue;
       }
     }
@@ -529,6 +529,7 @@ export function buildTomorrowPreview(
 ): TomorrowPreviewEntry[] {
   const tomorrow = preview.tomorrowDate;
   const focusSummary = computeTomorrowFocusSummary(preview, decisions, selectedTop3);
+  const remainingFixedSet = new Set(focusSummary.remainingFixedIds);
   const effectiveCandidateSet = new Set(focusSummary.selectedCandidateIds);
   const states = new Map<string, TomorrowState>();
 
@@ -563,17 +564,20 @@ export function buildTomorrowPreview(
       waitingFor: t.waitingFor ?? base?.waitingFor ?? '',
       followUpDate: t.followUpDate ?? base?.followUpDate ?? '',
       scheduledDate: t.scheduledDate ?? base?.scheduledDate ?? '',
-      pinnedTop3Date: t.pinnedTop3Date ?? base?.pinnedTop3Date ?? '',
+      pinnedTop3Date: t.pinnedTop3Date || base?.pinnedTop3Date || (remainingFixedSet.has(t.id) ? tomorrow : ''),
     };
     const action = normalizeAction(decisions[t.id]);
     if (action === 'complete') {
       state.status = 'done';
+      state.pinnedTop3Date = '';
     } else if (action === 'drop') {
       state.pinnedTop3Date = '';
       state.scheduledDate = '';
     } else if (action === 'defer_tomorrow') {
       state.dueDate = tomorrow;
-      state.pinnedTop3Date = '';
+      if (state.pinnedTop3Date !== tomorrow) {
+        state.pinnedTop3Date = '';
+      }
     } else if (action === 'to_waiting') {
       state.status = 'waiting';
       state.waitingFor = (waitForDrafts[t.id] ?? state.waitingFor ?? '').trim();

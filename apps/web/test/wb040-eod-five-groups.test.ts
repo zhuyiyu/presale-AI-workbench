@@ -458,3 +458,99 @@ test('DailyShutdownModalView renders true totals, explicit expand controls, dedu
   assert.ok(expandedHtml.includes('随手记内容 11'), 'expanding notes section reveals all items');
   assert.ok(expandedHtml.includes(`收起（共 ${completedToday.length} 项）`));
 });
+
+test('e1359: defer_tomorrow and keep_today preserve existing tomorrow focus while drop/to_waiting/complete release slots in preview and commit', async () => {
+  const preview = {
+    date: '2026-12-29',
+    tomorrowDate: '2026-12-30',
+    unfinishedTasks: [
+      {
+        id: 't-fixed-defer',
+        projectId: null,
+        projectName: '主项目',
+        title: '已有明日重点-顺延',
+        status: 'todo',
+        priority: '高',
+        dueDate: '2026-12-29',
+        pinnedTop3Date: '',
+        version: 1,
+        recommendedAction: 'defer_tomorrow' as const,
+      },
+      {
+        id: 't-fixed-drop',
+        projectId: null,
+        projectName: '主项目',
+        title: '已有明日重点-放弃',
+        status: 'todo',
+        priority: '中',
+        dueDate: '2026-12-29',
+        pinnedTop3Date: '2026-12-30',
+        version: 1,
+        recommendedAction: 'drop' as const,
+      },
+    ],
+    tomorrowTasks: [
+      {
+        id: 't-fixed-defer',
+        taskId: 't-fixed-defer',
+        projectId: null,
+        projectName: '主项目',
+        title: '已有明日重点-顺延',
+        status: 'todo',
+        priority: '高',
+        dueDate: '2026-12-29',
+        pinnedTop3Date: '2026-12-30',
+      },
+      {
+        id: 't-fixed-drop',
+        taskId: 't-fixed-drop',
+        projectId: null,
+        projectName: '主项目',
+        title: '已有明日重点-放弃',
+        status: 'todo',
+        priority: '中',
+        dueDate: '2026-12-29',
+        pinnedTop3Date: '2026-12-30',
+      },
+    ],
+    tomorrowFocusFixedIds: ['t-fixed-defer', 't-fixed-drop'],
+    tomorrowFocusHiddenCount: 1,
+    tomorrowTop3: [
+      { taskId: 't-cand-new', title: '新候选重点', priority: '高', projectName: '主项目', dueDate: '2026-12-30' },
+    ],
+  };
+
+  // With 1 hidden isolated + 2 visible fixed: defer keeps its slot, drop frees 1 slot -> candidate fills 3/3
+  const summarySwap = computeTomorrowFocusSummary(
+    preview,
+    { 't-fixed-defer': 'defer_tomorrow', 't-fixed-drop': 'drop' },
+    { 't-cand-new': true }
+  );
+  assert.deepEqual(summarySwap.remainingFixedIds, ['t-fixed-defer']);
+  assert.deepEqual(summarySwap.selectedCandidateIds, ['t-cand-new']);
+  assert.equal(summarySwap.effectiveFocusCount, 3);
+
+  // Preview entries match post-commit state: deferred item keeps 重点, dropped item does not appear
+  const entries = buildTomorrowPreview(
+    preview,
+    { 't-fixed-defer': 'defer_tomorrow', 't-fixed-drop': 'drop' },
+    {},
+    {},
+    { 't-cand-new': true }
+  );
+  const deferEntry = entries.find((e) => e.taskId === 't-fixed-defer');
+  assert.ok(deferEntry, 'deferred fixed task must appear in tomorrow preview');
+  assert.equal(deferEntry.isFocus, true);
+  assert.ok(deferEntry.sources.includes('重点'));
+  assert.ok(!entries.some((e) => e.taskId === 't-fixed-drop'), 'dropped task must not appear as fixed tomorrow focus');
+
+  // keep_today also preserves existing tomorrow focus, leaving 0 slots when 3/3 are already full
+  const summaryKeepFull = computeTomorrowFocusSummary(
+    preview,
+    { 't-fixed-defer': 'defer_tomorrow', 't-fixed-drop': 'keep_today' },
+    { 't-cand-new': true }
+  );
+  assert.deepEqual(summaryKeepFull.remainingFixedIds, ['t-fixed-defer', 't-fixed-drop']);
+  assert.deepEqual(summaryKeepFull.selectedCandidateIds, []);
+  assert.equal(summaryKeepFull.effectiveFocusCount, 3);
+});

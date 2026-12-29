@@ -128,6 +128,7 @@ function addDaysYmd(baseYmd: string, days: number): string {
 
 // Keep the ordered focus projection in the same undoable batch as the task changes.
 export function syncFocus(db:import('node:sqlite').DatabaseSync,user:string,ts:string,entries:import('@workbench/shared').ChangeBatchEntry[]) {
+  if(entries.some(e=>e.entityType==='settings' && e.entityId===`${user}:focus`))return;
   const changes=entries.filter(e=>e.entityType==='task' && (e.beforeRow?.pinned_top3_date||'')!==(e.afterRow?.pinned_top3_date||''));
   if(!changes.length)return;
   const before=db.prepare("SELECT * FROM user_settings WHERE user_id=? AND setting_key='focus'").get(user);
