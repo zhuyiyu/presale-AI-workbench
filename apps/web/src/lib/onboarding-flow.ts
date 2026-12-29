@@ -17,6 +17,69 @@ export function verifyDeployerCode(code: string, instanceId?: string) { return a
 export function cancelBootstrapTicket(bootstrapTicket?: string) { return apiFetch<{ ok: true; cancelled: boolean }>('/api/auth/bootstrap/cancel', { method: 'POST', body: bootstrapTicket ? { bootstrapTicket } : {} }); }
 export function previewAssistBootstrap(payload: Record<string, unknown>) { return apiFetch<{ ok: true; draft: AssistPreviewDraft; passwordHandledLocally: true }>('/api/auth/bootstrap/assist-preview', { method: 'POST', body: payload }); }
 export function submitBootstrapOwner(payload: Record<string, unknown>) { return apiFetch<BootstrapOwnerResult>('/api/auth/bootstrap', { method: 'POST', body: payload }); }
+export function resolveOnboardingOrigin(explicitOrigin?: string): string {
+  const trimmed = explicitOrigin?.trim().replace(/\/+$/, '');
+  if (trimmed) return trimmed;
+  if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
+  return 'http://127.0.0.1:8787';
+}
+export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapMode; instanceId?: string; deployerCode?: string }): string {
+  const origin = resolveOnboardingOrigin(input.origin);
+  const endpoint = `${origin}/api/auth/bootstrap/agent-setup`;
+  const authLines = input.mode === 'cloud'
+    ? [
+        `- 云端安全校验：本实例为云端模式，必须在请求体中携带一次性部署者验证码 deployerCode（或已验证的 bootstrapTicket），否则接口会拒绝（403）。当前实例 instanceId=${input.instanceId ?? '请用 GET ' + origin + '/api/auth/bootstrap-status 查询'}。`,
+        `- 示例请求体 JSON：{"username":"我的用户名","displayName":"可选昵称","generatePassword":true,"deployerCode":"${input.deployerCode?.trim() || '在此填入部署者验证码'}","preferences":{"enableNews":false,"enableLearning":false}}`,
+      ]
+    : [
+        '- 单机本地模式：无需部署者验证码，请直接在本机向上述地址发起 HTTP POST 请求即可（无需先登录或获取 Cookie）。',
+        '- 示例请求体 JSON：{"username":"我的用户名","generatePassword":true,"preferences":{"enableNews":false,"enableLearning":false}}',
+      ];
+  return [
+    '请帮我在个人工作台完成首次初始化，通过接口一次创建机主账号并完成基础偏好配置。',
+    `登录地址（Origin）：${origin}`,
+    `初始化接口：POST /api/auth/bootstrap/agent-setup（完整地址：POST ${endpoint}）`,
+    '请求头：Content-Type: application/json',
+    '',
+    '参数与鉴权说明：',
+    '- username（必填）：机主登录用户名；若我未指定，请先询问我或使用我提供的用户名（1-64 位非空字符）。',
+    '- displayName（可选）：显示昵称，省略时默认与 username 相同。',
+    '- password（可选）：你也可以替我指定强密码（云端至少 8 位、单机至少 6 位，不超过 200 位）；若省略 password 或设置 generatePassword: true，服务端会自动生成高熵强随机密码。',
+    '- preferences（可选）：基础偏好开关，如 {"enableNews": true, "enableLearning": true}（新闻推送 enableNews、每日一知 enableLearning，默认均关闭）。',
+    ...authLines,
+    '',
+    '请帮我创建个人工作台机主账号（如未指定密码请自动生成强密码）并完成基础配置，完成后把登录地址、用户名和登录密码汇报给我',
+    '',
+    '完成后汇报与异常处理要求：',
+    '- 成功时接口返回 HTTP 201 与 { ok: true, createdBy: "agent", username, displayName, passwordGenerated, initialPassword, credentialsNote, ... }。',
+    '- 若 passwordGenerated 为 true，登录密码仅在本次响应的 initialPassword 字段中一次性返回；请原样完整读取并汇报给我（切勿打码、截断或省略），密码就是你设置的或服务端生成的登录密码。不要把密码写入磁盘文件或日志。',
+    '- 若返回 409 already_initialized，说明机主账号已存在，切勿重复创建，直接告诉我使用已有凭据登录。',
+    '- 汇报完凭据后，请提醒我回到引导页点击「助手已完成，检查状态并去登录」。',
+  ].join('\n');
+}
+export function evaluateAgentSetupStatus(status: Pick<BootstrapStatusResponse, 'needsBootstrap' | 'state'>): { ready: boolean; message: string } {
+  if (!status.needsBootstrap || status.state === 'initialized') {
+    return { ready: true, message: '机主账号已就绪，请用助手汇报的用户名和密码登录' };
+  }
+  return { ready: false, message: '还没检测到已建好的账号，请确认助手已执行完毕后重试' };
+}
+export async function copyTextToClipboard(text: string, clipboard?: { writeText(text: string): Promise<void> } | null): Promise<boolean> {
+  const target = clipboard !== undefined ? clipboard : (typeof navigator !== 'undefined' ? navigator.clipboard : undefined);
+  if (target && typeof target.writeText === 'function') {
+    try { await target.writeText(text); return true; } catch { /* try legacy fallback below */ }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const area = document.createElement('textarea');
+    area.className = 'onboarding-sr-only';
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    const copied = Boolean(document.execCommand?.('copy'));
+    area.remove();
+    return copied;
+  } catch { return false; }
+}
 export function createEmptyAssistDraft(): AssistDraft { return { username: '', displayName: '', enablePasscodeLock: false }; }
 export function createOwnerForm(seed?: Partial<AssistDraft>): OwnerFormValues { return { username: seed?.username ?? '', displayName: seed?.displayName ?? '', enablePasscodeLock: Boolean(seed?.enablePasscodeLock), password: '', confirmPassword: '' }; }
 export type ValidationResult = { ok: true } | { ok: false; error: string };

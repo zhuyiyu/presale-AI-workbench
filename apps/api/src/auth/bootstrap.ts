@@ -1,8 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import {
   BootstrapAssistPreviewRequestSchema,
+  BootstrapModuleSwitchesInputSchema,
   BootstrapOwnerRequestSchema,
   type BootstrapMode,
   type BootstrapStatusResponse,
@@ -84,6 +87,7 @@ export class BootstrapDeployerGate {
   private readonly codeHash: string;
   private readonly codeExpiresAtMs: number;
   private readonly generatedCodePath: string | null = null;
+  private readonly externalCodePath: string | null = null;
   private codeConsumed = false;
   private activeTicket: TicketState | null = null;
 
@@ -96,6 +100,7 @@ export class BootstrapDeployerGate {
 
     let plainCode = options.deployerCode?.trim() || env.WB_DEPLOYER_CODE?.trim() || '';
     const codeFile = env.WB_DEPLOYER_CODE_FILE?.trim();
+    if (codeFile) this.externalCodePath = codeFile;
     if (!plainCode && codeFile && existsSync(codeFile)) plainCode = readFileSync(codeFile, 'utf8').trim();
     const generated = !plainCode;
     if (!plainCode) plainCode = `wbdep_${randomTokenHex(12)}`;
@@ -166,8 +171,8 @@ export class BootstrapDeployerGate {
   markCompleted(): void {
     this.codeConsumed = true;
     if (this.activeTicket) this.activeTicket.consumed = true;
-    if (this.generatedCodePath) {
-      try { unlinkSync(this.generatedCodePath); } catch { /* already removed */ }
+    for (const path of [this.generatedCodePath, this.externalCodePath]) {
+      if (path) { try { unlinkSync(path); } catch { /* already removed */ } }
     }
   }
 }
@@ -330,5 +335,166 @@ export function bootstrapOwnerAccount(
     mode: options.mode,
     moduleSwitches,
     assistSummary: { completed: true, mode: options.mode, maskedUsername },
+  };
+}
+
+const AgentSetupRequestSchema = z.object({
+  username: z.string().min(1).max(64),
+  displayName: z.string().max(80).optional(),
+  password: z.string().max(200).optional(),
+  confirmPassword: z.string().max(200).optional(),
+  generatePassword: z.boolean().optional(),
+  enablePasscodeLock: z.boolean().optional(),
+  preferences: z.object({
+    enableNews: z.boolean().optional(),
+    enableLearning: z.boolean().optional(),
+    enablePasscodeLock: z.boolean().optional(),
+  }).optional(),
+  moduleSwitches: BootstrapModuleSwitchesInputSchema.optional(),
+  deployerCode: z.string().max(300).optional(),
+  bootstrapTicket: z.string().max(300).optional(),
+  instanceId: z.string().max(120).optional(),
+});
+
+export interface AgentSetupResult {
+  user: User;
+  createdBy: 'agent';
+  username: string;
+  displayName: string;
+  passwordGenerated: boolean;
+  initialPassword: string;
+  credentialsNote: string;
+  preferencesApplied: { enableNews: boolean; enableLearning: boolean; enablePasscodeLock: boolean; moduleSwitches: ModuleFlags };
+  sessionId: string;
+  csrfToken: string;
+  expiresAt: string;
+  mode: BootstrapMode;
+  moduleSwitches: ModuleFlags;
+}
+
+/** Cryptographically strong, human-readable password via crypto.randomBytes (no ambiguous 0/O/1/l/I). */
+export function generateAgentPassword(length = 22): string {
+  const pools = ['abcdefghjkmnpqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '-_#@+=*'];
+  const alphabet = pools.join('');
+  const pick = (pool: string) => pool[randomBytes(4).readUInt32BE(0) % pool.length]!;
+  const chars = pools.map(pick);
+  while (chars.length < length) chars.push(pick(alphabet));
+  const rnd = randomBytes(chars.length * 4);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = rnd.readUInt32BE(i * 4) % (i + 1);
+    [chars[i], chars[j]] = [chars[j]!, chars[i]!];
+  }
+  return chars.join('');
+}
+
+export function bootstrapAgentSetup(
+  db: DatabaseSync,
+  raw: unknown,
+  options: { mode: BootstrapMode; edition: WorkbenchEdition; userAgent?: string; deployerGate?: BootstrapDeployerGate }
+): AgentSetupResult {
+  if (hasUsers(db)) throw new DomainError(409, 'already_initialized', '实例已完成初始化，已有账号，请直接登录');
+  const parsed = AgentSetupRequestSchema.safeParse(raw);
+  if (!parsed.success) throw new DomainError(400, 'validation_error', '请提供有效的机主用户名与初始化参数');
+  const data = parsed.data;
+
+  if (options.mode === 'cloud') {
+    const gate = options.deployerGate;
+    if (!gate) throw new DomainError(403, 'deployer_verification_required', '云端实例首次建号前必须先完成部署者验证');
+    const code = data.deployerCode?.trim();
+    const ticket = data.bootstrapTicket?.trim();
+    let lastErr: unknown = new DomainError(403, 'deployer_verification_required', '云端实例首次建号前必须提供部署者验证码或验证票据');
+    let passed = false;
+    for (const attempt of [
+      ...(ticket ? [() => gate.validateTicket(ticket, data.instanceId)] : []),
+      ...(code ? [() => gate.verifyCode(db, code, data.instanceId)] : []),
+    ]) {
+      try { attempt(); passed = true; break; } catch (err) { lastErr = err; }
+    }
+    if (!passed) throw lastErr;
+  }
+
+  const username = data.username.trim();
+  if (!username || /[\u0000-\u001f\u007f]/.test(username)) throw new DomainError(400, 'validation_error', '请输入合法的用户名');
+  const displayName = (data.displayName ?? '').trim() || username;
+  const suppliedPw = typeof data.password === 'string' && data.password.length > 0;
+  const passwordGenerated = data.generatePassword === true || !suppliedPw;
+  let finalPassword: string;
+  if (passwordGenerated) {
+    finalPassword = generateAgentPassword();
+  } else {
+    finalPassword = data.password!;
+    const minLen = options.mode === 'cloud' ? 8 : 6;
+    if (finalPassword.length < minLen || finalPassword.length > 200) {
+      throw new DomainError(400, 'validation_error', options.mode === 'cloud' ? '密码至少需要 8 位' : '密码至少需要 6 位');
+    }
+    if (data.confirmPassword !== undefined && data.confirmPassword !== finalPassword) {
+      throw new DomainError(400, 'validation_error', '两次输入的密码不一致，请重新确认');
+    }
+  }
+
+  const prefs = data.preferences ?? {};
+  const moduleSwitches = normalizeModuleSwitches({
+    ...(data.moduleSwitches ?? {}),
+    ...(prefs.enableNews !== undefined ? { news: prefs.enableNews } : {}),
+    ...(prefs.enableLearning !== undefined ? { learning: prefs.enableLearning } : {}),
+  });
+  const passcodeEnabled = options.mode === 'standalone' && (prefs.enablePasscodeLock ?? data.enablePasscodeLock ?? false);
+  const maskedUsername = maskUsername(username);
+  let createdUser: User;
+  let session: { sessionId: string; csrfToken: string; expiresAt: string };
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const superAdmins = Number(
+      (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'").get() as { n: number } | undefined)?.n ?? 0
+    );
+    if (hasUsers(db) || superAdmins > 0) {
+      throw new DomainError(409, 'already_initialized', '实例已完成初始化，已有账号，请直接登录');
+    }
+    createdUser = createUser(db, { username, displayName, password: finalPassword, role: 'super_admin', moduleFlags: moduleSwitches });
+    if (options.mode === 'standalone') {
+      persistStandaloneOwnerBinding(db, createdUser.id);
+      db.prepare(
+        `INSERT INTO user_settings (user_id, setting_key, value_json, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      ).run(createdUser.id, STANDALONE_LOCK_SETTING_KEY, JSON.stringify({ enabled: passcodeEnabled, configured: true }), nowIso());
+    }
+    session = createSession(db, createdUser.id, options.userAgent ?? '', undefined, options.mode === 'standalone');
+    db.prepare(
+      `INSERT INTO audit_logs (tenant_id, actor_id, via, action_name, target_type, target_id, ok, summary_zh, detail_json, created_at)
+       VALUES ('default', ?, ?, 'auth.bootstrap', 'user', ?, 1, '助手完成首次机主账号初始化', ?, ?)`
+    ).run(
+      createdUser.id,
+      'bootstrap_agent',
+      createdUser.id,
+      JSON.stringify({ mode: options.mode, via: 'agent', maskedUsername, passwordGenerated, moduleSwitches }),
+      nowIso()
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore rollback */ }
+    throw err;
+  }
+
+  options.deployerGate?.markCompleted();
+  return {
+    user: createdUser,
+    createdBy: 'agent',
+    username: createdUser.username,
+    displayName: createdUser.displayName,
+    passwordGenerated,
+    initialPassword: finalPassword,
+    credentialsNote: '请立即把登录地址、用户名和登录密码汇报给用户并提醒妥善保存；密码仅以哈希存储，服务端不保留明文，本响应不再重复提供查询。',
+    preferencesApplied: {
+      enableNews: moduleSwitches.news,
+      enableLearning: moduleSwitches.learning,
+      enablePasscodeLock: passcodeEnabled,
+      moduleSwitches,
+    },
+    sessionId: session.sessionId,
+    csrfToken: session.csrfToken,
+    expiresAt: session.expiresAt,
+    mode: options.mode,
+    moduleSwitches,
   };
 }

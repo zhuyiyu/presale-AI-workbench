@@ -12,6 +12,7 @@ import { DomainError, getUserById } from '../db/repositories.js';
 import type { AuthProvider } from '../extensions/contracts.js';
 import {
   BootstrapDeployerGate,
+  bootstrapAgentSetup,
   bootstrapOwnerAccount,
   inspectBootstrapStatus,
   previewAssistBootstrapDraft,
@@ -327,6 +328,25 @@ export function createAuthRoutes(options: AuthMiddlewareOptions): Hono<AuthEnv> 
 
   app.get('/bootstrap-status', (c) => {
     return c.json(inspectBootstrapStatus(db, { mode: bootstrapMode, edition: options.edition ?? 'personal', deployerGate }));
+  });
+  app.get('/bootstrap/status', (c) => {
+    return c.json(inspectBootstrapStatus(db, { mode: bootstrapMode, edition: options.edition ?? 'personal', deployerGate }));
+  });
+
+  app.post('/bootstrap/agent-setup', async (c) => {
+    try {
+      const result = bootstrapAgentSetup(db, await c.req.json().catch(() => null), {
+        mode: bootstrapMode,
+        edition: options.edition ?? 'personal',
+        userAgent: c.req.header('user-agent') ?? '',
+        deployerGate,
+      });
+      setSessionCookie(c, result.sessionId, result.expiresAt);
+      const { sessionId: _omit, ...body } = result;
+      return c.json({ ok: true, ...body }, 201);
+    } catch (err) {
+      return replyDomainErr(c, err);
+    }
   });
 
   app.post('/bootstrap/deployer-verify', async (c) => {

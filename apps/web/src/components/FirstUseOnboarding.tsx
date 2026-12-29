@@ -2,13 +2,18 @@ import React, { useRef, useState } from 'react';
 import type { BootstrapStatusResponse } from '@workbench/shared';
 import { BrandLogoIcon } from './Icons';
 import {
-  applyAssistPreview, applyDeployerVerified, buildAssistPreviewPayload, buildOwnerPayload, cancelAssistToChoose,
-  cancelBootstrapTicket, confirmAssistToPassword, createOnboardingFlowState, createSingleFlightGuard,
-  formatBootstrapError, isAlreadyInitializedError, previewAssistBootstrap, resetOnboardingToStart,
-  resolveBootstrapEntry, startAssistFromChoose, startManualFromChoose, submitBootstrapOwner,
-  switchAssistToManual, updateAssistDraft, validateAssistDraft, validateOwnerForm, verifyDeployerCode,
+  applyAssistPreview, applyDeployerVerified, buildAgentSetupPrompt, buildAssistPreviewPayload, buildOwnerPayload,
+  cancelAssistToChoose, cancelBootstrapTicket, confirmAssistToPassword, copyTextToClipboard, createOnboardingFlowState,
+  createSingleFlightGuard, evaluateAgentSetupStatus, fetchBootstrapStatus, formatBootstrapError, isAlreadyInitializedError,
+  previewAssistBootstrap, resetOnboardingToStart, resolveBootstrapEntry, startAssistFromChoose, startManualFromChoose,
+  submitBootstrapOwner, switchAssistToManual, updateAssistDraft, validateAssistDraft, validateOwnerForm, verifyDeployerCode,
   type OnboardingFlowState, type OwnerFormValues,
 } from '../lib/onboarding-flow';
+
+// Stylesheet loaded via dynamic import('../styles/onboarding.css'): bundled by Vite in browser builds
+// and safely skipped in Node tsx unit tests that have no CSS loader registered.
+// @ts-expect-error CSS modules are bundled by Vite without ambient type declarations
+void import('../styles/onboarding.css').catch(() => undefined);
 
 export interface FirstUseOnboardingProps {
   status: BootstrapStatusResponse;
@@ -23,6 +28,8 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const [busy, setBusy] = useState(false);
   const [alreadyInitialized, setAlreadyInitialized] = useState(false);
   const [completedMask, setCompletedMask] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [agentCheck, setAgentCheck] = useState<{ ready: boolean; message: string } | null>(null);
   const guardRef = useRef(createSingleFlightGuard());
   const pendingCsrfRef = useRef<string | undefined>(undefined);
   const setManual = (patch: Partial<OwnerFormValues>) => setFlow((prev) => ({ ...prev, manual: { ...prev.manual, ...patch } }));
@@ -68,9 +75,49 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
     await onCompleted({ csrfToken: result.csrfToken });
   });
 
+  const agentPrompt = buildAgentSetupPrompt({ mode: flow.mode, instanceId: flow.instanceId, deployerCode: flow.deployerCode });
+  const handleCopyAgentPrompt = async () => {
+    setError('');
+    const ok = await copyTextToClipboard(agentPrompt);
+    setCopied(ok);
+    setAgentCheck(ok
+      ? { ready: true, message: '提示词已复制到剪贴板，请粘贴发给你的 AI 助手执行。' }
+      : { ready: false, message: '当前环境未开放自动复制，请手动全选下方提示词复制给你的 AI 助手。' });
+  };
+  const handleCheckAgentSetup = () => void runGuarded(async () => {
+    const latest = await fetchBootstrapStatus();
+    const result = evaluateAgentSetupStatus(latest);
+    setAgentCheck(result);
+    if (result.ready) onGoLogin();
+  });
+  const agentSetupCard = (
+    <section className="onboarding-agent-hero" aria-labelledby="agent-setup-title">
+      <div className="onboarding-hero-head">
+        <span className="onboarding-badge">推荐</span>
+        <h2 id="agent-setup-title" className="onboarding-section-title">让我的 AI 助手完成全部配置</h2>
+      </div>
+      <p className="onboarding-muted">只需把下面这段提示词复制发给你的 AI 助手，它会自动创建机主账号和登录密码、完成基础配置，并把登录地址、用户名和密码汇报给你。</p>
+      {flow.mode === 'cloud' ? (
+        <p className="onboarding-muted">云端安全提示：请把一次性部署者验证码一并告知助手（在下方输入框填入后，上方提示词会自动带入），助手凭它才能完成建号。</p>
+      ) : null}
+      <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
+      <div className="onboarding-btn-row">
+        <button type="button" className="login-btn onboarding-btn-accent" data-action="copy-agent-prompt" onClick={() => void handleCopyAgentPrompt()}>
+          {copied ? '已复制，去发给助手' : '一键复制提示词'}
+        </button>
+        <button type="button" className="btn onboarding-btn-outline" data-action="agent-check-status" disabled={busy} onClick={handleCheckAgentSetup}>
+          {busy ? '正在检查…' : '助手已完成，检查状态并去登录'}
+        </button>
+      </div>
+      {agentCheck ? (
+        <p className={`onboarding-feedback ${agentCheck.ready ? 'is-ok' : 'is-wait'}`} role="status" data-agent-ready={agentCheck.ready ? 'true' : 'false'}>{agentCheck.message}</p>
+      ) : null}
+    </section>
+  );
+
   const wrap = (content: React.ReactNode) => (
-    <main className="login-shell">
-      <section className="login-card" aria-labelledby="onboarding-title">
+    <main className="login-shell onboarding-shell">
+      <section className="login-card onboarding-card-shell" aria-labelledby="onboarding-title">
         <div className="login-brand-row">
           <span className="brand-mark" aria-hidden="true"><BrandLogoIcon /></span>
           <div><h1 id="onboarding-title" className="login-title">个人工作台</h1></div>
@@ -110,7 +157,9 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   }
   if (flow.step === 'deployer') {
     return wrap(
-      <div className="login-form">
+      <div className="login-form onboarding-stack">
+        {agentSetupCard}
+        <div className="onboarding-divider"><span>或先验证部署者后手动创建</span></div>
         <p className="muted small">这是第一次使用当前云端工作台。请先输入部署者提供的一次性验证码，验证通过后才能创建机主账号。</p>
         <form className="login-form" onSubmit={(e) => { e.preventDefault(); handleVerifyDeployer(); }} noValidate>
           {field('onboarding-deployer-code', '部署者验证码', <input id="onboarding-deployer-code" className="input" type="text" value={flow.deployerCode} onChange={(e) => setFlow((prev) => ({ ...prev, deployerCode: e.target.value }))} placeholder="请输入部署者验证码" autoComplete="off" autoFocus />)}
@@ -123,14 +172,22 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   }
   if (flow.step === 'choose') {
     return wrap(
-      <div className="login-form">
-        <p className="muted small">先创建这个工作台的机主账号。每日一知和新闻默认关闭，进入工作台后可在设置里按需开启。</p>
-        {flow.mode === 'cloud' ? <p className="muted small" data-deployer-verified="true">部署者验证已通过，请继续创建机主账号。</p> : null}
+      <div className="login-form onboarding-stack">
+        <p className="onboarding-lead">欢迎使用个人工作台。你可以让 AI 助手一键完成全部初始化，也可以自己手动填写创建。每日一知和新闻默认关闭，进入工作台后可在设置里按需开启。</p>
+        {flow.mode === 'cloud' ? <p className="onboarding-verified" data-deployer-verified="true">部署者验证已通过，可以直接让助手建号或本人手动创建。</p> : null}
         {errorBox}
-        {primary('亲自创建机主账号', 'manual', () => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }, false)}
-        <button type="button" className="btn btn-primary" data-action="assisted" onClick={() => { setError(''); setFlow((prev) => startAssistFromChoose(prev)); }}>让助手协助填写（口令仍由本人输入）</button>
-        {flow.mode === 'cloud' ? ghost('取消验证', 'cancel-to-start', () => void handleCancelToStart()) : null}
-        {ghost('已有账号，直接登录', 'go-login', () => void handleCancelAndLogin(), false)}
+        {agentSetupCard}
+        <div className="onboarding-divider"><span>更多方式</span></div>
+        <section className="onboarding-manual-box" aria-label="我自己手动填写创建">
+          <strong className="onboarding-manual-title">我自己手动填写创建</strong>
+          <span className="onboarding-muted">亲自填写用户名与登录密码，所有凭据只在本页输入。</span>
+          <button type="button" className="btn onboarding-btn-outline" data-action="manual" onClick={() => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }}>亲自创建机主账号</button>
+        </section>
+        <button type="button" className="btn btn-ghost onboarding-assist-link" data-action="assisted" onClick={() => { setError(''); setFlow((prev) => startAssistFromChoose(prev)); }}>让助手协助填写（口令仍由本人输入）</button>
+        <div className="onboarding-footer-links">
+          {flow.mode === 'cloud' ? ghost('取消验证', 'cancel-to-start', () => void handleCancelToStart()) : null}
+          {ghost('已有账号，直接登录', 'go-login', () => void handleCancelAndLogin(), false)}
+        </div>
       </div>
     );
   }
