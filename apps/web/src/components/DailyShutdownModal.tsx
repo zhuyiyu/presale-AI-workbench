@@ -185,6 +185,77 @@ export function shouldAutoOpenShutdown(input: AutoOpenShutdownInput): {
   return { pastEodTime, shouldOpen, eodTime };
 }
 
+interface ShutdownDraft {
+  preview: {
+    date: string;
+    tomorrowDate: string;
+    unfinishedTasks: readonly Pick<ShutdownUnfinishedItem, 'id' | 'title' | 'version'>[];
+    tomorrowTop3: readonly { taskId: string }[];
+  };
+  decisions: Record<string, ShutdownDecisionAction>;
+  waitForDrafts: Record<string, string>;
+  waitDateDrafts: Record<string, string>;
+  selectedTop3: Record<string, boolean>;
+}
+
+export async function commitShutdown(
+  { preview, decisions, waitForDrafts, waitDateDrafts, selectedTop3 }: ShutdownDraft,
+  runAction: (action: string, payload: Record<string, unknown>, options: { toastMessage: string }) => Promise<{ batchId?: string }>
+): Promise<CommitReceipt> {
+  const counts = {
+    defer_tomorrow: 0,
+    to_waiting: 0,
+    keep_today: 0,
+    complete: 0,
+    drop: 0,
+    tomorrowTop3: 0,
+  };
+
+  const decisionItems = preview.unfinishedTasks.map((t) => {
+    const action = decisions[t.id] ?? 'defer_tomorrow';
+    const waitingFor = (waitForDrafts[t.id] ?? '').trim();
+    if (action === 'to_waiting' && !waitingFor) {
+      throw new Error(`请为「${t.title}」填写等待对象后再提交`);
+    }
+    counts[action] += 1;
+    return {
+      taskId: t.id,
+      action,
+      baseVersion: t.version,
+      ...(action === 'to_waiting'
+        ? {
+            waitingFor,
+            followUpDate: (waitDateDrafts[t.id] ?? '').trim(),
+          }
+        : {}),
+    };
+  });
+
+  const tomorrowTop3Ids = preview.tomorrowTop3
+    .filter((item) => {
+      const act = decisions[item.taskId];
+      return Boolean(selectedTop3[item.taskId]) && act !== 'complete' && act !== 'drop';
+    })
+    .map((item) => item.taskId)
+    .slice(0, 3);
+  counts.tomorrowTop3 = tomorrowTop3Ids.length;
+
+  const res = await runAction(
+    'shutdown.commit',
+    {
+      date: preview.date,
+      tomorrowDate: preview.tomorrowDate,
+      decisions: decisionItems,
+      taskDispositions: [],
+      progressNotes: [],
+      tomorrowTop3Ids,
+      tomorrowBlocks: [],
+    },
+    { toastMessage: '下班总结已确认，可随时撤销' }
+  );
+  return { batchId: res.batchId ?? null, date: preview.date, counts };
+}
+
 interface DailyShutdownModalProps {
   onClose: () => void;
   onCommitted?: (date: string) => void;
@@ -299,66 +370,14 @@ export function DailyShutdownModal({ onClose, onCommitted }: DailyShutdownModalP
     if (!preview || committingRef.current || undoingRef.current) return;
     if (!isCurrentSession()) return;
 
-    // Validate waitingFor for any to_waiting task before submitting
-    for (const t of preview.unfinishedTasks) {
-      const act = decisions[t.id] ?? 'defer_tomorrow';
-      if (act === 'to_waiting' && !(waitForDrafts[t.id] ?? '').trim()) {
-        setActionError(`请为「${t.title}」填写等待对象后再提交`);
-        return;
-      }
-    }
-
     committingRef.current = true;
     setCommitting(true);
     setActionError(null);
 
     try {
-      const counts = {
-        defer_tomorrow: 0,
-        to_waiting: 0,
-        keep_today: 0,
-        complete: 0,
-        drop: 0,
-        tomorrowTop3: 0,
-      };
-
-      const decisionItems = preview.unfinishedTasks.map((t) => {
-        const action = decisions[t.id] ?? 'defer_tomorrow';
-        counts[action] += 1;
-        return {
-          taskId: t.id,
-          action,
-          baseVersion: t.version,
-          ...(action === 'to_waiting'
-            ? {
-                waitingFor: (waitForDrafts[t.id] ?? '').trim(),
-                followUpDate: (waitDateDrafts[t.id] ?? '').trim(),
-              }
-            : {}),
-        };
-      });
-
-      const tomorrowTop3Ids = preview.tomorrowTop3
-        .filter((item) => {
-          const act = decisions[item.taskId];
-          return Boolean(selectedTop3[item.taskId]) && act !== 'complete' && act !== 'drop';
-        })
-        .map((item) => item.taskId)
-        .slice(0, 3);
-      counts.tomorrowTop3 = tomorrowTop3Ids.length;
-
-      const res = await runAction<{ batchId?: string }>(
-        'shutdown.commit',
-        {
-          date: preview.date,
-          tomorrowDate: preview.tomorrowDate,
-          decisions: decisionItems,
-          taskDispositions: [],
-          progressNotes: [],
-          tomorrowTop3Ids,
-          tomorrowBlocks: [],
-        },
-        { toastMessage: '下班总结已确认，可随时撤销' }
+      const result = await commitShutdown(
+        { preview, decisions, waitForDrafts, waitDateDrafts, selectedTop3 },
+        runAction
       );
       if (!isCurrentSession()) return;
 
@@ -366,11 +385,7 @@ export function DailyShutdownModal({ onClose, onCommitted }: DailyShutdownModalP
       markShutdownCommitted(userId, preview.date);
       dismissEodReadyNotice();
       onCommitted?.(preview.date);
-      setReceipt({
-        batchId: res.batchId ?? null,
-        date: preview.date,
-        counts,
-      });
+      setReceipt(result);
     } catch (err) {
       if (isCurrentSession()) {
         const msg = err instanceof Error ? err.message : '提交下班总结失败，请重试';

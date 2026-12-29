@@ -3,6 +3,45 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { commitShutdown } from '../src/components/DailyShutdownModal';
+
+const shutdownDraft = {
+  preview: {
+    date: '2026-12-29', tomorrowDate: '2026-12-30', tomorrowTop3: [],
+    unfinishedTasks: [
+      { id: 'first', title: '整理记录', version: 2 },
+      { id: 'wait', title: '确认报价', version: 7 },
+    ],
+  },
+  decisions: { first: 'keep_today', wait: 'to_waiting' },
+  waitDateDrafts: { wait: '' },
+  selectedTop3: {},
+} as const;
+
+test('a whitespace-only waiting target blocks the entire shutdown batch', async () => {
+  const calls: string[] = [];
+  await assert.rejects(commitShutdown({ ...shutdownDraft, waitForDrafts: { wait: ' \t　' } }, async (action) => {
+    calls.push(action);
+    return {};
+  }), /确认报价.*填写等待对象/);
+  assert.deepEqual(calls, []);
+});
+
+test('shutdown.commit sends the trimmed waiting target and explicitly clears the follow-up date', async () => {
+  const calls: unknown[] = [];
+  await commitShutdown({ ...shutdownDraft, waitForDrafts: { wait: '  客户 张工　' } }, async (action, payload) => {
+    calls.push({ action, decisions: payload.decisions });
+    return { batchId: 'batch-1' };
+  });
+  assert.deepEqual(calls, [{
+    action: 'shutdown.commit',
+    decisions: [
+      { taskId: 'first', action: 'keep_today', baseVersion: 2 },
+      { taskId: 'wait', action: 'to_waiting', baseVersion: 7, waitingFor: '客户 张工', followUpDate: '' },
+    ],
+  }]);
+});
+
 const readWeb = (rel: string) =>
   readFileSync(resolve(import.meta.dirname, '..', 'src', rel), 'utf8');
 
