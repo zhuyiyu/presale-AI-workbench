@@ -391,12 +391,69 @@ async function waitForHealth(baseUrl, timeoutMs = 12_000) {
   throw new Error(`Server at ${baseUrl} did not become healthy within ${timeoutMs}ms`);
 }
 
-function readInitPassword(tmpDir) {
-  const file = join(tmpDir, 'init-admin.txt');
-  const txt = readFileSync(file, 'utf8');
-  const m = /password[:=]\s*(\S+)/i.exec(txt);
-  if (!m) throw new Error(`Could not parse password from ${file}`);
-  return m[1];
+async function readDeployerCode(tmpDir) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    let fileName = '';
+    try {
+      fileName = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt')) || '';
+    } catch {
+      fileName = '';
+    }
+    if (fileName) {
+      const txt = readFileSync(join(tmpDir, fileName), 'utf8');
+      const m = /^code=(.+)$/m.exec(txt);
+      if (m && m[1]) return m[1].trim();
+    }
+    await sleep(120);
+  }
+  throw new Error(`Could not read cloud deployer code from ${tmpDir}`);
+}
+
+async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
+  const username = options.username || 'admin';
+  const displayName = options.displayName || '验收管理员';
+  const deployerCode = await readDeployerCode(tmpDir);
+  const res = await fetch(`${baseUrl}/api/auth/bootstrap/agent-setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username,
+      displayName,
+      generatePassword: true,
+      deployerCode,
+      preferences: { enableNews: true, enableLearning: true },
+    }),
+  });
+  const body = await res.json().catch(() => null);
+  assert(
+    res.status === 201 && body?.ok === true,
+    `agent-setup failed status=${res.status} body=${JSON.stringify(body)}`
+  );
+  assert(
+    body.createdBy === 'agent' && body.passwordGenerated === true,
+    'agent-setup must create one-time agent-generated password'
+  );
+  const pwKey = Object.keys(body).find((k) => /^initial.?password$/i.test(k));
+  const ownerPassword = pwKey ? body[pwKey] : undefined;
+  assert(
+    typeof ownerPassword === 'string' && ownerPassword.length >= 16,
+    'agent-setup initial password missing or too short'
+  );
+  assert(!('sessionId' in body), 'agent-setup response must not expose sessionId');
+  assert(
+    typeof body.credentialsNote === 'string' && body.credentialsNote.length > 0,
+    'agent-setup credentialsNote missing'
+  );
+  const deployerFile = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt'));
+  assert(!deployerFile, 'deployer code file must be deleted after successful agent-setup');
+  const statusRes = await fetch(`${baseUrl}/api/auth/bootstrap-status`);
+  const statusBody = await statusRes.json().catch(() => null);
+  assert(
+    statusRes.status === 200 && statusBody?.needsBootstrap === false && statusBody?.state === 'initialized',
+    `bootstrap status not initialized after agent-setup (status=${statusRes.status})`
+  );
+  return ownerPassword;
 }
 
 function assert(cond, msg) {
@@ -905,8 +962,11 @@ async function runSuiteA() {
   try {
     server = spawnV3Server({ tmpDir, dbPath, port, relayPort, relayToken });
     await waitForHealth(baseUrl);
+    const adminPassword = await initializeOwnerViaAgentSetup(baseUrl, tmpDir, {
+      username: 'admin',
+      displayName: '验收管理员',
+    });
     server = await restartServerWithOwner({ server, tmpDir, dbPath, port, relayPort, relayToken });
-    const adminPassword = readInitPassword(tmpDir);
     const memberPassword = `Mem_${randomBytes(6).toString('hex')}!`;
     seedMemberUser(dbPath, 'qa_member', memberPassword);
 
@@ -1441,10 +1501,14 @@ async function runSuiteA() {
 
     await runCase('AC-PROJ-05', 'A', '项目 Markdown 文档版本与乐观锁', async ({ check }) => {
       await page.click('button:has-text("项目文档")');
-      await page.waitForSelector('[role="dialog"][aria-label="项目文档"]', { timeout: 5000 });
-      await page.click('[role="dialog"][aria-label="项目文档"] button:has-text("编辑文档")');
-      await page.fill('[role="dialog"][aria-label="项目文档"] textarea', '# QA 项目文档\n\n第一版内容');
-      await page.click('[role="dialog"][aria-label="项目文档"] button:has-text("保存新版本")');
+      const docDialog = page.locator(
+        '[role="dialog"][aria-label="项目 Markdown 文档 · 版本记录"]'
+      );
+      await docDialog.waitFor({ state: 'visible', timeout: 5000 });
+      const docTextarea = docDialog.locator('textarea');
+      await docTextarea.waitFor({ state: 'visible', timeout: 5000 });
+      await docTextarea.fill('# QA 项目文档\n\n第一版内容');
+      await docDialog.locator('button:has-text("保存新版本")').click();
       await sleep(350);
       const docVer = db.prepare('SELECT MAX(version) AS v FROM document_versions WHERE project_id = ?').get(projAId).v;
       check(docVer >= 1, `文档版本已保存 v${docVer}`);
@@ -1452,7 +1516,8 @@ async function runSuiteA() {
       const conflict = await pageAction(page, 'doc.save', { projectId: projAId, markdown: 'stale', baseVersion: 0 });
       ignoreOfflineErrors = false;
       check(conflict.status === 409, `过期 baseVersion 返回 409 (${conflict.status})`);
-      await page.click('[role="dialog"][aria-label="项目文档"] button:has-text("关闭")');
+      await docDialog.locator('button[aria-label="关闭"]').click();
+      await docDialog.waitFor({ state: 'hidden', timeout: 5000 });
     });
 
     await runCase('AC-PROJ-06', 'A', '阶段看板视图切换与拖拽改阶段', async ({ check }) => {
@@ -2458,7 +2523,20 @@ async function runSuiteA() {
       const healthEl = page.locator('[data-sidebar-health="true"]');
       await healthEl.waitFor({ state: 'visible', timeout: 5000 });
       const textBefore = (await healthEl.textContent()) || '';
-      check(textBefore.includes('思源'), `侧栏底部显示思源状态: ${textBefore}`);
+      const metaBefore = await pageApiFetch(page, '/api/workspace/health-meta');
+      check(
+        metaBefore.status === 200 && metaBefore.json?.ok === true,
+        `健康元数据接口返回 ${metaBefore.status}`
+      );
+      const snapshotLabel = String(metaBefore.json?.snapshot?.label || '').trim();
+      check(
+        snapshotLabel.length > 0 && textBefore.includes(snapshotLabel),
+        `侧栏底部显示当前落库/快照状态: ${textBefore}`
+      );
+      check(
+        metaBefore.json?.siyuan?.label === '思源未配置' && metaBefore.json?.siyuan?.connected === false,
+        `初始思源状态与接口一致: ${metaBefore.json?.siyuan?.label}`
+      );
       const res = await pageApiFetch(page, '/api/siyuan/status', {
         method: 'POST',
         body: { phase: 'ok', count: 1, push: 0, pull: 1, revision: 1, issues: 0, details: ['QA 模拟心跳'] },
@@ -2466,6 +2544,13 @@ async function runSuiteA() {
       check(res.status === 200, `上报思源状态返回 ${res.status}`);
       const setting = db.prepare("SELECT value_json FROM user_settings WHERE user_id = ? AND setting_key = 'siyuan_heartbeat'").get(adminUserId);
       check(Boolean(setting && setting.value_json.includes('ok')), 'user_settings.siyuan_heartbeat 已落库');
+      const metaAfter = await pageApiFetch(page, '/api/workspace/health-meta');
+      check(
+        metaAfter.status === 200 &&
+          metaAfter.json?.siyuan?.connected === true &&
+          /^思源已同步 \d{2}:\d{2}$/.test(String(metaAfter.json?.siyuan?.label || '')),
+        `思源心跳经健康接口回读: ${metaAfter.json?.siyuan?.label}`
+      );
     });
 
     // -----------------------------------------------------------------------
@@ -2843,8 +2928,11 @@ async function runSuiteB() {
 
     server = spawnV3Server({ tmpDir, dbPath, port, relayPort, relayToken });
     await waitForHealth(baseUrl);
+    const adminPassword = await initializeOwnerViaAgentSetup(baseUrl, tmpDir, {
+      username: 'admin',
+      displayName: '验收管理员',
+    });
     server = await restartServerWithOwner({ server, tmpDir, dbPath, port, relayPort, relayToken });
-    const adminPassword = readInitPassword(tmpDir);
 
     worker = createWorker(relayUrl, relayToken, hostDocDir);
     worker.start();

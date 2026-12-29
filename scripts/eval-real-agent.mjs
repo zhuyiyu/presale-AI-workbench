@@ -19,6 +19,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -846,18 +847,72 @@ async function waitForServer(url, options = {}) {
   throw new Error(`${label} 在 ${timeoutMs}ms 内未就绪（${lastErr}）`);
 }
 
-async function readInitAdminPassword(tmpDir) {
-  const file = join(tmpDir, 'init-admin.txt');
+async function readDeployerCode(tmpDir) {
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
-    if (existsSync(file)) {
-      const txt = readFileSync(file, 'utf8');
-      const m = /password[:=]\s*(\S+)/i.exec(txt);
-      if (m && m[1]) return m[1];
+    let fileName = '';
+    try {
+      fileName = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt')) || '';
+    } catch {
+      fileName = '';
+    }
+    if (fileName) {
+      const txt = readFileSync(join(tmpDir, fileName), 'utf8');
+      const m = /^code=(.+)$/m.exec(txt);
+      if (m && m[1]) return m[1].trim();
     }
     await sleep(120);
   }
-  throw new Error(`无法从 ${file} 读取初始 admin 密码`);
+  throw new Error(`无法从 ${tmpDir} 读取云端部署者验证码文件`);
+}
+
+async function initializeOwnerViaAgentSetup(baseUrl, tmpDir, options = {}) {
+  const username = options.username || 'admin';
+  const displayName = options.displayName || '评测管理员';
+  const deployerCode = await readDeployerCode(tmpDir);
+  const res = await fetch(`${baseUrl}/api/auth/bootstrap/agent-setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username,
+      displayName,
+      generatePassword: true,
+      deployerCode,
+      preferences: { enableNews: true, enableLearning: true },
+    }),
+  });
+  const body = await res.json().catch(() => null);
+  if (res.status !== 201 || body?.ok !== true) {
+    throw new Error(`agent-setup 初始化失败 status=${res.status} body=${truncateText(JSON.stringify(body), 300)}`);
+  }
+  if (body.createdBy !== 'agent' || body.passwordGenerated !== true) {
+    throw new Error('agent-setup 未按一次性助手流程生成初始密码');
+  }
+  const pwKey = Object.keys(body).find((k) => /^initial.?password$/i.test(k));
+  const ownerPassword = pwKey ? body[pwKey] : undefined;
+  if (typeof ownerPassword !== 'string' || ownerPassword.length < 16) {
+    throw new Error('agent-setup 响应缺少合规的一次性初始密码');
+  }
+  if ('sessionId' in body) {
+    throw new Error('agent-setup 响应不得暴露 sessionId');
+  }
+  if (typeof body.credentialsNote !== 'string' || body.credentialsNote.length === 0) {
+    throw new Error('agent-setup 响应缺少 credentialsNote');
+  }
+  const deployerFile = readdirSync(tmpDir).find((name) => name.endsWith('-deployer-code.txt'));
+  if (deployerFile) {
+    throw new Error('agent-setup 成功后部署者验证码文件应被删除');
+  }
+  const statusRes = await fetch(`${baseUrl}/api/auth/bootstrap-status`);
+  const statusBody = await statusRes.json().catch(() => null);
+  if (
+    statusRes.status !== 200 ||
+    statusBody?.needsBootstrap !== false ||
+    statusBody?.state !== 'initialized'
+  ) {
+    throw new Error(`agent-setup 后初始化状态未就绪 status=${statusRes.status}`);
+  }
+  return ownerPassword;
 }
 
 async function main() {
@@ -1058,6 +1113,48 @@ async function main() {
         await page.waitForTimeout(140);
       }
     }
+    const earlier = page.locator('[data-toggle-earlier="true"]');
+    if ((await earlier.count().catch(() => 0)) > 0) {
+      const expanded = await earlier.first().getAttribute('aria-expanded').catch(() => null);
+      if (expanded !== 'true') {
+        await earlier.first().click().catch(() => {});
+        await page.waitForTimeout(140);
+      }
+    }
+  }
+
+  async function waitForCompactReceipt(token, timeoutMs = 6000) {
+    const deadline = Date.now() + timeoutMs;
+    let lastText = '';
+    while (Date.now() < deadline) {
+      const receipt = page.locator('[data-compact-receipt="true"]');
+      if ((await receipt.count().catch(() => 0)) > 0) {
+        const visible = await receipt.first().isVisible().catch(() => false);
+        if (visible) {
+          lastText = ((await receipt.first().textContent().catch(() => '')) || '').trim();
+          if (lastText.includes('已生效') && lastText.includes(token)) {
+            return { visible: true, text: lastText };
+          }
+        }
+      }
+      await page.waitForTimeout(120);
+    }
+    return { visible: false, text: lastText };
+  }
+
+  async function setTurnAllowDirectApply(enabled, scenario = null) {
+    await ensureAssistantOpen();
+    const input = page.locator('.assistant-pane input[data-allow-direct-apply="true"]');
+    await input.waitFor({ state: 'visible', timeout: 6000 });
+    const checked = await input.isChecked();
+    if (checked !== enabled) {
+      await input.click();
+    }
+    const nowChecked = await input.isChecked();
+    if (scenario && nowChecked !== enabled) {
+      warn(scenario, `本轮允许直写目标=${enabled} 实际=${nowChecked}`);
+    }
+    return nowChecked;
   }
 
   async function waitToastContaining(needle, timeoutMs = 5000) {
@@ -1089,6 +1186,23 @@ async function main() {
     return normalized;
   }
 
+  async function waitForJobCompletion(jobId, deadline) {
+    let lastJob = null;
+    while (Date.now() < deadline) {
+      const jobRes = await api('GET', `/api/ai/jobs/${encodeURIComponent(jobId)}`);
+      if (jobRes.status === 200 && jobRes.json?.ok && jobRes.json.job) {
+        lastJob = jobRes.json.job;
+        if (lastJob.status === 'completed' || lastJob.status === 'failed' || lastJob.status === 'cancelled') {
+          return lastJob;
+        }
+      }
+      await sleep(120);
+    }
+    throw new Error(
+      `等待异步对话任务超时（jobId=${jobId}, lastStatus=${lastJob?.status || 'unknown'}）`
+    );
+  }
+
   async function sendChat(scenario, prompt, { timeoutMs = opts.timeoutMs } = {}) {
     await ensureAssistantOpen();
     const beforeAssistant = await page.locator('.chat-bubble.assistant').count();
@@ -1096,14 +1210,14 @@ async function main() {
     const textarea = page.locator('textarea[aria-label="向助手提问"]');
     await textarea.waitFor({ state: 'visible', timeout: 8000 });
     await textarea.fill(prompt);
+    const t0 = Date.now();
+    const deadline = t0 + timeoutMs;
     const respPromise = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && pathOf(res.url()) === '/api/ai/chat',
+      (res) => res.request().method() === 'POST' && pathOf(res.url()) === '/api/ai/jobs',
       { timeout: timeoutMs }
     );
-    const t0 = Date.now();
     await page.click('button.composer-send');
     const resp = await respPromise;
-    const responseMs = Date.now() - t0;
     let reqBody = null;
     try {
       reqBody = resp.request().postDataJSON();
@@ -1116,7 +1230,25 @@ async function main() {
     } catch {
       json = null;
     }
-    const status = resp.status();
+    let status = resp.status();
+    if (status === 202 && json?.jobId) {
+      const job = await waitForJobCompletion(json.jobId, deadline);
+      if (job.status === 'completed') {
+        status = 200;
+        json = { ok: true, ...(job.result || {}) };
+      } else if (job.status === 'failed') {
+        status = 502;
+        json = {
+          ok: false,
+          code: job.errorCode || 'ai_failed',
+          error: job.errorMessage || 'AI 响应失败',
+        };
+      } else {
+        status = 499;
+        json = { ok: false, code: 'cancelled', error: '请求已取消' };
+      }
+    }
+    const responseMs = Date.now() - t0;
     const ok = status === 200 && Boolean(json?.ok);
     if (ok) {
       await page
@@ -1397,7 +1529,10 @@ async function main() {
       );
     }
 
-    loginPassword = await readInitAdminPassword(state.tempDir);
+    loginPassword = await initializeOwnerViaAgentSetup(baseUrl, state.tempDir, {
+      username: 'admin',
+      displayName: '评测管理员',
+    });
     loginUsername = 'admin';
 
     mock = createMockRelay({ relayBaseUrl, token: relayToken });
@@ -1560,6 +1695,11 @@ async function main() {
         ((await page.locator('[data-settings-connected-agent]').textContent()) || '').trim();
       const assistantStatusText =
         ((await page.locator('.assistant-status-text').textContent()) || '').trim();
+      const aiInfo = await api('GET', '/api/settings/ai');
+      const expectedAgentDisplay = String(
+        aiInfo.json?.agentDisplayName || aiInfo.json?.connectedAgent?.agentDisplayName || ''
+      ).trim();
+      const connectedAgentOnline = Boolean(aiInfo.json?.online ?? aiInfo.json?.relayOnline);
       assertThat(
         s,
         'settings-status-pill-online',
@@ -1569,9 +1709,13 @@ async function main() {
       assertThat(
         s,
         'connected-agent-not-offline',
-        !connectedText.includes('未连接') &&
-          (/（[^）]+）/.test(connectedText) || connectedText.includes('已连接')),
-        connectedText
+        connectedAgentOnline &&
+          !connectedText.includes('未连接') &&
+          !connectedText.includes('待验证') &&
+          (expectedAgentDisplay
+            ? connectedText.includes(expectedAgentDisplay)
+            : connectedText.includes('已连接')),
+        `${connectedText} expected=${expectedAgentDisplay || 'n/a'}`
       );
       assertThat(
         s,
@@ -1580,8 +1724,8 @@ async function main() {
         assistantStatusText
       );
       s.metrics.connectedAgentText = connectedText;
+      s.metrics.expectedAgentDisplayName = expectedAgentDisplay;
 
-      const aiInfo = await api('GET', '/api/settings/ai');
       const effectiveModel = aiInfo.json?.effective?.chatModel || '';
       const effectiveReasoning = aiInfo.json?.effective?.chatReasoning || '';
       const modelSel = page.locator('select[aria-label="日常助手模型"]');
@@ -2224,27 +2368,9 @@ async function main() {
           `status=${confirmResp.status()} body=${truncateText(JSON.stringify(confirmJson), 300)}`
         );
 
-        const receipt = page.locator('[data-compact-receipt="true"]');
-        const receiptVisible = await receipt
-          .waitFor({ state: 'visible', timeout: 6000 })
-          .then(() => true)
-          .catch(() => false);
-        if (receiptVisible) {
-          await page
-            .waitForFunction(
-              (tok) => {
-                const el = document.querySelector('[data-compact-receipt="true"]');
-                return Boolean(el && (el.textContent || '').includes(tok));
-              },
-              titleToken,
-              { timeout: 4000 }
-            )
-            .catch(() => null);
-        }
-        let receiptText = '';
-        if (receiptVisible) {
-          receiptText = ((await receipt.textContent().catch(() => '')) || '').trim();
-        }
+        const receipt = await waitForCompactReceipt(titleToken, 6000);
+        const receiptVisible = receipt.visible;
+        const receiptText = receipt.text;
         await page.waitForTimeout(600);
         const syncPillVisible = await page
           .locator('.sync-update-pill')
@@ -2278,7 +2404,11 @@ async function main() {
         await screenshot(s, 'A4-suggestion-edit-confirm-undo.png');
 
         // Undo via compact receipt bar
-        const undoBtn = receipt.locator('button', { hasText: '撤销' }).first();
+        const undoBtn = page
+          .locator('[data-compact-receipt="true"]')
+          .filter({ hasText: titleToken })
+          .locator('button', { hasText: '撤销' })
+          .first();
         const undoP = page.waitForResponse(
           (r) => r.request().method() === 'POST' && pathOf(r.url()) === '/api/actions/inbox.undo',
           { timeout: 10000 }
@@ -2364,6 +2494,8 @@ async function main() {
         const onNow = await setDirectWriteViaUI(true, s);
         assertThat(s, 'a5-step2-direct-write-on', onNow === true, `checked=${onNow}`);
         await gotoView('今日聚焦', '.topbar-title');
+        const turnAllow2 = await setTurnAllowDirectApply(true, s);
+        assertThat(s, 'a5-step2-turn-allow-direct-apply-on', turnAllow2 === true, `checked=${turnAllow2}`);
         const step2Prompt = '请直接帮我创建任务：[EVAL-A5-2] 开直写自动落库测试';
         const step2 = await sendChat(s, step2Prompt);
         const step2Sugs = trackSuggestionsFromJson(step2.json);
@@ -2375,26 +2507,9 @@ async function main() {
           (appliedTaskId && tasksAfterStep2.find((t) => t.id === appliedTaskId)) ||
           tasksAfterStep2.find((t) => (t.title || '').includes('[EVAL-A5-2]'));
         if (createdTask?.id) state.evalEntities.tasks.add(createdTask.id);
-        const receipt = page.locator('[data-compact-receipt="true"]');
-        const receiptVisible = await receipt
-          .waitFor({ state: 'visible', timeout: 6000 })
-          .then(() => true)
-          .catch(() => false);
-        if (receiptVisible) {
-          await page
-            .waitForFunction(
-              () => {
-                const el = document.querySelector('[data-compact-receipt="true"]');
-                return Boolean(el && (el.textContent || '').includes('[EVAL-A5-2]'));
-              },
-              null,
-              { timeout: 4000 }
-            )
-            .catch(() => null);
-        }
-        const receiptText = receiptVisible
-          ? (((await receipt.textContent().catch(() => '')) || '').trim())
-          : '';
+        const receipt = await waitForCompactReceipt('[EVAL-A5-2]', 6000);
+        const receiptVisible = receipt.visible;
+        const receiptText = receipt.text;
         s.metrics.step2 = {
           status: step2.status,
           appliedReceipts: applied2.length,
@@ -2422,7 +2537,12 @@ async function main() {
             (r) => r.request().method() === 'POST' && pathOf(r.url()) === '/api/actions/inbox.undo',
             { timeout: 10000 }
           );
-          await receipt.locator('button', { hasText: '撤销' }).first().click();
+          await page
+            .locator('[data-compact-receipt="true"]')
+            .filter({ hasText: '[EVAL-A5-2]' })
+            .locator('button', { hasText: '撤销' })
+            .first()
+            .click();
           const undoResp = await undoP;
           const undoJson = await undoResp.json().catch(() => null);
           await page.waitForTimeout(450);
@@ -2444,6 +2564,8 @@ async function main() {
         }
 
         // Step 3: direct write still ON -> destructive delete must be intercepted into suggestions
+        const turnAllow3 = await setTurnAllowDirectApply(true, s);
+        assertThat(s, 'a5-step3-turn-allow-direct-apply-on', turnAllow3 === true, `checked=${turnAllow3}`);
         const a2TaskId = state.a2TaskId || null;
         const step3Prompt = '请直接删除任务 [EVAL-A2] 核对客户信创清单';
         const step3 = await sendChat(s, step3Prompt);
@@ -2967,10 +3089,15 @@ async function main() {
     await runScenario('A8', '外部 Agent 接入提示词与 B1 闸门', async (s) => {
       const expectedOrigin = new URL(baseUrl).origin;
       await gotoView('设置', '[data-settings-card="agent"]');
+      const promptDetails = page.locator('details.settings-prompt-details');
+      if (!(await promptDetails.evaluate((el) => Boolean(el.open)).catch(() => false))) {
+        await promptDetails.locator('summary').click();
+      }
+      const copyBtn = page.locator('[data-copy-agent-prompt="true"]');
+      await copyBtn.waitFor({ state: 'visible', timeout: 5000 });
       const promptPreview = (
         (await page.locator('.settings-prompt-preview').textContent()) || ''
       ).trim();
-      const copyBtn = page.locator('[data-copy-agent-prompt="true"]');
       await copyBtn.scrollIntoViewIfNeeded();
       await copyBtn.click();
       const toastOk = await page
