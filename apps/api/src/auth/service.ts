@@ -157,6 +157,45 @@ export function persistStandaloneOwnerBinding(db: DatabaseSync, userId: string):
 }
 
 /**
+ * Inserts the initial owner binding only when no binding row exists, preserving any existing
+ * binding (including its boundAt/updated_at). With requireUniqueActiveSuperAdmin, the insert is
+ * additionally gated atomically on there being exactly one active super_admin matching userId.
+ */
+export function insertStandaloneOwnerBindingIfAbsent(
+  db: DatabaseSync,
+  userId: string,
+  options: { requireUniqueActiveSuperAdmin?: boolean } = {}
+): boolean {
+  const ts = nowIso();
+  const requireUnique = options.requireUniqueActiveSuperAdmin === true;
+  const uniqueGuardSql = requireUnique
+    ? `
+       AND (SELECT COUNT(*) FROM users WHERE role = 'super_admin' AND status = 'active') = 1
+       AND EXISTS (
+         SELECT 1 FROM users WHERE id = ? AND role = 'super_admin' AND status = 'active'
+       )`
+    : '';
+  const params: string[] = [
+    userId,
+    STANDALONE_OWNER_BINDING_KEY,
+    JSON.stringify({ ownerUserId: userId, boundAt: ts }),
+    ts,
+    STANDALONE_OWNER_BINDING_KEY,
+  ];
+  if (requireUnique) params.push(userId);
+  const res = db
+    .prepare(
+      `INSERT INTO user_settings (user_id, setting_key, value_json, updated_at)
+       SELECT ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM user_settings WHERE setting_key = ?
+       )${uniqueGuardSql}`
+    )
+    .run(...params);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/**
  * Resolves the fixed standalone owner super_admin without drifting to another admin.
  * - If bound: returns bound active super_admin, or 'disabled' if missing/inactive/demoted.
  * - If unbound: auto-binds only when there is a single active super_admin; refuses to guess
@@ -213,7 +252,7 @@ export function resolveStandaloneOwner(
 
   const unique = activeAdmins[0]!;
   if (options.autoBindUnique !== false) {
-    persistStandaloneOwnerBinding(db, unique.id);
+    insertStandaloneOwnerBindingIfAbsent(db, unique.id, { requireUniqueActiveSuperAdmin: true });
   }
   return { status: 'bound', user: mapUserRowForEdition(unique, edition) };
 }
@@ -370,12 +409,7 @@ export function authenticatePasswordLogin(
     throw new DomainError(401, 'unauthorized', '用户名或密码不正确');
   }
   if (options?.confirmStandaloneOwnerBinding && row.role === 'super_admin') {
-    const existingBinding = db
-      .prepare('SELECT user_id FROM user_settings WHERE setting_key = ? LIMIT 1')
-      .get(STANDALONE_OWNER_BINDING_KEY) as { user_id: string } | undefined;
-    if (!existingBinding) {
-      persistStandaloneOwnerBinding(db, row.id);
-    }
+    insertStandaloneOwnerBindingIfAbsent(db, row.id);
   }
   // desktop_auth is granted only when a verified standalone desktop handshake, valid password,
   // and bound standalone owner identity all hold (never derived from UA or cloud mode).

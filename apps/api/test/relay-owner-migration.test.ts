@@ -10,6 +10,7 @@ import { startServer } from '../src/index.js';
 import {
   STANDALONE_OWNER_BINDING_KEY,
   createUser,
+  resolveStandaloneOwner,
 } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
 import { migrateV2ToV3 } from '../src/db/migrate-v2-to-v3.js';
@@ -317,5 +318,142 @@ test('existing migrated DB with unbound sole super_admin backfills owner binding
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+type OwnerBindingSnapshot = {
+  userId: string;
+  ownerUserId: string;
+  boundAt: string;
+  valueJson: string;
+  updatedAt: string;
+};
+
+function readOwnerBindingSnapshot(db: ReturnType<typeof openDatabase>): OwnerBindingSnapshot[] {
+  const rows = db
+    .prepare('SELECT user_id, value_json, updated_at FROM user_settings WHERE setting_key = ?')
+    .all(STANDALONE_OWNER_BINDING_KEY) as Array<{
+    user_id: string;
+    value_json: string;
+    updated_at: string;
+  }>;
+  return rows.map((r) => {
+    const parsed = JSON.parse(r.value_json) as { ownerUserId?: unknown; boundAt?: unknown };
+    return {
+      userId: r.user_id,
+      ownerUserId: String(parsed.ownerUserId),
+      boundAt: String(parsed.boundAt),
+      valueJson: r.value_json,
+      updatedAt: r.updated_at,
+    };
+  });
+}
+
+test('same V2 source migrated repeatedly preserves owner_binding userId, boundAt and updated_at verbatim', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-v3-migrate-binding-idem-'));
+  try {
+    const sourceDbPath = makeV2Source(dir);
+    const targetDbPath = join(dir, 'idempotent-target.sqlite');
+    const r1 = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(r1.ok, true);
+
+    const db1 = openDatabase(targetDbPath, { initSchema: false });
+    const firstSnapshot = readOwnerBindingSnapshot(db1);
+    db1.close();
+    assert.equal(firstSnapshot.length, 1);
+    assert.equal(firstSnapshot[0]?.userId, 'usr_super_admin_01');
+    assert.equal(firstSnapshot[0]?.ownerUserId, 'usr_super_admin_01');
+    assert.ok(firstSnapshot[0]?.boundAt);
+    assert.ok(firstSnapshot[0]?.updatedAt);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const r2 = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(r2.ok, true);
+
+    const db2 = openDatabase(targetDbPath, { initSchema: false });
+    const secondSnapshot = readOwnerBindingSnapshot(db2);
+    // Add a local-only task so the next migration fails task count reconciliation.
+    db2
+      .prepare('INSERT INTO tasks (id, owner_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('t_local_extra_after_migrate', r1.ownerUserId, '本地额外任务', new Date().toISOString(), new Date().toISOString());
+    db2.close();
+    assert.deepEqual(secondSnapshot, firstSnapshot);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const r3 = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(r3.ok, false, 'extra local task must trigger reconciliation mismatch');
+    assert.ok(r3.mismatches.some((m) => m.includes('tasks')));
+
+    const db3 = openDatabase(targetDbPath, { readOnly: true });
+    const afterFailedRun = readOwnerBindingSnapshot(db3);
+    db3.close();
+    assert.deepEqual(afterFailedRun, firstSnapshot);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('auto owner backfill never creates admin on empty DB and never binds disabled, ambiguous or ordinary users', () => {
+  const db = openDatabase(':memory:', { initSchema: true });
+  try {
+    assert.equal(resolveStandaloneOwner(db, { autoBindUnique: true }).status, 'none');
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n, 0);
+    assert.deepEqual(readOwnerBindingSnapshot(db), []);
+
+    createUser(db, { username: 'only-member', password: MEMBER_PW, role: 'member' });
+    assert.equal(resolveStandaloneOwner(db, { autoBindUnique: true }).status, 'none');
+    assert.deepEqual(readOwnerBindingSnapshot(db), []);
+
+    const disabledAdmin = createUser(db, {
+      username: 'disabled-super',
+      password: SECOND_ADMIN_PW,
+      role: 'super_admin',
+    });
+    db.exec('DROP TRIGGER IF EXISTS trg_protect_last_super_admin_update');
+    db.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(disabledAdmin.id);
+    assert.equal(resolveStandaloneOwner(db, { autoBindUnique: true }).status, 'none');
+    assert.deepEqual(readOwnerBindingSnapshot(db), []);
+
+    const activeA = createUser(db, {
+      username: 'active-super-a',
+      password: SECOND_ADMIN_PW,
+      role: 'super_admin',
+    });
+    const activeB = createUser(db, {
+      username: 'active-super-b',
+      password: SECOND_ADMIN_PW,
+      role: 'super_admin',
+    });
+    assert.equal(resolveStandaloneOwner(db, { autoBindUnique: true }).status, 'ambiguous');
+    assert.deepEqual(readOwnerBindingSnapshot(db), []);
+
+    db.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(activeB.id);
+    const first = resolveStandaloneOwner(db, { autoBindUnique: true });
+    assert.equal(first.status, 'bound');
+    if (first.status === 'bound') assert.equal(first.user.id, activeA.id);
+    const firstRows = readOwnerBindingSnapshot(db);
+    assert.equal(firstRows.length, 1);
+    assert.equal(firstRows[0]?.userId, activeA.id);
+
+    const second = resolveStandaloneOwner(db, { autoBindUnique: true });
+    assert.equal(second.status, 'bound');
+    assert.deepEqual(readOwnerBindingSnapshot(db), firstRows);
+  } finally {
+    db.close();
   }
 });
