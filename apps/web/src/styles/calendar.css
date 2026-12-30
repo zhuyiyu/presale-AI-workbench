@@ -744,13 +744,18 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: var(--radius-sm);
   color: var(--ink-muted);
   opacity: 0.45;
   cursor: grab;
   transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.cal-time-block.slot-span-2 .cal-time-block-head {
+  line-height: 1;
+  align-items: flex-start;
 }
 
 .cal-drag-handle:active {
