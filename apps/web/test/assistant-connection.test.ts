@@ -145,16 +145,18 @@ test('SettingsView saves draft before testing local agent, refreshes AI status, 
 
   const testFnStart = settingsSrc.indexOf('const handleTestLocalAgent = async () =>');
   assert.ok(testFnStart > -1, 'handleTestLocalAgent should exist');
-  const testFnSlice = settingsSrc.slice(testFnStart, testFnStart + 3200);
+  const testFnSlice = settingsSrc.slice(testFnStart, settingsSrc.indexOf('const handleOpenAssistantTestChat =', testFnStart));
 
   const saveIdx = testFnSlice.indexOf('await saveLocalAgentConfig(');
   const testCallIdx = testFnSlice.indexOf("'/api/settings/local-agent/test'");
-  const refreshIdx = testFnSlice.indexOf('await refreshAi({ preserveOnError: true })');
+  const refreshIdx = testFnSlice.indexOf('await readbackAiChannel({');
 
   assert.ok(saveIdx > -1, 'handleTestLocalAgent should save draft when dirty');
   assert.ok(testCallIdx > -1, 'handleTestLocalAgent should call local-agent/test');
   assert.ok(saveIdx < testCallIdx, 'saveLocalAgentConfig must run BEFORE local-agent/test so verifiedByUser is preserved');
-  assert.ok(refreshIdx > testCallIdx, 'refreshAi must run AFTER local-agent/test succeeds');
+  assert.ok(refreshIdx > testCallIdx, 'unified readbackAiChannel must run AFTER local-agent/test (incl. failures)');
+  assert.ok(settingsSrc.includes('const aiOnline = aiConnection.online;'));
+  assert.equal(settingsSrc.includes('setLocalAgentTestResult'), false);
   assert.ok(settingsSrc.includes('data-open-assistant-test-chat="true"'), 'SettingsView should offer right-sidebar test chat CTA');
   assert.ok(settingsSrc.includes('data-local-bridge-allowed="false"'), 'SettingsView should show cloud explanation when local bridge is disallowed');
 });
@@ -166,7 +168,8 @@ test('account switch clears full aiChannel snapshot and rejects old-account resp
   const clearBody = storeSrc.slice(start, storeSrc.indexOf('}, [setActiveView]);', start));
   assert.ok(clearBody.includes('setAiChannel(DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT)'));
   assert.ok(clearBody.includes('aiChannelGuardRef.current.resetAccount()'));
-  assert.ok(storeSrc.includes('if (!isAiStatusRequestCurrent(ticket))'));
+  assert.ok(storeSrc.includes('const readbackAiChannel = useCallback('));
+  assert.ok(storeSrc.includes('aiChannelGuardRef.current.isSessionCurrent(account, ticket)'));
 
   const guard = createAiChannelGuard();
   const oldAccount = { generation: 1, userId: 'alice' };
@@ -275,7 +278,7 @@ test('502 failure reads back status and success only when current online and ver
   const base: Input = {
     sessionCurrent: true,
     testOk: true,
-    refreshResult: 'ok',
+    refreshResult: 'applied',
     channel: { online: true, localVerified: true },
     latencyMs: 15.4,
   };
@@ -291,6 +294,10 @@ test('502 failure reads back status and success only when current online and ver
   const refreshFailed = resolve({ refreshResult: 'failed' });
   assert.equal(refreshFailed.kind === 'result' && refreshFailed.ok, false);
   assert.deepEqual(resolve({ refreshResult: 'stale' }), { kind: 'discard' });
+  assert.deepEqual(
+    resolve({ sessionCurrent: true, testOk: false, testError: 'HTTP 502', refreshResult: 'stale' }),
+    { kind: 'discard' }
+  );
   for (const channel of [
     { online: true, localVerified: false },
     { online: false, localVerified: true },
@@ -306,10 +313,9 @@ test('502 failure reads back status and success only when current online and ver
   const start = settingsSrc.indexOf('const handleTestLocalAgent = async () =>');
   const slice = settingsSrc.slice(start, settingsSrc.indexOf('const handleOpenAssistantTestChat =', start));
   assert.ok(
-    slice.indexOf('const refreshResult = await refreshAi({ preserveOnError: true });') >
-      slice.indexOf("'/api/settings/local-agent/test'")
+    slice.indexOf('await readbackAiChannel({') > slice.indexOf("'/api/settings/local-agent/test'")
   );
-  assert.ok(slice.includes('isAiSessionCurrent()'));
+  assert.ok(slice.includes('isTestCurrent()'));
 });
 
 test('AssistantPanel verify/recheck discard stale results and only toast when verified online', () => {
@@ -324,6 +330,10 @@ test('AssistantPanel verify/recheck discard stale results and only toast when ve
   assert.deepEqual(verify({ sessionCurrent: false }), { kind: 'discard' });
   assert.deepEqual(verify({}), { kind: 'toast', message: '本机助手已验证并连通' });
   assert.deepEqual(verify({ refreshOutcome: 'stale' }), { kind: 'discard' });
+  assert.deepEqual(
+    verify({ sessionCurrent: true, testOk: false, testError: 'HTTP 502', refreshOutcome: 'stale' }),
+    { kind: 'discard' }
+  );
   for (const patch of [
     { refreshOutcome: 'failed' as const },
     { channel: { online: true, localVerified: false } },
@@ -356,7 +366,7 @@ test('reconnect refreshes channel status and historical chat still exposes a rec
     storeSrc.indexOf('const onPing =')
   );
   assert.ok(onConnected.includes('resolveSseConnectEffects(isReconnect)'));
-  assert.ok(onConnected.includes('void refreshAiStatus()'));
+  assert.ok(onConnected.includes('readbackAiChannel({ affectedSource: \'active\' })'));
 
   const panelSrc = readFileSync(ASSISTANT_PANEL_PATH, 'utf8');
   const reconnectStart = panelSrc.indexOf("if (type === 'sse.reconnected')");
@@ -364,7 +374,8 @@ test('reconnect refreshes channel status and historical chat still exposes a rec
     reconnectStart,
     panelSrc.indexOf('const jobId = String(d.jobId', reconnectStart)
   );
-  assert.ok(panelReconnect.includes('recovery.reconnect()') && panelReconnect.includes('void refreshAiStatus()'));
+  assert.ok(panelReconnect.includes('recovery.reconnect()'));
+  assert.equal(panelReconnect.includes('readbackAiChannel('), false);
 
   const offlineCloud = resolveAssistantConnectionPresentation({
     chatEnabled: true,

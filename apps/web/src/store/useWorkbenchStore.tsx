@@ -32,9 +32,15 @@ import {
   createAiChannelGuard,
   DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT,
   mergeAssistantChannelSnapshot,
+  resolveAiConnectionView,
+  resolveReadbackFailureSnapshot,
   resolveSseConnectEffects,
+  type AiChannelReadbackOptions,
+  type AiChannelReceipt,
+  type AiChannelReceiptInput,
   type AiChannelRequestTicket,
   type AiChannelSession,
+  type AiConnectionView,
   type AiStatusRefreshResult,
   type AssistantChannelSnapshot,
   type AssistantChannelSnapshotPatch,
@@ -355,6 +361,8 @@ interface WorkbenchContextValue {
   tokens: ApiTokenView[];
   channelOnline: boolean;
   aiChannel: AssistantChannelSnapshot;
+  aiConnection: AiConnectionView;
+  aiConfigVersion: number;
   connectedAgent: ConnectedAgentInfo | null;
   healthMeta: WorkspaceHealthMeta | null;
   models: ModelCatalogItem[];
@@ -367,12 +375,18 @@ interface WorkbenchContextValue {
   refreshAll: () => Promise<void>;
   refreshActor: (opts?: { rethrow?: boolean }) => Promise<void>;
   refreshAiStatus: (opts?: { rethrow?: boolean }) => Promise<AiStatusRefreshResult>;
+  readbackAiChannel: (opts?: AiChannelReadbackOptions) => Promise<AiStatusRefreshResult>;
+  commitAiReceipt: (
+    input: AiChannelReceiptInput,
+    expected?: AiChannelSession | AiChannelRequestTicket
+  ) => boolean;
+  clearAiReceipt: () => void;
   accountGeneration: number;
   getAccountSession: () => { generation: number; userId: string | null };
   getAiChannelSnapshot: () => AssistantChannelSnapshot;
   getAiChannelSession: () => AiChannelSession;
   isAiChannelSessionCurrent: (session: AiChannelSession) => boolean;
-  markAiConfigChanged: () => void;
+  markAiConfigChanged: () => AiChannelSession;
   beginAiStatusRequest: () => AiChannelRequestTicket;
   isAiStatusRequestCurrent: (ticket: AiChannelRequestTicket) => boolean;
   applyAiSnapshot: (
@@ -543,10 +557,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [voiceStatus, setVoiceStatus] = useState<VoiceSttPublicView>(DEFAULT_VOICE_STATUS);
   const [tokens, setTokens] = useState<ApiTokenView[]>([]);
-  const [channelOnline, setChannelOnline] = useState(false);
   const [aiChannel, setAiChannel] = useState<AssistantChannelSnapshot>(
     DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT
   );
+  const [aiReceipt, setAiReceipt] = useState<AiChannelReceipt | null>(null);
+  const [aiConfigVersion, setAiConfigVersion] = useState(0);
   const [connectedAgent, setConnectedAgent] = useState<ConnectedAgentInfo | null>(null);
   const [healthMeta, setHealthMeta] = useState<WorkspaceHealthMeta | null>(null);
   const [models, setModels] = useState<ModelCatalogItem[]>([]);
@@ -580,6 +595,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const actorUserIdRef = useRef<string | null>(null);
   const aiChannelGuardRef = useRef(createAiChannelGuard());
   const aiChannelRef = useRef<AssistantChannelSnapshot>(DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT);
+  const aiReceiptRef = useRef<AiChannelReceipt | null>(null);
   const currentAiAccount = useCallback(
     () => ({ generation: accountGenerationRef.current, userId: actorUserIdRef.current }),
     []
@@ -587,7 +603,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const commitAiChannel = useCallback((next: AssistantChannelSnapshot) => {
     aiChannelRef.current = next;
     setAiChannel(next);
-    setChannelOnline(Boolean(next.online));
   }, []);
   const getAiChannelSnapshot = useCallback(() => aiChannelRef.current, []);
   const getAiChannelSession = useCallback(
@@ -599,9 +614,45 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       aiChannelGuardRef.current.isSessionCurrent(currentAiAccount(), session),
     [currentAiAccount]
   );
-  const markAiConfigChanged = useCallback(() => {
-    aiChannelGuardRef.current.bumpConfigVersion();
+  const commitAiReceipt = useCallback(
+    (input: AiChannelReceiptInput, expected?: AiChannelSession | AiChannelRequestTicket): boolean => {
+      const account = currentAiAccount();
+      if (expected) {
+        if (!aiChannelGuardRef.current.isSessionCurrent(account, expected)) return false;
+        if ('requestOrder' in expected && !aiChannelGuardRef.current.isRequestCurrent(account, expected)) {
+          return false;
+        }
+      }
+      const session = aiChannelGuardRef.current.captureSession(account);
+      const receipt: AiChannelReceipt = {
+        ...input,
+        generation: session.generation,
+        userId: session.userId,
+        configVersion: session.configVersion,
+        requestOrder: aiChannelGuardRef.current.currentRequestOrder(),
+      };
+      aiReceiptRef.current = receipt;
+      setAiReceipt(receipt);
+      return true;
+    },
+    [currentAiAccount]
+  );
+  const clearAiReceipt = useCallback(() => {
+    aiReceiptRef.current = null;
+    setAiReceipt(null);
   }, []);
+  const markAiConfigChanged = useCallback((): AiChannelSession => {
+    aiChannelGuardRef.current.bumpConfigVersion();
+    aiReceiptRef.current = null;
+    setAiReceipt(null);
+    setAiConfigVersion((v) => v + 1);
+    return aiChannelGuardRef.current.captureSession(currentAiAccount());
+  }, [currentAiAccount]);
+  const aiConnection = useMemo<AiConnectionView>(
+    () => resolveAiConnectionView(aiChannel, aiReceipt, getAiChannelSession()),
+    [aiChannel, aiReceipt, aiConfigVersion, accountGeneration, actor?.userId, getAiChannelSession]
+  );
+  const channelOnline = aiConnection.online;
   const beginAiStatusRequest = useCallback(
     () => aiChannelGuardRef.current.beginRequest(currentAiAccount()),
     [currentAiAccount]
@@ -816,9 +867,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [refreshSlice]
   );
 
-  const refreshAiStatus = useCallback(async (opts?: { rethrow?: boolean }): Promise<AiStatusRefreshResult> => {
-    const ticket = beginAiStatusRequest();
+  const readbackAiChannel = useCallback(async (opts?: AiChannelReadbackOptions): Promise<AiStatusRefreshResult> => {
+    const accountAtStart = currentAiAccount();
+    if (
+      opts?.expectedSession &&
+      !aiChannelGuardRef.current.isSessionCurrent(accountAtStart, opts.expectedSession)
+    ) {
+      return { outcome: 'stale', channel: aiChannelRef.current };
+    }
+    const ticket = aiChannelGuardRef.current.beginRequest(accountAtStart);
     const signal = accountAbortRef.current.signal;
+    const isTicketLive = () => {
+      const account = currentAiAccount();
+      return (
+        aiChannelGuardRef.current.isSessionCurrent(account, ticket) &&
+        aiChannelGuardRef.current.isRequestCurrent(account, ticket)
+      );
+    };
     try {
       const aiRes = await apiFetch<{
         source?: AiChannelSource;
@@ -832,42 +897,54 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
         connectedAgent?: ConnectedAgentInfo | null;
       }>('/api/ai/models', { signal });
-      if (!isAiStatusRequestCurrent(ticket)) {
-        return { outcome: 'stale', channel: aiChannelRef.current };
+      if (!isTicketLive()) {
+        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
       }
-      const nextChannel = mergeAssistantChannelSnapshot(aiChannelRef.current, {
+      const prev = aiChannelRef.current;
+      const nextChannel = mergeAssistantChannelSnapshot(prev, {
         source: aiRes.source,
         configured:
           aiRes.configured !== undefined ? Boolean(aiRes.configured) : Boolean(aiRes.online),
         online: Boolean(aiRes.online),
         localVerified:
-          aiRes.localVerified !== undefined
-            ? Boolean(aiRes.localVerified)
-            : aiChannelRef.current.localVerified,
+          aiRes.localVerified !== undefined ? Boolean(aiRes.localVerified) : prev.localVerified,
         deploymentMode: aiRes.deploymentMode,
         localBridgeAllowed:
-          aiRes.localBridgeAllowed !== undefined
-            ? Boolean(aiRes.localBridgeAllowed)
-            : aiChannelRef.current.localBridgeAllowed,
+          aiRes.localBridgeAllowed !== undefined ? Boolean(aiRes.localBridgeAllowed) : prev.localBridgeAllowed,
         localCliAllowed:
-          aiRes.localCliAllowed !== undefined
-            ? Boolean(aiRes.localCliAllowed)
-            : aiChannelRef.current.localCliAllowed,
+          aiRes.localCliAllowed !== undefined ? Boolean(aiRes.localCliAllowed) : prev.localCliAllowed,
         agentDisplayName: aiRes.agentDisplayName,
+        unconfirmed: false,
       });
       commitAiChannel(nextChannel);
+      clearAiReceipt();
       setConnectedAgent(aiRes.connectedAgent ?? null);
       setModels(aiRes.catalog?.models ?? []);
       setDefaultModel(aiRes.catalog?.defaultModel ?? '');
-      return { outcome: 'applied', channel: nextChannel };
+      return { outcome: 'applied', channel: nextChannel, ticket };
     } catch (err) {
-      if (!isAiStatusRequestCurrent(ticket)) {
-        return { outcome: 'stale', channel: aiChannelRef.current };
+      if (!isTicketLive()) {
+        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
       }
+      const nextChannel =
+        opts?.markUnconfirmedOnFailure === false
+          ? aiChannelRef.current
+          : resolveReadbackFailureSnapshot(aiChannelRef.current, opts?.affectedSource ?? 'active');
+      if (!isTicketLive()) {
+        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
+      }
+      if (nextChannel !== aiChannelRef.current) commitAiChannel(nextChannel);
+      clearAiReceipt();
       if (opts?.rethrow) throw err;
-      return { outcome: 'failed', channel: aiChannelRef.current, error: err };
+      return { outcome: 'failed', channel: nextChannel, error: err, ticket };
     }
-  }, [beginAiStatusRequest, commitAiChannel, isAiStatusRequestCurrent]);
+  }, [clearAiReceipt, commitAiChannel, currentAiAccount]);
+
+  const refreshAiStatus = useCallback(
+    async (opts?: { rethrow?: boolean }): Promise<AiStatusRefreshResult> =>
+      readbackAiChannel({ affectedSource: 'active', rethrow: opts?.rethrow }),
+    [readbackAiChannel]
+  );
 
   const refreshAll = useCallback(async () => {
     const gen = accountGenerationRef.current;
@@ -905,6 +982,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         localBridgeAllowed: Boolean(boot.aiStatus?.localBridgeAllowed),
         localCliAllowed: Boolean(boot.aiStatus?.localCliAllowed),
         agentDisplayName: boot.aiStatus?.agentDisplayName || '个人 Agent',
+        unconfirmed: false,
       };
       commitAiChannel(nextAiChannel);
       setConnectedAgent(boot.aiStatus?.connectedAgent ?? null);
@@ -1010,7 +1088,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     aiChannelGuardRef.current.resetAccount();
     aiChannelRef.current = DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT;
     setAiChannel(DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT);
-    setChannelOnline(false);
+    aiReceiptRef.current = null;
+    setAiReceipt(null);
+    setAiConfigVersion((v) => v + 1);
     setModels([]);
     setDefaultModel('');
     setSettings({});
@@ -1310,9 +1390,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSseStatus('connected');
       resetWatchdog();
       const reconnectEffects = resolveSseConnectEffects(isReconnect);
-      // An active AssistantPanel refreshes on sse.reconnected; refresh here when no subscriber is mounted.
-      if (reconnectEffects.refreshAiChannel && aiJobListenersRef.current.size === 0) {
-        void refreshAiStatus();
+      if (reconnectEffects.refreshAiChannel) {
+        void readbackAiChannel({ affectedSource: 'active' });
       }
       // Notify AI job subscribers only on reconnect so cold start doesn't duplicate /api/ai/jobs/active.
       if (reconnectEffects.notifyJobRecovery) {
@@ -1519,7 +1598,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         activeEs = null;
       }
     };
-  }, [actor, refreshAiStatus, refreshAll, refreshSlice, showToast]);
+  }, [actor, readbackAiChannel, refreshAll, refreshSlice, showToast]);
 
   const makeCoordinator = useCallback(
     () =>
@@ -1560,11 +1639,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     ): boolean => {
       if (expected) {
         const account = currentAiAccount();
-        const valid =
-          'requestOrder' in expected
-            ? aiChannelGuardRef.current.isRequestCurrent(account, expected)
-            : aiChannelGuardRef.current.isSessionCurrent(account, expected);
-        if (!valid) return false;
+        if (!aiChannelGuardRef.current.isSessionCurrent(account, expected)) return false;
+        if (
+          'requestOrder' in expected &&
+          !aiChannelGuardRef.current.isRequestCurrent(account, expected)
+        ) {
+          return false;
+        }
       }
       const nextChannel = mergeAssistantChannelSnapshot(aiChannelRef.current, snap);
       commitAiChannel(nextChannel);
@@ -1948,6 +2029,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       tokens,
       channelOnline,
       aiChannel,
+      aiConnection,
+      aiConfigVersion,
       connectedAgent,
       healthMeta,
       models,
@@ -1958,6 +2041,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       refreshAll,
       refreshActor,
       refreshAiStatus,
+      readbackAiChannel,
+      commitAiReceipt,
+      clearAiReceipt,
       accountGeneration,
       getAccountSession,
       getAiChannelSnapshot,
@@ -2053,6 +2139,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       tokens,
       channelOnline,
       aiChannel,
+      aiConnection,
+      aiConfigVersion,
       connectedAgent,
       healthMeta,
       models,
@@ -2063,6 +2151,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       refreshAll,
       refreshActor,
       refreshAiStatus,
+      readbackAiChannel,
+      commitAiReceipt,
+      clearAiReceipt,
       accountGeneration,
       getAccountSession,
       getAiChannelSnapshot,

@@ -225,6 +225,27 @@ test('runLocalAgentProgramAction reports refresh failure after pick/clear and ig
     async () => 'stale'
   );
   assert.equal(stale.error, '');
+  let staleRefreshes = 0;
+  const staleBeforeRefresh = await runLocalAgentProgramAction(
+    async () => ({ completed: true }),
+    async () => {
+      staleRefreshes += 1;
+      return 'ok' as const;
+    },
+    () => false
+  );
+  assert.deepEqual(staleBeforeRefresh, { error: '', stale: true });
+  assert.equal(staleRefreshes, 0, 'stale program callback must not issue GET refresh on new account');
+  let currentFlag = true;
+  const staleDuringRefresh = await runLocalAgentProgramAction(
+    async () => ({ completed: true }),
+    async () => {
+      currentFlag = false;
+      return 'failed' as const;
+    },
+    () => currentFlag
+  );
+  assert.deepEqual(staleDuringRefresh, { error: '', stale: true }, 'stale callback must drop refresh error');
 });
 
 test('empty string local pairing record returns format error without credential', async () => {

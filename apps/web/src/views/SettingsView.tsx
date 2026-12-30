@@ -10,6 +10,8 @@ import {
 import {
   ASSISTANT_TEST_QUESTION,
   resolveLocalAgentTestResolution,
+  resolveReadbackFailureSnapshot,
+  type AiChannelSession,
 } from '../lib/assistant-connection';
 import { IosSwitch } from '../components/IosSwitch';
 import {
@@ -799,8 +801,7 @@ export function SettingsView() {
     voiceStatus,
     updateVoiceStatus,
     tokens,
-    channelOnline,
-    aiChannel,
+    aiConnection,
     connectedAgent: storeConnectedAgent,
     setAssistantOpen,
     setAssistantDraftPrefill,
@@ -808,7 +809,9 @@ export function SettingsView() {
     defaultModel,
     runAction,
     refreshAll,
-    refreshAiStatus,
+    readbackAiChannel,
+    commitAiReceipt,
+    clearAiReceipt,
     accountGeneration,
     getAccountSession,
     getAiChannelSnapshot,
@@ -1049,11 +1052,12 @@ export function SettingsView() {
   const [localProgramBusy, setLocalProgramBusy] = useState(false);
   const [localProgramError, setLocalProgramError] = useState('');
   const [localAgentTesting, setLocalAgentTesting] = useState(false);
-  const [localAgentTestResult, setLocalAgentTestResult] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
+  const localAgentTestingRef = useRef(false);
   const localAgentSaveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const localAgentSaveSeqRef = useRef(0);
+  const localAgentTestSeqRef = useRef(0);
+  const localProgramOpSeqRef = useRef(0);
+  const aiRefreshSeqRef = useRef(0);
 
   const settingsLocalAgent =
     settings.local_agent_config && typeof settings.local_agent_config === 'object'
@@ -1142,67 +1146,75 @@ export function SettingsView() {
       return applied ? 'ok' : 'stale';
     } catch {
       if (!isAiStatusRequestCurrent(request)) return 'stale';
-      if (opts?.preserveOnError) return 'failed';
-      setAiRemote({
-        online: false,
-        relayOnline: false,
-        configured: false,
-        source: 'none',
-        connectedAgent: null,
-        agentDisplayName: '个人 Agent',
-      });
-      applyAiSnapshot(
-        {
-          online: false,
-          connectedAgent: null,
-          catalog: { defaultModel: '', models: [] },
-        },
-        request
-      );
+      if (!opts?.preserveOnError) {
+        const failedSnap = resolveReadbackFailureSnapshot(getAiChannelSnapshot(), 'active');
+        applyAiSnapshot(
+          {
+            online: failedSnap.online,
+            localVerified: failedSnap.localVerified,
+            unconfirmed: failedSnap.unconfirmed,
+            connectedAgent: failedSnap.source === 'remote' ? undefined : null,
+          },
+          request
+        );
+        if (!(failedSnap.source === 'remote' && failedSnap.online)) {
+          setAiRemote((prev) => ({ ...prev, online: false, relayOnline: false }));
+        }
+      }
       return 'failed';
     } finally {
-      const cur = getAccountSession();
-      if (cur.generation === request.generation && cur.userId === request.userId) {
-        setAiLoaded(true);
-      }
+      if (isAiStatusRequestCurrent(request)) setAiLoaded(true);
     }
-  }, [applyAiSnapshot, beginAiStatusRequest, getAccountSession, isAiStatusRequestCurrent]);
+  }, [applyAiSnapshot, beginAiStatusRequest, getAiChannelSnapshot, isAiStatusRequestCurrent]);
 
   useEffect(() => {
     setRevealedToken('');
     setAgentAudit([]);
     setAiLoaded(false);
-    setLocalAgentTestResult(null);
     setLocalAgentTokenDraft('');
+    localProgramOpSeqRef.current += 1;
+    localAgentTestSeqRef.current += 1;
+    localAgentSaveSeqRef.current += 1;
+    aiRefreshSeqRef.current += 1;
+    localAgentTestingRef.current = false;
+    setLocalProgramBusy(false);
+    setLocalProgramError('');
+    setLocalAgentTesting(false);
+    setLocalAgentSaving(false);
+    setAiRefreshing(false);
     void loadAiSettings();
   }, [accountGeneration, actor?.userId, loadAiSettings]);
 
-  const refreshAi = useCallback(async (opts?: { preserveOnError?: boolean }): Promise<SettingsRefreshResult> => {
-    return loadAiSettings(opts);
-  }, [loadAiSettings]);
-
   const handleLocalProgramAction = useCallback(
     (action: () => Promise<{ completed: true } | { completed: false; error?: string }>) => {
-      const session = getAccountSession();
+      let activeSession = getAiChannelSession();
+      const opSeq = ++localProgramOpSeqRef.current;
+      const isOpCurrent = () =>
+        localProgramOpSeqRef.current === opSeq && isAiChannelSessionCurrent(activeSession);
       setLocalProgramError('');
       setLocalProgramBusy(true);
+      clearAiReceipt();
       void runLocalAgentProgramAction(
+        action,
         async () => {
-          const out = await action();
-          if (out.completed) markAiConfigChanged();
-          return out;
+          if (!isOpCurrent()) return 'stale';
+          activeSession = markAiConfigChanged();
+          const res = await readbackAiChannel({
+            affectedSource: 'local',
+            expectedSession: activeSession,
+          });
+          return res.outcome === 'applied' ? ('ok' as const) : res.outcome;
         },
-        () => refreshAi({ preserveOnError: true })
+        isOpCurrent
       )
         .then((out) => {
-          const cur = getAccountSession();
-          if (cur.generation === session.generation && cur.userId === session.userId && out.error) {
-            setLocalProgramError(out.error);
-          }
+          if (!out.stale && out.error && isOpCurrent()) setLocalProgramError(out.error);
         })
-        .finally(() => setLocalProgramBusy(false));
+        .finally(() => {
+          if (isOpCurrent()) setLocalProgramBusy(false);
+        });
     },
-    [getAccountSession, markAiConfigChanged, refreshAi]
+    [clearAiReceipt, isAiChannelSessionCurrent, markAiConfigChanged, readbackAiChannel]
   );
 
   useEffect(() => {
@@ -1382,7 +1394,8 @@ export function SettingsView() {
       localToken?: string;
       clearLocalToken?: boolean;
     },
-    toastMessage = '本机 Agent 设置已自动保存'
+    toastMessage = '本机 Agent 设置已自动保存',
+    opts?: { fromTest?: boolean }
   ): Promise<boolean> => {
     const value = buildLocalAgentSavePayload({
       mode: patch.mode ?? localAgentMode,
@@ -1393,15 +1406,24 @@ export function SettingsView() {
       clearLocalToken: patch.clearLocalToken,
     });
 
-    const saveSession = getAccountSession();
-    const isSaveSessionCurrent = () => {
+    if (!opts?.fromTest) {
+      localAgentTestSeqRef.current += 1;
+      localAgentTestingRef.current = false;
+      setLocalAgentTesting(false);
+      localProgramOpSeqRef.current += 1;
+      setLocalProgramBusy(false);
+    }
+    const saveSession = markAiConfigChanged();
+    const saveSeq = ++localAgentSaveSeqRef.current;
+    const isSaveAccountCurrent = () => {
       const cur = getAccountSession();
       return cur.generation === saveSession.generation && cur.userId === saveSession.userId;
     };
+    const isLatestSave = () => isSaveAccountCurrent() && localAgentSaveSeqRef.current === saveSeq;
     const task = localAgentSaveChainRef.current
       .catch(() => undefined)
       .then(async (): Promise<boolean> => {
-        if (!isSaveSessionCurrent()) return false;
+        if (!isSaveAccountCurrent()) return false;
         setLocalAgentSaving(true);
         try {
           await runAction(
@@ -1409,8 +1431,18 @@ export function SettingsView() {
             { key: 'local_agent_config', value },
             { toastMessage }
           );
-          if (!isSaveSessionCurrent()) return false;
-          markAiConfigChanged();
+          if (!isLatestSave()) return false;
+          if (!opts?.fromTest) {
+            const readback = await readbackAiChannel({
+              affectedSource: 'local',
+              expectedSession: saveSession,
+            });
+            if (!isLatestSave() || readback.outcome === 'stale') return false;
+          }
+          if (patch.localToken !== undefined || patch.clearLocalToken) {
+            await loadAiSettings({ preserveOnError: true });
+            if (!isLatestSave()) return false;
+          }
           if (patch.localToken !== undefined) {
             setLocalAgentTokenDraft('');
             setLocalAgentHasToken(true);
@@ -1419,13 +1451,12 @@ export function SettingsView() {
             setLocalAgentTokenDraft('');
             setLocalAgentHasToken(false);
           }
-          await refreshAi({ preserveOnError: true });
           return true;
         } catch {
-          // runAction already toasted error
+          // runAction already surfaced the error toast
           return false;
         } finally {
-          setLocalAgentSaving(false);
+          if (isLatestSave()) setLocalAgentSaving(false);
         }
       });
     localAgentSaveChainRef.current = task.then(() => undefined);
@@ -1434,7 +1465,6 @@ export function SettingsView() {
 
   const handleLocalAgentModeChange = (next: LocalAgentMode) => {
     setLocalAgentMode(next);
-    setLocalAgentTestResult(null);
     void saveLocalAgentConfig({ mode: next }, '本机 Agent 接入方式已自动保存');
   };
 
@@ -1445,14 +1475,22 @@ export function SettingsView() {
   };
 
   const handleTestLocalAgent = async () => {
-    if (localAgentTesting) return;
-    const testSession = getAccountSession();
-    const isTestSessionCurrent = () => {
+    if (localAgentTestingRef.current || localAgentTesting) return;
+    const startAccount = getAccountSession();
+    const isAccountCurrent = () => {
       const cur = getAccountSession();
-      return cur.generation === testSession.generation && cur.userId === testSession.userId;
+      return cur.generation === startAccount.generation && cur.userId === startAccount.userId;
     };
+    let activeSession: AiChannelSession | null = null;
+    const testSeq = ++localAgentTestSeqRef.current;
+    const isTestCurrent = () =>
+      isAccountCurrent() &&
+      localAgentTestSeqRef.current === testSeq &&
+      (activeSession === null || isAiChannelSessionCurrent(activeSession));
+
+    localAgentTestingRef.current = true;
     setLocalAgentTesting(true);
-    setLocalAgentTestResult(null);
+    clearAiReceipt();
     try {
       const tokenDraft = localAgentTokenDraft.trim();
       const nextName = localAgentName.trim();
@@ -1475,19 +1513,22 @@ export function SettingsView() {
             model: nextModel,
             ...(tokenDraft ? { localToken: tokenDraft } : {}),
           },
-          '本机 Agent 配置已自动保存'
+          '本机 Agent 配置已自动保存',
+          { fromTest: true }
         );
-        if (!isTestSessionCurrent()) return;
+        if (!isTestCurrent()) return;
         if (!saved) {
-          setLocalAgentTestResult({ ok: false, text: '保存配置失败，请检查地址或权限后重试' });
+          commitAiReceipt(
+            { kind: 'local-test', ok: false, text: '保存配置失败，请检查地址或权限后重试' },
+            getAiChannelSession()
+          );
           return;
         }
       } else {
         await localAgentSaveChainRef.current.catch(() => undefined);
-        if (!isTestSessionCurrent()) return;
+        if (!isTestCurrent()) return;
       }
-      const aiSession = getAiChannelSession();
-      const isAiSessionCurrent = () => isAiChannelSessionCurrent(aiSession);
+      activeSession = getAiChannelSession();
       const body = buildLocalAgentTestPayload({
         mode: localAgentMode,
         name: nextName,
@@ -1514,29 +1555,42 @@ export function SettingsView() {
         testOk = false;
         testError = err instanceof Error && err.message ? err.message : '连接失败，请稍后重试';
       }
-      if (!isTestSessionCurrent() || !isAiSessionCurrent()) return;
-      const refreshResult = await refreshAi({ preserveOnError: true });
-      if (!isTestSessionCurrent() || !isAiSessionCurrent()) return;
+      if (!isTestCurrent()) return;
+      const readback = await readbackAiChannel({
+        affectedSource: 'local',
+        expectedSession: activeSession,
+      });
+      if (!isTestCurrent() || readback.outcome === 'stale') return;
       const resolution = resolveLocalAgentTestResolution({
-        sessionCurrent: true,
+        sessionCurrent: isTestCurrent(),
         testOk,
         testError,
-        refreshResult,
-        channel: getAiChannelSnapshot(),
+        refreshResult: readback.outcome,
+        channel: readback.channel,
         latencyMs,
       });
       if (resolution.kind === 'result') {
-        setLocalAgentTestResult({ ok: resolution.ok, text: resolution.text });
+        commitAiReceipt(
+          { kind: 'local-test', ok: resolution.ok, text: resolution.text },
+          activeSession
+        );
       }
     } catch (err) {
-      if (isTestSessionCurrent()) {
-        setLocalAgentTestResult({
-          ok: false,
-          text: err instanceof Error ? err.message : '连接失败，请稍后重试',
-        });
+      if (isTestCurrent()) {
+        commitAiReceipt(
+          {
+            kind: 'local-test',
+            ok: false,
+            text: err instanceof Error ? err.message : '连接失败，请稍后重试',
+          },
+          activeSession ?? getAiChannelSession()
+        );
       }
     } finally {
-      setLocalAgentTesting(false);
+      if (isTestCurrent()) {
+        localAgentTestingRef.current = false;
+        setLocalAgentTesting(false);
+      }
     }
   };
 
@@ -1763,9 +1817,13 @@ export function SettingsView() {
   const directWriteOn =
     policyOverride.directWrite ?? Boolean(aiPolicy?.directWrite || plugins.agentDirectWrite);
 
-  const aiOnline = aiLoaded ? Boolean(aiRemote.online ?? aiRemote.relayOnline) : channelOnline;
-  const aiConfigured = aiLoaded ? Boolean(aiRemote.configured ?? aiOnline) : channelOnline;
-  const aiAgentDisplayName = aiRemote.agentDisplayName?.trim() || '个人 Agent';
+  const aiOnline = aiConnection.online;
+  const aiUnconfirmed = aiConnection.unconfirmed;
+  const aiConfigured = Boolean(aiConnection.channel.configured);
+  const aiAgentDisplayName = aiConnection.channel.agentDisplayName?.trim() || '个人 Agent';
+  const localAgentTestResult = aiConnection.receipt
+    ? { ok: aiConnection.receipt.ok, text: aiConnection.receipt.text }
+    : null;
 
   const resolveCapabilityUi = (
     key: 'memory' | 'hostDocs',
@@ -1794,8 +1852,8 @@ export function SettingsView() {
           state: 'unconnected',
           checked: false,
           disabled: true,
-          statusText: '待验证',
-          detailText: '本机配置尚未通过连通性测试。',
+          statusText: aiUnconfirmed ? '待确认' : '待验证',
+          detailText: aiUnconfirmed ? '连接状态待确认，请重新检测。' : '本机配置尚未通过连通性测试。',
         };
       }
       return {
@@ -1811,9 +1869,10 @@ export function SettingsView() {
         state: 'unconnected',
         checked: false,
         disabled: true,
-        statusText: aiConfigured && !aiOnline ? '待验证' : '未连接',
-        detailText:
-          aiConfigured && !aiOnline
+        statusText: aiUnconfirmed ? '待确认' : aiConfigured && !aiOnline ? '待验证' : '未连接',
+        detailText: aiUnconfirmed
+          ? '连接状态待确认，请重新检测后重试。'
+          : aiConfigured && !aiOnline
             ? '配置已保存，完成一次连通性验证后可用。'
             : '当前无在线通道，能力已关闭。',
       };
@@ -1929,6 +1988,8 @@ export function SettingsView() {
     aiSlotsCtrlRef.current!.enqueue(op);
 
   const saveSlot = async (slot: SlotId, patch: Partial<SlotCfg>, toastMessage?: string) => {
+    markAiConfigChanged();
+    setTestResult((r) => ({ ...r, [slot]: undefined }));
     // Merge against the latest local slot state (not the possibly stale store snapshot) so
     // rapidly changing model + reasoning never clobbers the earlier field.
     const { version: opVersion, next, nextSlots } = aiSlotsCtrlRef.current!.mergeForSave(
@@ -1975,6 +2036,7 @@ export function SettingsView() {
   };
 
   const resetAllSlots = async () => {
+    markAiConfigChanged();
     const { version: opVersion, emptySlots } = aiSlotsCtrlRef.current!.markReset();
     return enqueueSlotOp(async () => {
       await runAction(
@@ -2041,13 +2103,22 @@ export function SettingsView() {
   };
 
   const handleRefreshStatus = async () => {
+    const session = getAiChannelSession();
+    const refreshSeq = ++aiRefreshSeqRef.current;
+    const isRefreshCurrent = () =>
+      aiRefreshSeqRef.current === refreshSeq && isAiChannelSessionCurrent(session);
     setAiRefreshing(true);
     try {
-      const result = await loadAiSettings();
-      if (result === 'ok') showToast('状态已刷新');
-      else if (result === 'failed') showToast('状态刷新失败，请稍后重试', 'error');
+      const readback = await readbackAiChannel({
+        affectedSource: 'active',
+        expectedSession: session,
+      });
+      await loadAiSettings({ preserveOnError: true });
+      if (!isRefreshCurrent()) return;
+      if (readback.outcome === 'applied') showToast('状态已刷新');
+      else if (readback.outcome === 'failed') showToast('状态刷新失败，当前状态待确认', 'error');
     } finally {
-      setAiRefreshing(false);
+      if (isRefreshCurrent()) setAiRefreshing(false);
     }
   };
 
@@ -2672,9 +2743,9 @@ export function SettingsView() {
           <div className="settings-status-actions">
             <span
               className={`settings-status-pill ${aiOnline ? 'is-online' : 'is-offline'}`}
-              data-settings-online={aiOnline ? 'online' : 'offline'}
+              data-settings-online={aiOnline ? 'online' : aiUnconfirmed ? 'unconfirmed' : 'offline'}
             >
-              {aiOnline ? '助手在线' : '助手离线'}
+              {aiOnline ? '助手在线' : aiUnconfirmed ? '待确认' : '助手离线'}
             </span>
             <button
               type="button"
@@ -2696,9 +2767,11 @@ export function SettingsView() {
                 <span className="settings-summary-value">
                   {aiOnline
                     ? aiAgentDisplayName
-                    : aiConfigured
-                      ? '待验证'
-                      : '未连接'}
+                    : aiUnconfirmed
+                      ? '待确认'
+                      : aiConfigured
+                        ? '待验证'
+                        : '未连接'}
                 </span>
               </div>
               <div className="settings-summary-row">
@@ -3796,12 +3869,8 @@ export function SettingsView() {
         </div>
 
         {(() => {
-          const localBridgeAllowed = aiLoaded
-            ? Boolean(aiRemote.localBridgeAllowed ?? aiChannel.localBridgeAllowed)
-            : Boolean(aiChannel.localBridgeAllowed || standaloneDesktop);
-          const localCliAllowed = aiLoaded
-            ? Boolean(aiRemote.localCliAllowed ?? aiChannel.localCliAllowed)
-            : Boolean(aiChannel.localCliAllowed || standaloneDesktop);
+          const localBridgeAllowed = Boolean(aiConnection.channel.localBridgeAllowed);
+          const localCliAllowed = Boolean(aiConnection.channel.localCliAllowed);
 
           if (!localBridgeAllowed) {
             return (
@@ -3831,7 +3900,11 @@ export function SettingsView() {
                     className={`settings-inline-status ${aiOnline ? 'is-ok' : ''}`}
                     role="status"
                   >
-                    {aiOnline ? `右侧通道已连接（${aiAgentDisplayName}）` : '当前仍未连接，请确认服务端助手通道已启动后重试'}
+                    {aiOnline
+                      ? `右侧通道已连接（${aiAgentDisplayName}）`
+                      : aiUnconfirmed
+                        ? '当前状态待确认，请重新检测右侧通道'
+                        : '当前仍未连接，请确认服务端助手通道已启动后重试'}
                   </span>
                 </div>
               </div>
@@ -3920,7 +3993,7 @@ export function SettingsView() {
                     type="text"
                     aria-label="本机 Agent 模型"
                     value={localAgentModel}
-                    onChange={(e) => setLocalAgentModel(e.target.value)}
+                    onChange={(e) => { setLocalAgentModel(e.target.value); clearAiReceipt(); }}
                     onBlur={() => {
                       if (localAgentModel.trim() !== publicLocalAgent.model) {
                         void saveLocalAgentConfig({ model: localAgentModel.trim() });
@@ -4008,7 +4081,7 @@ export function SettingsView() {
                       type="text"
                       aria-label="本机 Agent 模型"
                       value={localAgentModel}
-                      onChange={(e) => setLocalAgentModel(e.target.value)}
+                      onChange={(e) => { setLocalAgentModel(e.target.value); clearAiReceipt(); }}
                       onBlur={() => {
                         if (localAgentModel.trim() !== publicLocalAgent.model) {
                           void saveLocalAgentConfig({ model: localAgentModel.trim() });

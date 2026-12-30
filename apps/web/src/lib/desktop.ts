@@ -407,13 +407,21 @@ export async function loadPairingToken(invokeFn?: TauriInvokeFn): Promise<Pairin
 export type SettingsRefreshResult = 'ok' | 'failed' | 'stale';
 export const LOCAL_PROGRAM_REFRESH_FAILED_MSG = '操作已完成，状态刷新失败，请重试';
 
+export interface LocalProgramActionOutcome {
+  error: string;
+  stale?: boolean;
+}
+
 export async function runLocalAgentProgramAction(
   action: () => Promise<{ completed: true } | { completed: false; error?: string }>,
-  refresh: () => Promise<SettingsRefreshResult>
-): Promise<{ error: string }> {
+  refresh: () => Promise<SettingsRefreshResult>,
+  isCurrent?: () => boolean
+): Promise<LocalProgramActionOutcome> {
+  const stillCurrent = () => (isCurrent ? isCurrent() : true);
   const res = await action();
+  if (!stillCurrent()) return { error: '', stale: true };
   if (!res.completed) return { error: res.error ?? '' };
-  return (await refresh()) === 'failed'
-    ? { error: LOCAL_PROGRAM_REFRESH_FAILED_MSG }
-    : { error: '' };
+  const refreshed = await refresh();
+  if (!stillCurrent() || refreshed === 'stale') return { error: '', stale: true };
+  return refreshed === 'failed' ? { error: LOCAL_PROGRAM_REFRESH_FAILED_MSG } : { error: '' };
 }

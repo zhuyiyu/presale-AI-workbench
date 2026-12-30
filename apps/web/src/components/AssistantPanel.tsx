@@ -33,6 +33,7 @@ import {
   resolveAssistantHistoryRecheckAction,
   resolveAssistantLocalVerifyResolution,
   resolveAssistantRecheckResolution,
+  resolveChannelFailureReadbackResolution,
   type AssistantCardActionKind,
   type AssistantCardActionResolution,
 } from '../lib/assistant-connection';
@@ -655,8 +656,8 @@ export function AssistantPanel() {
     changes,
     recentChangeCount,
     tokens,
-    channelOnline,
-    aiChannel,
+    aiConnection,
+    aiConfigVersion,
     models,
     defaultModel,
     quoteChip,
@@ -677,8 +678,9 @@ export function AssistantPanel() {
     calendarRange,
     refreshSlice,
     ensureSliceLoaded,
-    refreshAiStatus,
-    getAiChannelSnapshot,
+    readbackAiChannel,
+    commitAiReceipt,
+    clearAiReceipt,
     getAiChannelSession,
     isAiChannelSessionCurrent,
     navigateToAgentSettings,
@@ -711,10 +713,8 @@ export function AssistantPanel() {
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
   const [channelCheckBusy, setChannelCheckBusy] = useState(false);
-  const [channelCheckFeedback, setChannelCheckFeedback] = useState<{
-    tone: 'ok' | 'error';
-    text: string;
-  } | null>(null);
+  const channelCheckBusyRef = useRef(false);
+  const channelCheckSeqRef = useRef(0);
   const failedIdRef = useRef(1);
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [textAttachments, setTextAttachments] = useState<Array<{ label: string; text: string }>>([]);
@@ -743,48 +743,46 @@ export function AssistantPanel() {
     () => tokens.some((t) => !t.revokedAt),
     [tokens]
   );
+  const channelCheckFeedback = aiConnection.receipt
+    ? {
+        tone: aiConnection.receipt.ok ? ('ok' as const) : ('error' as const),
+        text: aiConnection.receipt.text,
+      }
+    : null;
   const connectionPresentation = useMemo(
     () =>
       resolveAssistantConnectionPresentation({
         chatEnabled,
-        channel: { ...aiChannel, online: channelOnline },
+        channel: aiConnection.channel,
         hasExternalTokens,
       }),
-    [aiChannel, channelOnline, chatEnabled, hasExternalTokens]
+    [aiConnection.channel, chatEnabled, hasExternalTokens]
   );
   const historyRecheckAction = useMemo(
     () =>
       resolveAssistantHistoryRecheckAction({
         chatEnabled,
-        channelOnline,
+        channelOnline: aiConnection.online,
         hasChatMessages,
         connection: connectionPresentation,
       }),
-    [chatEnabled, channelOnline, hasChatMessages, connectionPresentation]
+    [chatEnabled, aiConnection.online, hasChatMessages, connectionPresentation]
   );
 
   useEffect(() => {
-    if (channelOnline) {
-      setChannelCheckFeedback(null);
-    } else if (chatEnabled && actor) {
+    if (!aiConnection.online && chatEnabled && actor) {
       void ensureSliceLoaded('tokens');
     }
-  }, [channelOnline, chatEnabled, actor, accountGeneration, ensureSliceLoaded]);
+  }, [aiConnection.online, chatEnabled, actor, accountGeneration, ensureSliceLoaded]);
+
+  useEffect(() => {
+    channelCheckSeqRef.current += 1;
+    channelCheckBusyRef.current = false;
+    setChannelCheckBusy(false);
+  }, [accountGeneration, actor?.userId, aiConfigVersion]);
 
   const handleAssistantCardAction = useCallback(
     async (kind: AssistantCardActionKind) => {
-      const applyResolution = (resolution: AssistantCardActionResolution) => {
-        if (resolution.kind === 'discard') return;
-        if (resolution.kind === 'toast') {
-          showToast(resolution.message);
-          return;
-        }
-        if (resolution.kind === 'clear') {
-          setChannelCheckFeedback(null);
-          return;
-        }
-        setChannelCheckFeedback({ tone: resolution.tone, text: resolution.text });
-      };
       if (kind === 'goto_local_agent' || kind === 'goto_external_agent') {
         navigateToAgentSettings(kind === 'goto_local_agent' ? 'local' : 'external');
         if (typeof window !== 'undefined' && window.innerWidth <= 1000) {
@@ -792,13 +790,39 @@ export function AssistantPanel() {
         }
         return;
       }
-      if (channelCheckBusy) return;
+      if (channelCheckBusyRef.current || channelCheckBusy) return;
+      const actionSession = getAiChannelSession();
+      const opSeq = ++channelCheckSeqRef.current;
+      const isOpCurrent = () =>
+        channelCheckSeqRef.current === opSeq && isAiChannelSessionCurrent(actionSession);
+      const applyResolution = (resolution: AssistantCardActionResolution) => {
+        if (resolution.kind === 'discard' || !isOpCurrent()) return;
+        if (resolution.kind === 'toast') {
+          commitAiReceipt(
+            { kind: 'local-verify', ok: true, text: resolution.message },
+            actionSession
+          );
+          showToast(resolution.message);
+          return;
+        }
+        if (resolution.kind === 'clear') {
+          clearAiReceipt();
+          return;
+        }
+        commitAiReceipt(
+          {
+            kind: kind === 'verify_local' ? 'local-verify' : 'recheck',
+            ok: resolution.tone === 'ok',
+            text: resolution.text,
+          },
+          actionSession
+        );
+      };
+      channelCheckBusyRef.current = true;
       setChannelCheckBusy(true);
-      setChannelCheckFeedback(null);
+      clearAiReceipt();
       try {
         if (kind === 'verify_local') {
-          const actionSession = getAiChannelSession();
-          const isSessionCurrent = () => isAiChannelSessionCurrent(actionSession);
           let testOk = true;
           let testError = '';
           try {
@@ -817,65 +841,50 @@ export function AssistantPanel() {
                 ? err.message
                 : '本机助手验证失败，请检查配置后重试。';
           }
-          if (!isSessionCurrent()) return;
-          let refreshOutcome: 'applied' | 'failed' | 'stale' = 'failed';
-          let refreshChannel = getAiChannelSnapshot();
-          let refreshErrorText = '';
-          try {
-            const refreshResult = await refreshAiStatus({ rethrow: true });
-            refreshOutcome = refreshResult.outcome;
-            refreshChannel = refreshResult.channel;
-          } catch (err) {
-            refreshErrorText =
-              err instanceof Error && err.message
-                ? err.message
-                : '读取当前连接状态失败，请稍后重试。';
-            refreshChannel = getAiChannelSnapshot();
-          }
-          if (!isSessionCurrent()) return;
+          if (!isOpCurrent()) return;
+          const readback = await readbackAiChannel({
+            affectedSource: 'local',
+            expectedSession: actionSession,
+          });
+          if (!isOpCurrent() || readback.outcome === 'stale') return;
           applyResolution(
             resolveAssistantLocalVerifyResolution({
-              sessionCurrent: true,
+              sessionCurrent: isOpCurrent(),
               testOk,
               testError,
-              refreshOutcome,
-              refreshError: refreshErrorText,
-              channel: refreshChannel,
+              refreshOutcome: readback.outcome,
+              channel: readback.channel,
             })
           );
           return;
         }
-        try {
-          const refreshResult = await refreshAiStatus({ rethrow: true });
-          applyResolution(
-            resolveAssistantRecheckResolution({
-              refreshOutcome: refreshResult.outcome,
-              channel: refreshResult.channel,
-            })
-          );
-        } catch (err) {
-          applyResolution(
-            resolveAssistantRecheckResolution({
-              refreshOutcome: 'failed',
-              refreshError:
-                err instanceof Error && err.message
-                  ? err.message
-                  : '检测连接失败，请稍后重试。',
-              channel: getAiChannelSnapshot(),
-            })
-          );
-        }
+        const readback = await readbackAiChannel({
+          affectedSource: 'active',
+          expectedSession: actionSession,
+        });
+        if (!isOpCurrent()) return;
+        applyResolution(
+          resolveAssistantRecheckResolution({
+            sessionCurrent: isOpCurrent(),
+            refreshOutcome: readback.outcome,
+            channel: readback.channel,
+          })
+        );
       } finally {
-        setChannelCheckBusy(false);
+        if (isOpCurrent()) {
+          channelCheckBusyRef.current = false;
+          setChannelCheckBusy(false);
+        }
       }
     },
     [
       channelCheckBusy,
+      clearAiReceipt,
+      commitAiReceipt,
       getAiChannelSession,
-      getAiChannelSnapshot,
       isAiChannelSessionCurrent,
       navigateToAgentSettings,
-      refreshAiStatus,
+      readbackAiChannel,
       setAssistantOpen,
       showToast,
     ]
@@ -1220,12 +1229,39 @@ export function AssistantPanel() {
     [actor?.userId, refreshSlice, refreshSlicesCoordinated, releaseQuoteSourceMeta, showToast]
   );
 
+  const runFailureChannelReadback = useCallback(
+    (kind: 'chat-failure' | 'submit-error', failureText: string, extraCurrent?: () => boolean) => {
+      const failSession = getAiChannelSession();
+      const isCurrent = () =>
+        isAiChannelSessionCurrent(failSession) && (extraCurrent ? extraCurrent() : true);
+      void readbackAiChannel({
+        affectedSource: 'active',
+        expectedSession: failSession,
+      }).then((readback) => {
+        if (!isCurrent() || readback.outcome === 'stale') return;
+        const resolution = resolveChannelFailureReadbackResolution({
+          sessionCurrent: isCurrent(),
+          refreshOutcome: readback.outcome,
+          channel: readback.channel,
+          failureText,
+        });
+        if (resolution.kind === 'discard' || !isCurrent()) return;
+        if (resolution.kind === 'clear') clearAiReceipt();
+        else if (resolution.kind === 'feedback') {
+          commitAiReceipt({ kind, ok: false, text: resolution.text }, failSession);
+        }
+      });
+    },
+    [clearAiReceipt, commitAiReceipt, getAiChannelSession, isAiChannelSessionCurrent, readbackAiChannel]
+  );
+
   const applyJobFailure = useCallback(
     (jobId: string, scopeId: string, errorMessage: string) => {
       releaseQuoteSourceMeta(`job:${jobId}`);
       releaseQuoteSourceMeta('notice:422');
       settledJobsRef.current.mark(jobId);
       if (quoteJobTrackerRef.current.isInvalidated(jobId)) return;
+      runFailureChannelReadback('chat-failure', errorMessage || '发送失败（通道异常）');
       if (scopeId !== effectiveScopeRef.current) return;
       const current = activeJobRef.current;
       if (current && (current.jobId !== jobId || (current.hasQuote && current.quoteGeneration !== quoteSendContextRef.current.generation))) return;
@@ -1259,7 +1295,7 @@ export function AssistantPanel() {
         showToast(text, 'error');
       }
     },
-    [releaseQuoteSourceMeta, showToast]
+    [releaseQuoteSourceMeta, runFailureChannelReadback, showToast]
   );
 
   const applyJobCancelled = useCallback((jobId: string, scopeId: string) => {
@@ -1447,7 +1483,6 @@ export function AssistantPanel() {
     const unsubscribe = subscribeAiJobEvent((type, d) => {
       if (type === 'sse.reconnected') {
         recovery.reconnect();
-        void refreshAiStatus();
         return;
       }
       const jobId = String(d.jobId ?? '');
@@ -1499,7 +1534,7 @@ export function AssistantPanel() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unsubscribe();
     };
-  }, [actor?.userId, chatEnabled, subscribeAiJobEvent, adoptJobFromView, applyJobDone, applyJobFailure, applyJobCancelled, refreshAiStatus]);
+  }, [actor?.userId, chatEnabled, subscribeAiJobEvent, adoptJobFromView, applyJobDone, applyJobFailure, applyJobCancelled]);
 
   // One-shot inactivity lookup 45s after the last active-job progress (controller owns the timer).
   useEffect(() => {
@@ -1855,6 +1890,7 @@ export function AssistantPanel() {
       }
       setSending(false);
       showToast(failedLabelFor(err), 'error');
+      runFailureChannelReadback('submit-error', failedLabelFor(err), () => token === request.current);
       // WP2.5: offline/validation failures are rejected before any DB write, so keep
       // the message as a client-only failed bubble with retry/delete actions.
       if (failedId) { setFailedDrafts((prev) => prev.map((x) => (x.tempId === failedId ? { ...x, errorText: failedLabelFor(err) } : x))); return; }
@@ -2463,7 +2499,8 @@ export function AssistantPanel() {
             className={`assistant-status-text${
               connectionPresentation.statusKind === 'online'
                 ? ' is-online'
-                : connectionPresentation.statusKind === 'unverified'
+                : connectionPresentation.statusKind === 'unverified' ||
+                    connectionPresentation.statusKind === 'pending'
                   ? ' is-pending'
                   : ' is-offline'
             }`}
@@ -2717,12 +2754,12 @@ export function AssistantPanel() {
                 <div className="empty-state" data-ai-chat-disabled="true">
                   <strong>智能助手对话未开启</strong>
                 </div>
-              ) : !channelOnline && connectionPresentation.card ? (
+              ) : !aiConnection.online && connectionPresentation.card ? (
                 <div
                   className="assistant-onboarding-card"
                   data-agent-onboarding="true"
                   data-channel-state={connectionPresentation.statusKind}
-                  data-deployment-mode={aiChannel.deploymentMode}
+                  data-deployment-mode={aiConnection.channel.deploymentMode}
                 >
                   <div className="assistant-onboarding-title">
                     {connectionPresentation.card.title}
@@ -2814,7 +2851,7 @@ export function AssistantPanel() {
               )
             ) : (
               <>
-                {historyRecheckAction && !channelOnline ? (
+                {historyRecheckAction && !aiConnection.online ? (
                   <div
                     className="assistant-onboarding-actions"
                     data-history-recheck-entry="true"

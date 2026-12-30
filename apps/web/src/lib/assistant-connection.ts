@@ -9,6 +9,7 @@ export interface AssistantChannelSnapshot {
   localBridgeAllowed: boolean;
   localCliAllowed: boolean;
   agentDisplayName: string;
+  unconfirmed: boolean;
 }
 
 export const DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT: AssistantChannelSnapshot = {
@@ -20,9 +21,15 @@ export const DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT: AssistantChannelSnapshot = {
   localBridgeAllowed: false,
   localCliAllowed: false,
   agentDisplayName: '个人 Agent',
+  unconfirmed: false,
 };
 
-export type AssistantConnectionStatusKind = 'online' | 'unverified' | 'offline' | 'disabled';
+export type AssistantConnectionStatusKind =
+  | 'online'
+  | 'unverified'
+  | 'pending'
+  | 'offline'
+  | 'disabled';
 
 export type AssistantCardActionKind =
   | 'verify_local'
@@ -66,6 +73,7 @@ export interface AssistantChannelSnapshotPatch {
   localBridgeAllowed?: boolean;
   localCliAllowed?: boolean;
   agentDisplayName?: string;
+  unconfirmed?: boolean;
 }
 
 export function mergeAssistantChannelSnapshot(
@@ -86,6 +94,101 @@ export function mergeAssistantChannelSnapshot(
     localCliAllowed:
       patch.localCliAllowed !== undefined ? Boolean(patch.localCliAllowed) : prev.localCliAllowed,
     agentDisplayName: patch.agentDisplayName || prev.agentDisplayName || '个人 Agent',
+    unconfirmed:
+      patch.unconfirmed !== undefined
+        ? Boolean(patch.unconfirmed)
+        : patch.online !== undefined
+          ? false
+          : Boolean(prev.unconfirmed),
+  };
+}
+
+export function isTrustedAiChannelOnline(
+  channel: Pick<AssistantChannelSnapshot, 'online' | 'unconfirmed'>
+): boolean {
+  return Boolean(channel.online) && !channel.unconfirmed;
+}
+
+export type AiChannelReceiptKind =
+  | 'local-test'
+  | 'local-verify'
+  | 'chat-failure'
+  | 'submit-error'
+  | 'recheck'
+  | 'channel-failure';
+
+export interface AiChannelReceipt {
+  kind: AiChannelReceiptKind;
+  ok: boolean;
+  text: string;
+  generation: number;
+  userId: string | null;
+  configVersion: number;
+  requestOrder: number;
+}
+
+export type AiChannelReceiptInput = Pick<AiChannelReceipt, 'kind' | 'ok' | 'text'>;
+
+export interface AiConnectionView {
+  channel: AssistantChannelSnapshot;
+  online: boolean;
+  unconfirmed: boolean;
+  receipt: AiChannelReceipt | null;
+}
+
+export function resolveAiConnectionView(
+  channel: AssistantChannelSnapshot,
+  receipt: AiChannelReceipt | null,
+  session: AiChannelSession
+): AiConnectionView {
+  const receiptCurrent =
+    receipt !== null &&
+    receipt.generation === session.generation &&
+    (receipt.userId ?? null) === (session.userId ?? null) &&
+    receipt.configVersion === session.configVersion;
+  return {
+    channel,
+    online: isTrustedAiChannelOnline(channel),
+    unconfirmed: Boolean(channel.unconfirmed),
+    receipt: receiptCurrent ? receipt : null,
+  };
+}
+
+export type AiChannelReadbackAffected = 'active' | 'local' | 'remote';
+
+export interface AiChannelReadbackOptions {
+  affectedSource?: AiChannelReadbackAffected;
+  markUnconfirmedOnFailure?: boolean;
+  rethrow?: boolean;
+  expectedSession?: AiChannelSession;
+}
+
+export function resolveAffectedChannelSource(
+  channel: Pick<AssistantChannelSnapshot, 'source' | 'localBridgeAllowed'>,
+  affected: AiChannelReadbackAffected = 'active'
+): 'local' | 'remote' {
+  if (affected === 'local' || affected === 'remote') return affected;
+  if (channel.source === 'local') return 'local';
+  if (channel.source === 'remote') return 'remote';
+  return channel.localBridgeAllowed ? 'local' : 'remote';
+}
+
+export function resolveReadbackFailureSnapshot(
+  prev: AssistantChannelSnapshot,
+  affected: AiChannelReadbackAffected = 'active'
+): AssistantChannelSnapshot {
+  const target = resolveAffectedChannelSource(prev, affected);
+  if (target === 'local' && prev.source === 'remote' && isTrustedAiChannelOnline(prev)) {
+    return prev;
+  }
+  if (target === 'remote' && prev.source === 'local' && isTrustedAiChannelOnline(prev)) {
+    return prev;
+  }
+  return {
+    ...prev,
+    online: false,
+    localVerified: target === 'local' ? false : prev.localVerified,
+    unconfirmed: true,
   };
 }
 
@@ -108,6 +211,7 @@ export interface AiStatusRefreshResult {
   outcome: AiStatusRefreshOutcome;
   channel: AssistantChannelSnapshot;
   error?: unknown;
+  ticket?: AiChannelRequestTicket;
 }
 
 export interface AiChannelGuard {
@@ -115,6 +219,7 @@ export interface AiChannelGuard {
   beginRequest(account: AiChannelAccount): AiChannelRequestTicket;
   isSessionCurrent(account: AiChannelAccount, session: AiChannelSession): boolean;
   isRequestCurrent(account: AiChannelAccount, ticket: AiChannelRequestTicket): boolean;
+  currentRequestOrder(): number;
   bumpConfigVersion(): void;
   resetAccount(): void;
 }
@@ -148,6 +253,9 @@ export function createAiChannelGuard(): AiChannelGuard {
         ticket.requestOrder === requestOrder
       );
     },
+    currentRequestOrder() {
+      return requestOrder;
+    },
     bumpConfigVersion() {
       configVersion += 1;
     },
@@ -158,7 +266,7 @@ export function createAiChannelGuard(): AiChannelGuard {
   };
 }
 
-export type LocalAgentTestRefreshResult = 'ok' | 'failed' | 'stale';
+export type LocalAgentTestRefreshResult = AiStatusRefreshOutcome;
 
 export type LocalAgentTestResolution =
   | { kind: 'discard' }
@@ -172,15 +280,16 @@ export function resolveLocalAgentTestResolution(input: {
   channel: Pick<AssistantChannelSnapshot, 'online' | 'localVerified'>;
   latencyMs?: number;
 }): LocalAgentTestResolution {
-  if (!input.sessionCurrent) return { kind: 'discard' };
+  if (!input.sessionCurrent || input.refreshResult === 'stale') return { kind: 'discard' };
   if (!input.testOk) {
+    const base = input.testError || '连接失败，请稍后重试';
     return {
       kind: 'result',
       ok: false,
-      text: input.testError || '连接失败，请稍后重试',
+      text:
+        input.refreshResult === 'failed' ? `${base}（连接状态待确认，请重检）` : base,
     };
   }
-  if (input.refreshResult === 'stale') return { kind: 'discard' };
   if (input.refreshResult === 'failed') {
     return {
       kind: 'result',
@@ -216,15 +325,16 @@ export function resolveAssistantLocalVerifyResolution(input: {
   refreshError?: string;
   channel: Pick<AssistantChannelSnapshot, 'online' | 'localVerified'>;
 }): AssistantCardActionResolution {
-  if (!input.sessionCurrent) return { kind: 'discard' };
+  if (!input.sessionCurrent || input.refreshOutcome === 'stale') return { kind: 'discard' };
   if (!input.testOk) {
+    const base = input.testError || '本机助手验证失败，请检查配置后重试。';
     return {
       kind: 'feedback',
       tone: 'error',
-      text: input.testError || '本机助手验证失败，请检查配置后重试。',
+      text:
+        input.refreshOutcome === 'failed' ? `${base}（连接状态待确认，请重检）` : base,
     };
   }
-  if (input.refreshOutcome === 'stale') return { kind: 'discard' };
   if (input.refreshOutcome === 'failed') {
     return {
       kind: 'feedback',
@@ -243,19 +353,22 @@ export function resolveAssistantLocalVerifyResolution(input: {
 }
 
 export function resolveAssistantRecheckResolution(input: {
+  sessionCurrent?: boolean;
   refreshOutcome: AiStatusRefreshOutcome;
   refreshError?: string;
-  channel: Pick<AssistantChannelSnapshot, 'online' | 'localBridgeAllowed'>;
+  channel: Pick<AssistantChannelSnapshot, 'online' | 'localBridgeAllowed'> & {
+    unconfirmed?: boolean;
+  };
 }): AssistantCardActionResolution {
-  if (input.refreshOutcome === 'stale') return { kind: 'discard' };
+  if (input.sessionCurrent === false || input.refreshOutcome === 'stale') return { kind: 'discard' };
   if (input.refreshOutcome === 'failed') {
     return {
       kind: 'feedback',
       tone: 'error',
-      text: input.refreshError || '检测连接失败，请稍后重试。',
+      text: input.refreshError || '检测连接失败，当前状态待确认，请稍后重试。',
     };
   }
-  if (input.channel.online) return { kind: 'clear' };
+  if (input.channel.online && !input.channel.unconfirmed) return { kind: 'clear' };
   return {
     kind: 'feedback',
     tone: 'error',
@@ -263,6 +376,26 @@ export function resolveAssistantRecheckResolution(input: {
       ? '仍未检测到在线通道，请确认本机助手已配置并通过测试后重试。'
       : '仍未检测到云端助手在线，请确认服务端助手通道（agent-worker）已启动后重试。',
   };
+}
+
+export function resolveChannelFailureReadbackResolution(input: {
+  sessionCurrent: boolean;
+  refreshOutcome: AiStatusRefreshOutcome;
+  channel: AssistantChannelSnapshot;
+  failureText: string;
+}): AssistantCardActionResolution {
+  if (!input.sessionCurrent || input.refreshOutcome === 'stale') return { kind: 'discard' };
+  if (input.refreshOutcome === 'failed') {
+    return {
+      kind: 'feedback',
+      tone: 'error',
+      text: `${input.failureText}（连接状态待确认，请重检）`,
+    };
+  }
+  if (!isTrustedAiChannelOnline(input.channel)) {
+    return { kind: 'feedback', tone: 'error', text: input.failureText };
+  }
+  return { kind: 'clear' };
 }
 
 export function resolveAssistantHistoryRecheckAction(input: {
@@ -306,7 +439,7 @@ export function resolveAssistantConnectionPresentation(input: {
     };
   }
 
-  if (channel.online) {
+  if (isTrustedAiChannelOnline(channel)) {
     return {
       statusKind: 'online',
       headerStatusText: '已连接',
@@ -322,6 +455,28 @@ export function resolveAssistantConnectionPresentation(input: {
   const externalSeparationNote = hasExternalTokens
     ? '外部 Skill / CLI 仅用于主动读取和提交建议，不代表右侧实时对话已连通。'
     : null;
+
+  if (channel.unconfirmed) {
+    return {
+      statusKind: 'pending',
+      headerStatusText: '待确认',
+      dotClass: 'is-pending',
+      card: {
+        title: '连接状态待确认',
+        desc: '最近一次通道异常或状态回读未能确认当前状态，请重新检测对话通道。',
+        layers: [
+          { label: '机主账号', value: '已就绪', tone: 'ok' },
+          externalLayer,
+          { label: '右侧对话通道', value: '待确认', tone: 'pending' },
+        ],
+        primaryAction: { kind: 'recheck', label: '重新检测' },
+        secondaryAction: channel.localBridgeAllowed
+          ? { kind: 'goto_local_agent', label: '检查本机配置' }
+          : { kind: 'goto_external_agent', label: '外部助手与密钥设置' },
+        note: externalSeparationNote,
+      },
+    };
+  }
 
   if (channel.configured && channel.source === 'local' && channel.localBridgeAllowed) {
     return {
