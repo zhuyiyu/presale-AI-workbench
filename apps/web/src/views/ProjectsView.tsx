@@ -13,6 +13,7 @@ import { QuotableText } from '../components/QuotableText';
 import { TaskEditModal } from '../components/TaskEditModal';
 import { VoiceTextarea } from '../components/VoiceInput';
 import { apiFetch, todayYmdLocal } from '../lib/api';
+import { shouldInitiateItemDragStart } from '../lib/calendar-grid';
 import type { ProjectItem, TaskItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
 
@@ -2018,6 +2019,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         onDragStart={
           draggable
             ? (e) => {
+                if (!shouldInitiateItemDragStart(e.target, e.dataTransfer.types)) return;
                 e.dataTransfer.setData('text/plain', p.id);
                 e.dataTransfer.effectAllowed = 'move';
                 setDraggingId(p.id);
@@ -2756,7 +2758,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
                   {empty ? (
                     <div className="kanban-empty">暂无项目</div>
                   ) : (
-                    col.items.map((p) => renderBoardCard(p, canDrop))
+                    col.items.map((p) => renderBoardCard(p, isStageMode))
                   )}
                 </section>
               );

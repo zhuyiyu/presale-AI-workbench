@@ -2,6 +2,7 @@ import React from 'react';
 import { getDayBadge, type HolidayOverrides } from '@workbench/shared';
 import {
   eventAccentClass,
+  isInternalCalendarDragTypes,
   multiDaySpanForWeek,
   timeToMinutes,
   type MonthDayCell,
@@ -112,6 +113,10 @@ export function CalendarMonthGrid({
                       dropTargetKey === dropKey ? ' is-drop-over' : ''
                     }`}
                     onDragOver={(e) => {
+                      if (!isInternalCalendarDragTypes(e.dataTransfer?.types)) {
+                        if (dropTargetKey) onSetDropTargetKey(null);
+                        return;
+                      }
                       e.preventDefault();
                       if (dropTargetKey !== dropKey) onSetDropTargetKey(dropKey);
                     }}
@@ -185,6 +190,7 @@ export function CalendarMonthGrid({
                               durationMinutes: dur,
                               origDate: it.startDate,
                               origStart: it.startTime,
+                              origEnd: it.endTime,
                               isRecurring:
                                 it.kind === 'event' &&
                                 Boolean(it.rrule || it.isRecurringInstance),

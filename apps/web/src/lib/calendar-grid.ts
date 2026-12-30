@@ -121,6 +121,80 @@ export function minutesToTime(mins: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+export const CALENDAR_DND_MIME = 'application/x-workbench-cal';
+
+/**
+ * A real item drag starts from an Element target with no pre-populated text/HTML payload.
+ * Dragging selected text starts with a Text node target (or text/plain + text/html types)
+ * and must not bubble into card/item onDragStart to hijack dataTransfer.
+ */
+export function shouldInitiateItemDragStart(
+  target: unknown,
+  initialTypes: ArrayLike<string> | null | undefined
+): boolean {
+  if (!target || typeof target !== 'object' || (target as { nodeType?: number }).nodeType !== 1) {
+    return false;
+  }
+  const types = initialTypes ? Array.from(initialTypes) : [];
+  return !types.some((t) => t === 'text/plain' || t === 'text/html' || t === 'Files');
+}
+
+/** Only accept internal calendar item drags, not text-selection or external file drags. */
+export function isInternalCalendarDragTypes(
+  types: ArrayLike<string> | null | undefined
+): boolean {
+  return Boolean(types && Array.from(types).includes(CALENDAR_DND_MIME));
+}
+
+export interface MonthDropSchedulePayload {
+  kind: 'event' | 'task_block' | 'pool_task';
+  origDate?: string;
+  origStart?: string;
+  origEnd?: string;
+  durationMinutes?: number;
+}
+
+/**
+ * Resolve date-only (month cell) drop schedule for tasks:
+ * preserve existing timed task start/end and all-day state (like event.move preserves time),
+ * and skip no-op drops back onto the origin date cell.
+ */
+export function resolveMonthDropSchedule(
+  payload: MonthDropSchedulePayload,
+  targetDate: string,
+  targetHour?: number
+):
+  | { skip: true }
+  | {
+      skip: false;
+      kind: MonthDropSchedulePayload['kind'];
+      scheduledStart: string;
+      scheduledEnd: string;
+    } {
+  const dur = Math.max(30, payload.durationMinutes || 60);
+  const startMin = targetHour !== undefined ? targetHour * 60 : 9 * 60;
+  if (targetHour === undefined && payload.origDate === targetDate) {
+    return { skip: true };
+  }
+  if (payload.kind === 'task_block' && targetHour === undefined) {
+    const start = payload.origStart || '';
+    const sMin = timeToMinutes(start);
+    const end = payload.origEnd || (sMin !== null ? minutesToTime(Math.min(23 * 60 + 45, sMin + dur)) : '');
+    return {
+      skip: false,
+      kind: payload.kind,
+      scheduledStart: start,
+      scheduledEnd: start ? end : '',
+    };
+  }
+  return {
+    skip: false,
+    kind: payload.kind,
+    scheduledStart: minutesToTime(startMin),
+    scheduledEnd: minutesToTime(Math.min(23 * 60 + 45, startMin + dur)),
+  };
+}
+
 export function timeToSlotIndex(hhmm: string): number {
   const mins = timeToMinutes(hhmm);
   if (mins === null) return 36; // default 09:00

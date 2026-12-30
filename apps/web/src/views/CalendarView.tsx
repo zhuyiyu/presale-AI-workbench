@@ -12,13 +12,17 @@ import {
 import { apiFetch, todayYmdLocal } from '../lib/api';
 import { quoteBodyAttrs } from '../lib/selection-quote';
 import {
+  CALENDAR_DND_MIME,
   buildMonthGrid,
   buildWeekDays,
   eventAccentClass,
   findLocalConflicts,
   formatCalendarPeriodLabel,
+  isInternalCalendarDragTypes,
   layoutDayTimedItems,
   minutesToTime,
+  resolveMonthDropSchedule,
+  shouldInitiateItemDragStart,
   shiftMonthYmd,
   shiftYmd,
 } from '../lib/calendar-grid';
@@ -547,7 +551,10 @@ export function CalendarView() {
 
   // HTML5 Drag & Drop helpers
   const startDrag = (e: React.DragEvent, payload: CalendarDragPayload) => {
-    e.dataTransfer.setData('application/x-workbench-cal', JSON.stringify(payload));
+    if (!shouldInitiateItemDragStart(e.target, e.dataTransfer.types)) {
+      return;
+    }
+    e.dataTransfer.setData(CALENDAR_DND_MIME, JSON.stringify(payload));
     e.dataTransfer.effectAllowed = 'move';
     setDraggingCalendarItem(payload);
     setDropPreview(null);
@@ -560,7 +567,7 @@ export function CalendarView() {
   };
 
   const parseDragPayload = (e: React.DragEvent): CalendarDragPayload | null => {
-    const raw = e.dataTransfer.getData('application/x-workbench-cal');
+    const raw = e.dataTransfer.getData(CALENDAR_DND_MIME);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as {
@@ -570,6 +577,7 @@ export function CalendarView() {
           durationMinutes?: unknown;
           origDate?: unknown;
           origStart?: unknown;
+          origEnd?: unknown;
           isRecurring?: unknown;
         };
         const normalizedKind =
@@ -588,6 +596,7 @@ export function CalendarView() {
               typeof parsed.durationMinutes === 'number' ? parsed.durationMinutes : 60,
             origDate: typeof parsed.origDate === 'string' ? parsed.origDate : undefined,
             origStart: typeof parsed.origStart === 'string' ? parsed.origStart : undefined,
+            origEnd: typeof parsed.origEnd === 'string' ? parsed.origEnd : undefined,
             isRecurring:
               typeof parsed.isRecurring === 'boolean' ? parsed.isRecurring : undefined,
           };
@@ -600,6 +609,10 @@ export function CalendarView() {
   };
 
   const handleDayColumnDragOver = (e: React.DragEvent<HTMLDivElement>, date: string) => {
+    if (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem) {
+      setDropPreview((prev) => (prev ? null : prev));
+      return;
+    }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const colRect = e.currentTarget.getBoundingClientRect();
@@ -706,10 +719,10 @@ export function CalendarView() {
     endDragCleanup();
     if (!payload) return;
 
-    const startMin = targetHour !== undefined ? targetHour * 60 : 9 * 60;
-    const dur = Math.max(30, payload.durationMinutes || 60);
-    const startTime = minutesToTime(startMin);
-    const endTime = minutesToTime(Math.min(23 * 60 + 45, startMin + dur));
+    const plan = resolveMonthDropSchedule(payload, targetDate, targetHour);
+    if (plan.skip) return;
+
+    const { scheduledStart: startTime, scheduledEnd: endTime } = plan;
 
     if (payload.kind === 'pool_task' || payload.kind === 'task_block') {
       await runAction(
@@ -722,7 +735,9 @@ export function CalendarView() {
         },
         {
           baseVersion: payload.version,
-          toastMessage: `已排期至 ${targetDate} ${startTime}-${endTime}`,
+          toastMessage: startTime
+            ? `已排期至 ${targetDate} ${startTime}-${endTime}`
+            : `已排期至 ${targetDate} 全天`,
         }
       );
       await fetchRange();
@@ -1307,6 +1322,10 @@ export function CalendarView() {
                         className={`cal-allday-cell${dropTargetKey === dropKey ? ' is-drop-over' : ''}`}
                         data-allday-drop={d.ymd}
                         onDragOver={(e) => {
+                          if (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem) {
+                            if (dropTargetKey?.startsWith('allday:')) setDropTargetKey(null);
+                            return;
+                          }
                           e.preventDefault();
                           if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
                         }}
