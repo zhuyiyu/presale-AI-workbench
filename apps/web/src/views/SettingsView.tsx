@@ -5,7 +5,9 @@ import {
   resolveModuleEnabled,
   timeToMinutesShared,
   type Actor,
+  type AiChannelDeploymentMode,
 } from '@workbench/shared';
+import { ASSISTANT_TEST_QUESTION } from '../lib/assistant-connection';
 import { IosSwitch } from '../components/IosSwitch';
 import {
   ApiError,
@@ -108,6 +110,10 @@ interface AiRemote {
   };
   connectedAgent?: ConnectedAgentInfo | null;
   standaloneDesktop?: boolean;
+  localVerified?: boolean;
+  deploymentMode?: AiChannelDeploymentMode;
+  localBridgeAllowed?: boolean;
+  localCliAllowed?: boolean;
   localAgent?: PublicLocalAgentConfig | null;
   newsStats?: Record<string, number>;
   stats?: Record<string, number>;
@@ -791,7 +797,10 @@ export function SettingsView() {
     updateVoiceStatus,
     tokens,
     channelOnline,
+    aiChannel,
     connectedAgent: storeConnectedAgent,
+    setAssistantOpen,
+    setAssistantDraftPrefill,
     models,
     defaultModel,
     runAction,
@@ -1100,7 +1109,14 @@ export function SettingsView() {
       setAiRemote(res);
       applyAiSnapshot(
         {
+          source: res.source,
+          configured: res.configured,
           online: Boolean(res.online ?? res.relayOnline),
+          localVerified: res.localVerified,
+          deploymentMode: res.deploymentMode,
+          localBridgeAllowed: res.localBridgeAllowed,
+          localCliAllowed: res.localCliAllowed,
+          agentDisplayName: res.agentDisplayName,
           connectedAgent: res.connectedAgent ?? null,
           catalog: res.catalog
             ? {
@@ -1350,7 +1366,7 @@ export function SettingsView() {
       clearLocalToken?: boolean;
     },
     toastMessage = '本机 Agent 设置已自动保存'
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const value = buildLocalAgentSavePayload({
       mode: patch.mode ?? localAgentMode,
       name: patch.name ?? localAgentName,
@@ -1367,8 +1383,8 @@ export function SettingsView() {
     };
     const task = localAgentSaveChainRef.current
       .catch(() => undefined)
-      .then(async () => {
-        if (!isSaveSessionCurrent()) return;
+      .then(async (): Promise<boolean> => {
+        if (!isSaveSessionCurrent()) return false;
         setLocalAgentSaving(true);
         try {
           await runAction(
@@ -1376,7 +1392,7 @@ export function SettingsView() {
             { key: 'local_agent_config', value },
             { toastMessage }
           );
-          if (!isSaveSessionCurrent()) return;
+          if (!isSaveSessionCurrent()) return false;
           if (patch.localToken !== undefined) {
             setLocalAgentTokenDraft('');
             setLocalAgentHasToken(true);
@@ -1385,14 +1401,16 @@ export function SettingsView() {
             setLocalAgentTokenDraft('');
             setLocalAgentHasToken(false);
           }
-          await refreshAi();
+          await refreshAi({ preserveOnError: true });
+          return true;
         } catch {
           // runAction already toasted error
+          return false;
         } finally {
           setLocalAgentSaving(false);
         }
       });
-    localAgentSaveChainRef.current = task;
+    localAgentSaveChainRef.current = task.then(() => undefined);
     return task;
   };
 
@@ -1419,12 +1437,43 @@ export function SettingsView() {
     setLocalAgentTestResult(null);
     try {
       const tokenDraft = localAgentTokenDraft.trim();
+      const nextName = localAgentName.trim();
+      const nextEndpoint = localAgentEndpoint.trim();
+      const nextModel = localAgentModel.trim();
+      const needsSave =
+        localAgentMode !== publicLocalAgent.mode ||
+        nextName !== (publicLocalAgent.name || '') ||
+        nextEndpoint !== (publicLocalAgent.endpoint || '') ||
+        nextModel !== (publicLocalAgent.model || '') ||
+        Boolean(tokenDraft);
+      // Save BEFORE testing so notifyLocalConfigChanged runs before recordVerification,
+      // keeping the fresh verification state intact and syncing real online status.
+      if (needsSave) {
+        const saved = await saveLocalAgentConfig(
+          {
+            mode: localAgentMode,
+            name: nextName,
+            endpoint: nextEndpoint,
+            model: nextModel,
+            ...(tokenDraft ? { localToken: tokenDraft } : {}),
+          },
+          '本机 Agent 配置已自动保存'
+        );
+        if (!isTestSessionCurrent()) return;
+        if (!saved) {
+          setLocalAgentTestResult({ ok: false, text: '保存配置失败，请检查地址或权限后重试' });
+          return;
+        }
+      } else {
+        await localAgentSaveChainRef.current.catch(() => undefined);
+        if (!isTestSessionCurrent()) return;
+      }
       const body = buildLocalAgentTestPayload({
         mode: localAgentMode,
-        name: localAgentName,
-        endpoint: localAgentEndpoint,
-        model: localAgentModel,
-        localTokenDraft: tokenDraft,
+        name: nextName,
+        endpoint: nextEndpoint,
+        model: nextModel,
+        localTokenDraft: '',
       });
       const res = await apiFetch<{
         ok?: boolean;
@@ -1435,29 +1484,8 @@ export function SettingsView() {
       if (res.ok === false) {
         setLocalAgentTestResult({ ok: false, text: res.error || '连接失败' });
       } else {
-        // Ensure verified draft fields are immediately persisted (Iron Rule 24)
-        // so switching straight to the right Agent panel uses the tested endpoint/model.
-        const nextName = localAgentName.trim();
-        const nextEndpoint = localAgentEndpoint.trim();
-        const nextModel = localAgentModel.trim();
-        const needsSave =
-          localAgentMode !== publicLocalAgent.mode ||
-          nextName !== (publicLocalAgent.name || '') ||
-          nextEndpoint !== (publicLocalAgent.endpoint || '') ||
-          nextModel !== (publicLocalAgent.model || '') ||
-          Boolean(tokenDraft);
-        if (needsSave) {
-          await saveLocalAgentConfig(
-            {
-              mode: localAgentMode,
-              name: nextName,
-              endpoint: nextEndpoint,
-              model: nextModel,
-              ...(tokenDraft ? { localToken: tokenDraft } : {}),
-            },
-            '本机 Agent 配置已自动保存'
-          );
-        }
+        await refreshAi({ preserveOnError: true });
+        if (!isTestSessionCurrent()) return;
         const ms =
           typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
             ? Math.max(0, Math.round(res.latencyMs))
@@ -1472,6 +1500,11 @@ export function SettingsView() {
     } finally {
       setLocalAgentTesting(false);
     }
+  };
+
+  const handleOpenAssistantTestChat = () => {
+    setAssistantDraftPrefill(ASSISTANT_TEST_QUESTION);
+    setAssistantOpen(true);
   };
 
   // WP4.2 local passcode lock (standalone desktop only)
@@ -3646,7 +3679,11 @@ export function SettingsView() {
       </section>
 
       {/* 外部助手接入 */}
-      <section className="card card-pad settings-card" data-settings-card="agent">
+      <section
+        className="card card-pad settings-card"
+        id="settings-external-agent"
+        data-settings-card="agent"
+      >
         <div className="settings-card-head">
           <div>
             <h2>外部助手接入</h2>
@@ -3719,11 +3756,62 @@ export function SettingsView() {
           />
         </div>
 
-        <div className="settings-local-agent-box" data-local-agent-section="true">
+        {(() => {
+          const localBridgeAllowed = aiLoaded
+            ? Boolean(aiRemote.localBridgeAllowed ?? aiChannel.localBridgeAllowed)
+            : Boolean(aiChannel.localBridgeAllowed || standaloneDesktop);
+          const localCliAllowed = aiLoaded
+            ? Boolean(aiRemote.localCliAllowed ?? aiChannel.localCliAllowed)
+            : Boolean(aiChannel.localCliAllowed || standaloneDesktop);
+
+          if (!localBridgeAllowed) {
+            return (
+              <div
+                className="settings-local-agent-box"
+                id="settings-local-agent"
+                data-local-agent-section="true"
+                data-local-bridge-allowed="false"
+              >
+                <div className="settings-local-agent-head">
+                  <div className="settings-local-agent-title">右侧对话通道（云端部署）</div>
+                  <p className="settings-local-agent-desc">
+                    当前云端部署未开启本机桥接，右侧实时对话由服务端助手通道（agent-worker）或兼容 Relay 助手提供。上方访问密钥用于外部 Skill / CLI 读取与提交建议，不会替代右侧对话通道。
+                  </p>
+                </div>
+                <div className="settings-local-agent-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-recheck-cloud-channel="true"
+                    disabled={aiRefreshing}
+                    onClick={() => void handleRefreshStatus()}
+                  >
+                    {aiRefreshing ? '正在检测…' : '重新检测右侧通道'}
+                  </button>
+                  <span
+                    className={`settings-inline-status ${aiOnline ? 'is-ok' : ''}`}
+                    role="status"
+                  >
+                    {aiOnline ? `右侧通道已连接（${aiAgentDisplayName}）` : '当前仍未连接，请确认服务端助手通道已启动后重试'}
+                  </span>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+        <div
+          className="settings-local-agent-box"
+          id="settings-local-agent"
+          data-local-agent-section="true"
+          data-local-bridge-allowed="true"
+        >
           <div className="settings-local-agent-head">
             <div className="settings-local-agent-title">连接本机 Agent（零商业模型 Key）</div>
             <p className="settings-local-agent-desc">
-              支持本机网关或本机 CLI，WorkBuddy 用下方插件包。
+              {localCliAllowed
+                ? '支持本机网关或本机 CLI；测试通过后右侧助手会立即连通。WorkBuddy 等外部读写助手请使用上方密钥与下方插件包。'
+                : '当前部署允许连接已配置的兼容网关；测试通过后右侧助手会立即连通。'}
             </p>
           </div>
 
@@ -3739,9 +3827,9 @@ export function SettingsView() {
               >
                 <option value="disabled">未启用</option>
                 <option value="openai_compat">本机或内网 OpenAI 兼容网关</option>
-                <option value="cli_claude">本机 Claude Code CLI</option>
-                <option value="cli_codex">本机 Codex CLI</option>
-                <option value="cli_opencode">本机 OpenCode CLI</option>
+                {localCliAllowed ? <option value="cli_claude">本机 Claude Code CLI</option> : null}
+                {localCliAllowed ? <option value="cli_codex">本机 Codex CLI</option> : null}
+                {localCliAllowed ? <option value="cli_opencode">本机 OpenCode CLI</option> : null}
               </select>
             </div>
 
@@ -3937,9 +4025,9 @@ export function SettingsView() {
             <div className="settings-local-agent-actions">
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm btn-primary"
                 data-test-local-agent="true"
-                disabled={localAgentTesting || localAgentSaving}
+                disabled={localAgentTesting}
                 onClick={() => void handleTestLocalAgent()}
               >
                 {localAgentTesting ? '测试中…' : '测试连接'}
@@ -3954,9 +4042,21 @@ export function SettingsView() {
                   {localAgentTestResult.text}
                 </span>
               ) : null}
+              {localAgentTestResult?.ok && aiOnline ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-open-assistant-test-chat="true"
+                  onClick={handleOpenAssistantTestChat}
+                >
+                  前往右侧助手试问一句
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
+          );
+        })()}
 
         <details className="settings-prompt-details" open={activeTokens.length > 0}>
           <summary className="settings-prompt-summary">

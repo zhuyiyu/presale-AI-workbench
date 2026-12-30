@@ -27,6 +27,11 @@ import type {
   ChatToolTraceEntry,
   InboxSuggestionItem,
 } from '../lib/types';
+import {
+  ASSISTANT_TEST_QUESTION,
+  resolveAssistantConnectionPresentation,
+  type AssistantCardActionKind,
+} from '../lib/assistant-connection';
 import { parseReviewLocateTarget, useWorkbench } from '../store/useWorkbenchStore';
 
 const VIEW_LABELS: Record<string, string> = {
@@ -645,7 +650,9 @@ export function AssistantPanel() {
     tasks,
     changes,
     recentChangeCount,
+    tokens,
     channelOnline,
+    aiChannel,
     models,
     defaultModel,
     quoteChip,
@@ -666,6 +673,8 @@ export function AssistantPanel() {
     calendarRange,
     refreshSlice,
     ensureSliceLoaded,
+    refreshAiStatus,
+    navigateToAgentSettings,
     accountGeneration,
     getAccountSession,
     sseStatus,
@@ -694,6 +703,11 @@ export function AssistantPanel() {
   const [allowDirectApply, setAllowDirectApply] = useState(false);
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
+  const [channelCheckBusy, setChannelCheckBusy] = useState(false);
+  const [channelCheckFeedback, setChannelCheckFeedback] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
   const failedIdRef = useRef(1);
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [textAttachments, setTextAttachments] = useState<Array<{ label: string; text: string }>>([]);
@@ -717,6 +731,85 @@ export function AssistantPanel() {
   const scopeProjectId = resolveAssistantScopeProjectId(scopeMode, selectedProjectId, preservedAssistantProjectId);
   const effectiveScopeId = resolveAssistantEffectiveScopeId(scopeMode, selectedProjectId, preservedAssistantProjectId);
   const chatEnabled = actor?.aiPolicy?.chat !== false;
+  const hasExternalTokens = useMemo(
+    () => tokens.some((t) => !t.revokedAt),
+    [tokens]
+  );
+  const connectionPresentation = useMemo(
+    () =>
+      resolveAssistantConnectionPresentation({
+        chatEnabled,
+        channel: { ...aiChannel, online: channelOnline },
+        hasExternalTokens,
+      }),
+    [aiChannel, channelOnline, chatEnabled, hasExternalTokens]
+  );
+
+  useEffect(() => {
+    if (channelOnline) {
+      setChannelCheckFeedback(null);
+    } else if (chatEnabled && actor) {
+      void ensureSliceLoaded('tokens');
+    }
+  }, [channelOnline, chatEnabled, actor, accountGeneration, ensureSliceLoaded]);
+
+  const handleAssistantCardAction = useCallback(
+    async (kind: AssistantCardActionKind) => {
+      if (kind === 'goto_local_agent' || kind === 'goto_external_agent') {
+        navigateToAgentSettings(kind === 'goto_local_agent' ? 'local' : 'external');
+        if (typeof window !== 'undefined' && window.innerWidth <= 1000) {
+          setAssistantOpen(false);
+        }
+        return;
+      }
+      if (channelCheckBusy) return;
+      setChannelCheckBusy(true);
+      setChannelCheckFeedback(null);
+      try {
+        if (kind === 'verify_local') {
+          const res = await apiFetch<{ ok?: boolean; latencyMs?: number; error?: string }>(
+            '/api/settings/local-agent/test',
+            { method: 'POST', body: {} }
+          );
+          if (res.ok === false) {
+            setChannelCheckFeedback({
+              tone: 'error',
+              text: res.error || '本机助手验证失败，请检查配置后重试。',
+            });
+            return;
+          }
+          await refreshAiStatus({ rethrow: true });
+          showToast('本机助手已验证并连通');
+          return;
+        }
+        await refreshAiStatus({ rethrow: true });
+        setChannelCheckFeedback({
+          tone: 'error',
+          text: aiChannel.localBridgeAllowed
+            ? '仍未检测到在线通道，请确认本机助手已配置并通过测试后重试。'
+            : '仍未检测到云端助手在线，请确认服务端助手通道（agent-worker）已启动后重试。',
+        });
+      } catch (err) {
+        setChannelCheckFeedback({
+          tone: 'error',
+          text:
+            err instanceof Error && err.message
+              ? err.message
+              : '检测连接失败，请稍后重试。',
+        });
+      } finally {
+        setChannelCheckBusy(false);
+      }
+    },
+    [
+      aiChannel.localBridgeAllowed,
+      channelCheckBusy,
+      navigateToAgentSettings,
+      refreshAiStatus,
+      setAssistantOpen,
+      showToast,
+    ]
+  );
   const viewLabel = VIEW_LABELS[activeView] ?? activeView;
   const normalizedSubLabel = viewSubLabel.trim();
   const screenAwarenessLabel =
@@ -2258,7 +2351,7 @@ export function AssistantPanel() {
       <div className="assistant-header">
         <div className="assistant-header-left">
           <span
-            className={`assistant-dot${channelOnline ? ' is-online' : ''}`}
+            className={`assistant-dot${connectionPresentation.dotClass ? ` ${connectionPresentation.dotClass}` : ''}`}
             aria-hidden="true"
           />
           <strong>个人 Agent</strong>
@@ -2297,10 +2390,17 @@ export function AssistantPanel() {
             {scopeMode === 'project' && scopeProjectId ? '项目会话' : '全局会话'}
           </button>
           <span
-            className={`assistant-status-text${channelOnline ? ' is-online' : ' is-offline'}`}
+            className={`assistant-status-text${
+              connectionPresentation.statusKind === 'online'
+                ? ' is-online'
+                : connectionPresentation.statusKind === 'unverified'
+                  ? ' is-pending'
+                  : ' is-offline'
+            }`}
+            data-assistant-status={connectionPresentation.statusKind}
             role="status"
           >
-            {channelOnline ? '已连接' : '离线'}
+            {connectionPresentation.headerStatusText}
           </span>
         </div>
       </div>
@@ -2547,46 +2647,99 @@ export function AssistantPanel() {
                 <div className="empty-state" data-ai-chat-disabled="true">
                   <strong>智能助手对话未开启</strong>
                 </div>
-              ) : !channelOnline ? (
-                <div className="assistant-onboarding-card" data-agent-onboarding="true">
-                  <div className="assistant-onboarding-title">接入你的个人 Agent</div>
+              ) : !channelOnline && connectionPresentation.card ? (
+                <div
+                  className="assistant-onboarding-card"
+                  data-agent-onboarding="true"
+                  data-channel-state={connectionPresentation.statusKind}
+                  data-deployment-mode={aiChannel.deploymentMode}
+                >
+                  <div className="assistant-onboarding-title">
+                    {connectionPresentation.card.title}
+                  </div>
                   <p className="assistant-onboarding-desc">
-                    本体不存模型密钥，接入本机 Agent 即可使用。
+                    {connectionPresentation.card.desc}
                   </p>
+                  <ul className="assistant-onboarding-layers" aria-label="连接状态分层">
+                    {connectionPresentation.card.layers.map((layer) => (
+                      <li key={layer.label} className="assistant-onboarding-layer">
+                        <span className="assistant-onboarding-layer-label">{layer.label}</span>
+                        <span className={`assistant-onboarding-layer-val is-${layer.tone}`}>
+                          <span className="assistant-onboarding-layer-dot" aria-hidden="true" />
+                          {layer.value}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {connectionPresentation.card.note ? (
+                    <p className="assistant-onboarding-note">
+                      {connectionPresentation.card.note}
+                    </p>
+                  ) : null}
+                  {channelCheckFeedback ? (
+                    <p
+                      className={`assistant-onboarding-feedback is-${channelCheckFeedback.tone}`}
+                      role="status"
+                    >
+                      {channelCheckFeedback.text}
+                    </p>
+                  ) : null}
                   <div className="assistant-onboarding-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm assistant-onboarding-btn"
-                      data-onboarding-goto-settings="true"
-                      onClick={() => {
-                        setActiveView('settings');
-                        if (typeof window !== 'undefined' && window.innerWidth <= 1000) {
-                          setAssistantOpen(false);
+                    {connectionPresentation.card.primaryAction ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        data-onboarding-primary={connectionPresentation.card.primaryAction.kind}
+                        data-onboarding-goto-settings={
+                          connectionPresentation.card.primaryAction.kind === 'goto_local_agent'
+                            ? 'true'
+                            : undefined
                         }
-                      }}
-                    >
-                      前往配置本机 Agent
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost assistant-onboarding-copy"
-                      data-onboarding-copy-prompt="true"
-                      onClick={() => {
-                        const origin =
-                          typeof window !== 'undefined' ? window.location.origin : '';
-                        void copyTextToClipboard(buildQuickAgentPrompt(origin)).then((ok) => {
-                          if (ok) showToast('已复制 Agent 接入提示词');
-                          else showToast('复制失败，请手动复制接入提示词', 'error');
-                        });
-                      }}
-                    >
-                      复制接入提示词
-                    </button>
+                        disabled={channelCheckBusy}
+                        onClick={() =>
+                          void handleAssistantCardAction(
+                            connectionPresentation.card!.primaryAction!.kind
+                          )
+                        }
+                      >
+                        {channelCheckBusy &&
+                        (connectionPresentation.card.primaryAction.kind === 'verify_local' ||
+                          connectionPresentation.card.primaryAction.kind === 'recheck')
+                          ? '正在检测…'
+                          : connectionPresentation.card.primaryAction.label}
+                      </button>
+                    ) : null}
+                    {connectionPresentation.card.secondaryAction ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-onboarding-secondary={connectionPresentation.card.secondaryAction.kind}
+                        disabled={channelCheckBusy}
+                        onClick={() =>
+                          void handleAssistantCardAction(
+                            connectionPresentation.card!.secondaryAction!.kind
+                          )
+                        }
+                      >
+                        {connectionPresentation.card.secondaryAction.label}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               ) : (
-                <div className="empty-state">
-                  可以在这里聊天，或粘贴截图和文件。
+                <div className="empty-state assistant-online-empty">
+                  <div>可以在这里直接问答，或粘贴截图和文件。</div>
+                  <button
+                    type="button"
+                    className="btn btn-sm assistant-starter-btn"
+                    data-assistant-starter-prompt="true"
+                    onClick={() => {
+                      setInput(ASSISTANT_TEST_QUESTION);
+                      composerTextareaRef.current?.focus();
+                    }}
+                  >
+                    试问一句：{ASSISTANT_TEST_QUESTION}
+                  </button>
                 </div>
               )
             ) : (

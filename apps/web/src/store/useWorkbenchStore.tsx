@@ -28,6 +28,11 @@ import {
 } from './mutation-effects';
 import { getDesktopModeInfo, sendDesktopNotification } from '../lib/desktop';
 import { nextRecoveryDelayMs } from '../lib/assistant-job-recovery';
+import {
+  DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT,
+  type AssistantChannelSnapshot,
+} from '../lib/assistant-connection';
+import type { AiChannelDeploymentMode, AiChannelSource } from '@workbench/shared';
 import { resolveBootstrapEntry } from '../lib/onboarding-flow';
 import { loadWidgetConnectionAsync } from '../lib/offline/sync-queue';
 import { resolveModuleEnabled, resolveStageTemplateEntries, stagesOfProjectType } from '@workbench/shared';
@@ -193,7 +198,14 @@ interface BootstrapResponse {
   settings?: Record<string, unknown>;
   healthMeta?: WorkspaceHealthMeta | null;
   aiStatus?: {
+    source?: AiChannelSource;
+    configured?: boolean;
     online?: boolean;
+    localVerified?: boolean;
+    deploymentMode?: AiChannelDeploymentMode;
+    localBridgeAllowed?: boolean;
+    localCliAllowed?: boolean;
+    agentDisplayName?: string;
     catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
     connectedAgent?: ConnectedAgentInfo | null;
   };
@@ -326,6 +338,7 @@ interface WorkbenchContextValue {
   voiceStatus: VoiceSttPublicView;
   updateVoiceStatus: (next: VoiceSttPublicView) => void;
   navigateToVoiceSettings: () => void;
+  navigateToAgentSettings: (section?: 'local' | 'external') => void;
   refreshPendingCaptureCount: () => Promise<void>;
   eodReadyNotice: { visible: boolean; message: string } | null;
   dismissEodReadyNotice: () => void;
@@ -334,6 +347,7 @@ interface WorkbenchContextValue {
   getStagesForType: (type: string) => readonly string[];
   tokens: ApiTokenView[];
   channelOnline: boolean;
+  aiChannel: AssistantChannelSnapshot;
   connectedAgent: ConnectedAgentInfo | null;
   healthMeta: WorkspaceHealthMeta | null;
   models: ModelCatalogItem[];
@@ -345,11 +359,22 @@ interface WorkbenchContextValue {
   // Actions
   refreshAll: () => Promise<void>;
   refreshActor: (opts?: { rethrow?: boolean }) => Promise<void>;
-  refreshAiStatus: () => Promise<void>;
+  refreshAiStatus: (opts?: { rethrow?: boolean }) => Promise<void>;
   accountGeneration: number;
   getAccountSession: () => { generation: number; userId: string | null };
   applyAiSnapshot: (
-    snap: { online?: boolean; connectedAgent?: ConnectedAgentInfo | null; catalog?: { defaultModel?: string; models?: ModelCatalogItem[] } },
+    snap: {
+      source?: AiChannelSource;
+      configured?: boolean;
+      online?: boolean;
+      localVerified?: boolean;
+      deploymentMode?: AiChannelDeploymentMode;
+      localBridgeAllowed?: boolean;
+      localCliAllowed?: boolean;
+      agentDisplayName?: string;
+      connectedAgent?: ConnectedAgentInfo | null;
+      catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
+    },
     expected?: { generation: number; userId: string | null }
   ) => void;
   refreshSlice: (slice: SliceId) => Promise<void>;
@@ -514,6 +539,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [voiceStatus, setVoiceStatus] = useState<VoiceSttPublicView>(DEFAULT_VOICE_STATUS);
   const [tokens, setTokens] = useState<ApiTokenView[]>([]);
   const [channelOnline, setChannelOnline] = useState(false);
+  const [aiChannel, setAiChannel] = useState<AssistantChannelSnapshot>(
+    DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT
+  );
   const [connectedAgent, setConnectedAgent] = useState<ConnectedAgentInfo | null>(null);
   const [healthMeta, setHealthMeta] = useState<WorkspaceHealthMeta | null>(null);
   const [models, setModels] = useState<ModelCatalogItem[]>([]);
@@ -754,12 +782,31 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const signal = accountAbortRef.current.signal;
     try {
       const aiRes = await apiFetch<{
+        source?: AiChannelSource;
+        configured?: boolean;
         online: boolean;
+        localVerified?: boolean;
+        deploymentMode?: AiChannelDeploymentMode;
+        localBridgeAllowed?: boolean;
+        localCliAllowed?: boolean;
+        agentDisplayName?: string;
         catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
         connectedAgent?: ConnectedAgentInfo | null;
       }>('/api/ai/models', { signal });
       if (gen !== accountGenerationRef.current) return;
       setChannelOnline(Boolean(aiRes.online));
+      setAiChannel((prev) => ({
+        source: aiRes.source ?? prev.source,
+        configured: aiRes.configured !== undefined ? Boolean(aiRes.configured) : Boolean(aiRes.online),
+        online: Boolean(aiRes.online),
+        localVerified: aiRes.localVerified !== undefined ? Boolean(aiRes.localVerified) : prev.localVerified,
+        deploymentMode: aiRes.deploymentMode ?? prev.deploymentMode,
+        localBridgeAllowed:
+          aiRes.localBridgeAllowed !== undefined ? Boolean(aiRes.localBridgeAllowed) : prev.localBridgeAllowed,
+        localCliAllowed:
+          aiRes.localCliAllowed !== undefined ? Boolean(aiRes.localCliAllowed) : prev.localCliAllowed,
+        agentDisplayName: aiRes.agentDisplayName || prev.agentDisplayName || '个人 Agent',
+      }));
       setConnectedAgent(aiRes.connectedAgent ?? null);
       setModels(aiRes.catalog?.models ?? []);
       setDefaultModel(aiRes.catalog?.defaultModel ?? '');
@@ -795,6 +842,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setPendingCaptureCount(Number(boot.pendingCaptureCount ?? 0));
     setHealthMeta(boot.healthMeta ?? null);
     setChannelOnline(Boolean(boot.aiStatus?.online));
+    setAiChannel({
+      source: boot.aiStatus?.source ?? (boot.aiStatus?.online ? 'remote' : 'none'),
+      configured: Boolean(boot.aiStatus?.configured ?? boot.aiStatus?.online),
+      online: Boolean(boot.aiStatus?.online),
+      localVerified: Boolean(boot.aiStatus?.localVerified),
+      deploymentMode: boot.aiStatus?.deploymentMode ?? 'cloud-relay',
+      localBridgeAllowed: Boolean(boot.aiStatus?.localBridgeAllowed),
+      localCliAllowed: Boolean(boot.aiStatus?.localCliAllowed),
+      agentDisplayName: boot.aiStatus?.agentDisplayName || '个人 Agent',
+    });
     setConnectedAgent(boot.aiStatus?.connectedAgent ?? null);
     setModels(boot.aiStatus?.catalog?.models ?? []);
     setDefaultModel(boot.aiStatus?.catalog?.defaultModel ?? '');
@@ -825,6 +882,20 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 120);
   }, [setActiveView]);
+
+  const navigateToAgentSettings = useCallback(
+    (section: 'local' | 'external' = 'local') => {
+      setActiveView('settings');
+      window.setTimeout(() => {
+        const id = section === 'local' ? 'settings-local-agent' : 'settings-external-agent';
+        const el =
+          document.getElementById(id) ??
+          document.getElementById('settings-external-agent');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+    },
+    [setActiveView]
+  );
 
   const refreshPendingCaptureCount = useCallback(async (opts?: { rethrow?: boolean }) => {
     const gen = accountGenerationRef.current;
@@ -1418,7 +1489,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const applyAiSnapshot = useCallback(
     (
       snap: {
+        source?: AiChannelSource;
+        configured?: boolean;
         online?: boolean;
+        localVerified?: boolean;
+        deploymentMode?: AiChannelDeploymentMode;
+        localBridgeAllowed?: boolean;
+        localCliAllowed?: boolean;
+        agentDisplayName?: string;
         connectedAgent?: ConnectedAgentInfo | null;
         catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
       },
@@ -1433,6 +1511,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
       }
       if (snap.online !== undefined) setChannelOnline(Boolean(snap.online));
+      setAiChannel((prev) => ({
+        source: snap.source ?? prev.source,
+        configured: snap.configured !== undefined ? Boolean(snap.configured) : prev.configured,
+        online: snap.online !== undefined ? Boolean(snap.online) : prev.online,
+        localVerified:
+          snap.localVerified !== undefined ? Boolean(snap.localVerified) : prev.localVerified,
+        deploymentMode: snap.deploymentMode ?? prev.deploymentMode,
+        localBridgeAllowed:
+          snap.localBridgeAllowed !== undefined
+            ? Boolean(snap.localBridgeAllowed)
+            : prev.localBridgeAllowed,
+        localCliAllowed:
+          snap.localCliAllowed !== undefined ? Boolean(snap.localCliAllowed) : prev.localCliAllowed,
+        agentDisplayName: snap.agentDisplayName || prev.agentDisplayName || '个人 Agent',
+      }));
       if (snap.connectedAgent !== undefined) setConnectedAgent(snap.connectedAgent ?? null);
       if (snap.catalog?.models !== undefined) setModels(snap.catalog.models ?? []);
       if (snap.catalog?.defaultModel !== undefined) setDefaultModel(snap.catalog.defaultModel ?? '');
@@ -1802,6 +1895,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       voiceStatus,
       updateVoiceStatus,
       navigateToVoiceSettings,
+      navigateToAgentSettings,
       refreshPendingCaptureCount,
       eodReadyNotice,
       dismissEodReadyNotice,
@@ -1810,6 +1904,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       getStagesForType,
       tokens,
       channelOnline,
+      aiChannel,
       connectedAgent,
       healthMeta,
       models,
@@ -1899,6 +1994,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       voiceStatus,
       updateVoiceStatus,
       navigateToVoiceSettings,
+      navigateToAgentSettings,
       refreshPendingCaptureCount,
       eodReadyNotice,
       dismissEodReadyNotice,
@@ -1907,6 +2003,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       getStagesForType,
       tokens,
       channelOnline,
+      aiChannel,
       connectedAgent,
       healthMeta,
       models,
