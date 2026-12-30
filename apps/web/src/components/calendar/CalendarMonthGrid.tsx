@@ -1,6 +1,7 @@
 import React from 'react';
 import { getDayBadge, type HolidayOverrides } from '@workbench/shared';
 import {
+  canDragCalendarItem,
   eventAccentClass,
   isInternalCalendarDragTypes,
   multiDaySpanForWeek,
@@ -76,11 +77,31 @@ export function CalendarMonthGrid({
                 {multiDayEvents.slice(0, 3).map((ev) => {
                   const span = multiDaySpanForWeek(ev, weekStart, weekEnd);
                   if (!span) return null;
+                  const canDrag = canDragCalendarItem(ev);
                   return (
                     <div
                       key={`${ev.id}-w${wIdx}`}
+                      data-entity-id={ev.masterId}
                       data-readonly={ev.readOnly ? 'true' : undefined}
                       data-quote-boundary="true"
+                      draggable={canDrag}
+                      onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, canDrag)}
+                      onDragStart={(e) => {
+                        if (!canDrag) return;
+                        startDrag(e, {
+                          kind: 'event',
+                          id: ev.masterId,
+                          version: ev.version,
+                          durationMinutes: 60,
+                          origDate: ev.startDate,
+                          origEndDate: ev.endDate || ev.startDate,
+                          origStart: ev.startTime || '',
+                          origEnd: ev.endTime || '',
+                          allDaySource: ev.allDay || !ev.startTime,
+                          isRecurring: Boolean(ev.rrule || ev.isRecurringInstance),
+                        });
+                      }}
+                      onDragEnd={endDragCleanup}
                       className={`cal-multiday-bar ${eventAccentClass(ev)} cal-col-start-${span.colStart} cal-col-span-${span.colSpan}`}
                       onClick={() => { if (isSelectionDragClick()) return; onOpenItem(ev); }}
                       title={ev.title}
@@ -173,24 +194,27 @@ export function CalendarMonthGrid({
                                 (timeToMinutes(it.startTime) ?? 0)
                             )
                           : 60;
+                      const canDrag = canDragCalendarItem(it);
                       return (
                         <div
                           key={it.id}
                           data-entity-id={it.masterId}
                           data-readonly={it.readOnly ? 'true' : undefined}
                           data-quote-boundary="true"
-                          draggable={!it.readOnly}
-                          onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, !it.readOnly)}
+                          draggable={canDrag}
+                          onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, canDrag)}
                           onDragStart={(e) => {
-                            if (it.readOnly) return;
+                            if (!canDrag) return;
                             startDrag(e, {
                               kind: it.kind === 'task_block' ? 'task_block' : 'event',
                               id: it.masterId,
                               version: it.version,
                               durationMinutes: dur,
                               origDate: it.startDate,
+                              origEndDate: it.endDate || it.startDate,
                               origStart: it.startTime,
                               origEnd: it.endTime,
+                              allDaySource: it.kind === 'event' && (it.allDay || !it.startTime),
                               isRecurring:
                                 it.kind === 'event' &&
                                 Boolean(it.rrule || it.isRecurringInstance),

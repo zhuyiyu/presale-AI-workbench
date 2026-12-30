@@ -16,8 +16,10 @@ export interface CalendarDragPayload {
   version: number;
   durationMinutes: number;
   origDate?: string;
+  origEndDate?: string;
   origStart?: string;
   origEnd?: string;
+  allDaySource?: boolean;
   isRecurring?: boolean;
 }
 

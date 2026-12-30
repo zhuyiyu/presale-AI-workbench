@@ -195,6 +195,56 @@ export function resolveMonthDropSchedule(
   };
 }
 
+/**
+ * Pure permission gate for calendar drag & resize interactions:
+ * blocks both external read-only sync items and viewer-only shared items (canEdit === false).
+ */
+export function canDragCalendarItem(
+  item: Pick<CalendarItem, 'readOnly' | 'canEdit'>
+): boolean {
+  return !item.readOnly && item.canEdit !== false;
+}
+
+export interface EventDropDatePayload {
+  origDate?: string;
+  origEndDate?: string;
+  allDaySource?: boolean;
+}
+
+/**
+ * Resolve startDate/endDate when dropping an event onto an all-day cell or month cell:
+ * - Preserves original multi-day span (endDate - startDate in days).
+ * - Skips no-op drops back onto the same origin date (except timed -> all-day conversion on the same date).
+ */
+export function resolveEventDropDates(
+  payload: EventDropDatePayload,
+  targetDate: string,
+  options?: { targetAllDay?: boolean }
+): { skip: true } | { skip: false; startDate: string; endDate: string } {
+  const spanDays =
+    payload.origDate && payload.origEndDate && payload.origEndDate > payload.origDate
+      ? Math.max(
+          0,
+          Math.round(
+            (parseYmdUtc(payload.origEndDate).getTime() - parseYmdUtc(payload.origDate).getTime()) /
+              86400_000
+          )
+        )
+      : 0;
+
+  if (payload.origDate === targetDate) {
+    if (!options?.targetAllDay || payload.allDaySource) {
+      return { skip: true };
+    }
+  }
+
+  return {
+    skip: false,
+    startDate: targetDate,
+    endDate: shiftYmd(targetDate, spanDays),
+  };
+}
+
 export function timeToSlotIndex(hhmm: string): number {
   const mins = timeToMinutes(hhmm);
   if (mins === null) return 36; // default 09:00

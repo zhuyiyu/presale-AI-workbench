@@ -15,12 +15,14 @@ import {
   CALENDAR_DND_MIME,
   buildMonthGrid,
   buildWeekDays,
+  canDragCalendarItem,
   eventAccentClass,
   findLocalConflicts,
   formatCalendarPeriodLabel,
   isInternalCalendarDragTypes,
   layoutDayTimedItems,
   minutesToTime,
+  resolveEventDropDates,
   resolveMonthDropSchedule,
   shouldInitiateItemDragStart,
   shiftMonthYmd,
@@ -576,8 +578,10 @@ export function CalendarView() {
           version?: unknown;
           durationMinutes?: unknown;
           origDate?: unknown;
+          origEndDate?: unknown;
           origStart?: unknown;
           origEnd?: unknown;
+          allDaySource?: unknown;
           isRecurring?: unknown;
         };
         const normalizedKind =
@@ -595,8 +599,11 @@ export function CalendarView() {
             durationMinutes:
               typeof parsed.durationMinutes === 'number' ? parsed.durationMinutes : 60,
             origDate: typeof parsed.origDate === 'string' ? parsed.origDate : undefined,
+            origEndDate: typeof parsed.origEndDate === 'string' ? parsed.origEndDate : undefined,
             origStart: typeof parsed.origStart === 'string' ? parsed.origStart : undefined,
             origEnd: typeof parsed.origEnd === 'string' ? parsed.origEnd : undefined,
+            allDaySource:
+              typeof parsed.allDaySource === 'boolean' ? parsed.allDaySource : undefined,
             isRecurring:
               typeof parsed.isRecurring === 'boolean' ? parsed.isRecurring : undefined,
           };
@@ -609,7 +616,10 @@ export function CalendarView() {
   };
 
   const handleDayColumnDragOver = (e: React.DragEvent<HTMLDivElement>, date: string) => {
-    if (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem) {
+    if (
+      draggingCalendarItem?.allDaySource ||
+      (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem)
+    ) {
       setDropPreview((prev) => (prev ? null : prev));
       return;
     }
@@ -652,7 +662,7 @@ export function CalendarView() {
     );
     const drag = parseDragPayload(e);
     endDragCleanup();
-    if (!drag) return;
+    if (!drag || drag.allDaySource) return;
 
     const durMin = Math.max(15, drag.durationMinutes || 60);
     const endMin = Math.min(24 * 60 - 1, Math.max(startSlot * 15 + 15, startSlot * 15 + durMin));
@@ -742,6 +752,12 @@ export function CalendarView() {
       );
       await fetchRange();
     } else if (payload.kind === 'event') {
+      if (targetHour !== undefined && payload.allDaySource) return;
+      const dropDates =
+        targetHour === undefined
+          ? resolveEventDropDates(payload, targetDate)
+          : { skip: false as const, startDate: targetDate, endDate: targetDate };
+      if (dropDates.skip) return;
       const dragItem = rangeItems.find(
         (it) => it.kind === 'event' && it.masterId === payload.id
       );
@@ -758,13 +774,13 @@ export function CalendarView() {
         'event.move',
         {
           id: payload.id,
-          startDate: targetDate,
-          endDate: targetDate,
+          startDate: dropDates.startDate,
+          endDate: dropDates.endDate,
           ...(targetHour !== undefined ? { startTime, endTime, allDay: false } : {}),
         },
         {
           baseVersion: payload.version,
-          toastMessage: `日程已调整至 ${targetDate}${targetHour !== undefined ? ` ${startTime}` : ''}`,
+          toastMessage: `日程已调整至 ${dropDates.startDate}${targetHour !== undefined ? ` ${startTime}` : ''}`,
         }
       );
       await fetchRange();
@@ -778,6 +794,9 @@ export function CalendarView() {
     if (!payload) return;
 
     if (payload.kind === 'pool_task' || payload.kind === 'task_block') {
+      if (payload.kind === 'task_block' && payload.origDate === targetDate && !payload.origStart) {
+        return;
+      }
       await runAction(
         'task.schedule_block',
         {
@@ -793,6 +812,8 @@ export function CalendarView() {
       );
       await fetchRange();
     } else if (payload.kind === 'event') {
+      const dropDates = resolveEventDropDates(payload, targetDate, { targetAllDay: true });
+      if (dropDates.skip) return;
       const dragItem = rangeItems.find(
         (it) => it.kind === 'event' && it.masterId === payload.id
       );
@@ -809,15 +830,15 @@ export function CalendarView() {
         'event.update',
         {
           id: payload.id,
-          startDate: targetDate,
-          endDate: targetDate,
+          startDate: dropDates.startDate,
+          endDate: dropDates.endDate,
           allDay: true,
           startTime: '',
           endTime: '',
         },
         {
           baseVersion: payload.version,
-          toastMessage: `日程已调整为 ${targetDate} 全天`,
+          toastMessage: `日程已调整为 ${dropDates.startDate} 全天`,
         }
       );
       await fetchRange();
@@ -1334,27 +1355,48 @@ export function CalendarView() {
                         }}
                         onDrop={(e) => void handleDropOnAllDay(e, d.ymd)}
                       >
-                        {allDayItems.map((it) => (
-                          <div
-                            key={`${it.id}-${d.ymd}`}
-                            data-readonly={it.readOnly ? 'true' : undefined}
-                            data-quote-boundary="true"
-                            className={`cal-month-pill ${eventAccentClass(it)}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isSelectionDragClick()) return;
-                              openItem(it);
-                            }}
-                          >
-                            <span
-                              className="cal-month-pill-title select-text"
-                              {...quoteBodyAttrs({ entityType: it.kind === 'task_block' ? 'task' : 'event', entityId: it.masterId, projectId: it.projectId ?? null, field: 'title', version: it.version })}
+                        {allDayItems.map((it) => {
+                          const canDrag = canDragCalendarItem(it);
+                          return (
+                            <div
+                              key={`${it.id}-${d.ymd}`}
+                              data-entity-id={it.masterId}
+                              data-readonly={it.readOnly ? 'true' : undefined}
+                              data-quote-boundary="true"
+                              draggable={canDrag}
+                              onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, canDrag)}
+                              onDragStart={(e) => {
+                                if (!canDrag) return;
+                                startDrag(e, {
+                                  kind: 'event',
+                                  id: it.masterId,
+                                  version: it.version,
+                                  durationMinutes: 60,
+                                  origDate: it.startDate,
+                                  origEndDate: it.endDate || it.startDate,
+                                  origStart: '',
+                                  allDaySource: true,
+                                  isRecurring: Boolean(it.rrule || it.isRecurringInstance),
+                                });
+                              }}
+                              onDragEnd={endDragCleanup}
+                              className={`cal-month-pill ${eventAccentClass(it)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isSelectionDragClick()) return;
+                                openItem(it);
+                              }}
                             >
-                              {it.title}
-                            </span>
-                            {it.readOnly ? <LockIcon /> : null}
-                          </div>
-                        ))}
+                              <span
+                                className="cal-month-pill-title select-text"
+                                {...quoteBodyAttrs({ entityType: it.kind === 'task_block' ? 'task' : 'event', entityId: it.masterId, projectId: it.projectId ?? null, field: 'title', version: it.version })}
+                              >
+                                {it.title}
+                              </span>
+                              {it.readOnly ? <LockIcon /> : null}
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })}
@@ -1496,6 +1538,7 @@ export function CalendarView() {
                           const noteText = (it.note || '').trim();
                           const noteSnippet =
                             noteText.length > 80 ? `${noteText.slice(0, 80)}…` : noteText;
+                          const canDrag = canDragCalendarItem(it);
                           return (
                             <div
                               key={it.id}
@@ -1503,11 +1546,11 @@ export function CalendarView() {
                               data-readonly={it.readOnly ? 'true' : undefined}
                               data-allday-task={pos.isAllDayTask ? 'true' : undefined}
                               data-quote-boundary="true"
-                              draggable={!it.readOnly && !isResizing}
-                              onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, !it.readOnly && !isResizing)}
+                              draggable={canDrag && !isResizing}
+                              onMouseDownCapture={(e) => handleQuoteDraggableMouseDown(e, canDrag && !isResizing)}
                               tabIndex={0}
                               onDragStart={(e) => {
-                                if (it.readOnly || isResizing) {
+                                if (!canDrag || isResizing) {
                                   if (isResizing) e.preventDefault();
                                   return;
                                 }
@@ -1517,7 +1560,9 @@ export function CalendarView() {
                                   version: it.version,
                                   durationMinutes: pos.isAllDayTask ? 60 : pos.spanSlots * 15,
                                   origDate: it.startDate,
+                                  origEndDate: it.endDate || it.startDate,
                                   origStart: it.startTime,
+                                  allDaySource: false,
                                   isRecurring:
                                     it.kind === 'event' &&
                                     Boolean(it.rrule || it.isRecurringInstance),
@@ -1615,7 +1660,7 @@ export function CalendarView() {
                                 ) : null}
                                 <div className="cal-hover-source">{itemSourceLabel(it)}</div>
                               </div>
-                              {!it.readOnly && !pos.isAllDayTask ? (
+                              {canDrag && !pos.isAllDayTask ? (
                                 <>
                                   <div
                                     className="cal-resize-handle is-top"

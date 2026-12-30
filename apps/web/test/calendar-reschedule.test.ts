@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CALENDAR_DND_MIME,
+  canDragCalendarItem,
   isInternalCalendarDragTypes,
+  resolveEventDropDates,
   resolveMonthDropSchedule,
   shouldInitiateItemDragStart,
 } from '../src/lib/calendar-grid.js';
@@ -128,4 +130,60 @@ test('item dragstart guard: rejects text-node selection drags and pre-populated 
   assert.equal(shouldInitiateItemDragStart(elementLike, ['Files']), false);
   assert.equal(shouldInitiateItemDragStart(elementLike, []), true);
   assert.equal(shouldInitiateItemDragStart(null, []), false);
+});
+
+test('all-day and multi-day event drop: preserves multi-day span and skips same-date no-op', () => {
+  // 3-day span (Dec 30 -> Jan 1, spanDays=2) shifted to Jan 4 -> Jan 6
+  assert.deepEqual(
+    resolveEventDropDates(
+      { origDate: '2026-12-30', origEndDate: '2027-01-01', allDaySource: true },
+      '2027-01-04'
+    ),
+    { skip: false, startDate: '2027-01-04', endDate: '2027-01-06' }
+  );
+
+  // Single-day all-day event shifted to another day
+  assert.deepEqual(
+    resolveEventDropDates(
+      { origDate: '2026-12-30', origEndDate: '2026-12-30', allDaySource: true },
+      '2027-01-02',
+      { targetAllDay: true }
+    ),
+    { skip: false, startDate: '2027-01-02', endDate: '2027-01-02' }
+  );
+
+  // Dropping all-day event back on same date cell is a no-op
+  assert.deepEqual(
+    resolveEventDropDates(
+      { origDate: '2026-12-30', origEndDate: '2027-01-01', allDaySource: true },
+      '2026-12-30',
+      { targetAllDay: true }
+    ),
+    { skip: true }
+  );
+  assert.deepEqual(
+    resolveEventDropDates(
+      { origDate: '2026-12-30', origEndDate: '2026-12-30', allDaySource: true },
+      '2026-12-30'
+    ),
+    { skip: true }
+  );
+
+  // Dropping a timed event onto the same date's all-day cell converts it rather than skipping
+  assert.deepEqual(
+    resolveEventDropDates(
+      { origDate: '2026-12-30', origEndDate: '2026-12-30', allDaySource: false },
+      '2026-12-30',
+      { targetAllDay: true }
+    ),
+    { skip: false, startDate: '2026-12-30', endDate: '2026-12-30' }
+  );
+});
+
+test('calendar drag permission gate: blocks external read-only and viewer-only items', () => {
+  assert.equal(canDragCalendarItem({ readOnly: false, canEdit: true }), true);
+  assert.equal(canDragCalendarItem({ readOnly: false }), true);
+  assert.equal(canDragCalendarItem({ readOnly: true, canEdit: true }), false);
+  assert.equal(canDragCalendarItem({ readOnly: true, canEdit: false }), false);
+  assert.equal(canDragCalendarItem({ readOnly: false, canEdit: false }), false);
 });
