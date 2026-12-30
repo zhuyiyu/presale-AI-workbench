@@ -56,6 +56,7 @@ export interface ProjectItem {
   version: number;
   created_at: string;
   updated_at: string;
+  canEdit?: boolean;
 }
 
 export interface TaskItem {
@@ -83,6 +84,7 @@ export interface TaskItem {
   completed_at: string;
   created_at: string;
   updated_at: string;
+  canEdit?: boolean;
 }
 
 export interface CalendarItem {
@@ -103,6 +105,7 @@ export interface CalendarItem {
   note: string;
   source: string;
   readOnly: boolean;
+  canEdit?: boolean;
   isRecurringInstance: boolean;
   status?: string;
   priority?: string;
@@ -119,6 +122,7 @@ export interface NoteItem {
   version: number;
   created_at: string;
   updated_at: string;
+  canEdit?: boolean;
 }
 
 export interface InboxSuggestionItem {

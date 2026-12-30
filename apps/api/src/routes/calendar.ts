@@ -10,6 +10,7 @@ import {
 import type { AuthEnv } from '../auth/middleware.js';
 import {
   DomainError,
+  listUserProjectRoles,
   listVisibleEventsInRange,
   listVisibleProjects,
   listVisibleTasks,
@@ -38,6 +39,7 @@ export interface UnifiedCalendarItem {
   note: string;
   source: string;
   readOnly: boolean;
+  canEdit: boolean;
   isRecurringInstance: boolean;
   status?: string;
   priority?: string;
@@ -79,6 +81,7 @@ function timeToMinutes(hhmm: string): number | null {
 
 function mapEventRowToItem(
   e: DbEventRow,
+  canEdit: boolean,
   overrideDate?: { startDate: string; endDate: string; isRecurringInstance: boolean }
 ): UnifiedCalendarItem {
   const startDate = overrideDate ? overrideDate.startDate : e.start_date;
@@ -102,12 +105,13 @@ function mapEventRowToItem(
     note: e.note,
     source: e.source,
     readOnly: Boolean(e.read_only),
+    canEdit,
     isRecurringInstance,
     version: e.version,
   };
 }
 
-function mapScheduledTaskToItem(t: DbTaskRow): UnifiedCalendarItem {
+function mapScheduledTaskToItem(t: DbTaskRow, canEdit: boolean): UnifiedCalendarItem {
   const hasTime = Boolean(t.scheduled_start);
   return {
     id: `task_block:${t.id}`,
@@ -127,6 +131,7 @@ function mapScheduledTaskToItem(t: DbTaskRow): UnifiedCalendarItem {
     note: t.note,
     source: 'task',
     readOnly: false,
+    canEdit,
     isRecurringInstance: false,
     status: t.status,
     priority: t.priority,
@@ -150,16 +155,44 @@ export function queryCalendarRange(
   taskBlocks: UnifiedCalendarItem[];
   items: UnifiedCalendarItem[];
 } {
+  const visibleProjects = listVisibleProjects(db, actor, { forGlobalAi: false });
+  const projectById = new Map(visibleProjects.map((p) => [p.id, p]));
+  const roleMap = listUserProjectRoles(db, actor.userId);
+
+  const resolveEventCanEdit = (e: DbEventRow): boolean => {
+    if (e.read_only) return false;
+    const proj = e.project_id ? projectById.get(e.project_id) : undefined;
+    const memberRole = e.project_id ? (roleMap.get(e.project_id) ?? null) : null;
+    return can(actor, 'event.update', {
+      ownerId: e.owner_id,
+      projectOwnerId: proj?.owner_id,
+      projectVisibility: proj?.visibility,
+      projectMemberRole: memberRole,
+    });
+  };
+
+  const resolveTaskCanEdit = (t: DbTaskRow): boolean => {
+    const proj = t.project_id ? projectById.get(t.project_id) : undefined;
+    const memberRole = t.project_id ? (roleMap.get(t.project_id) ?? null) : null;
+    return can(actor, 'task.update', {
+      ownerId: t.owner_id,
+      projectOwnerId: proj?.owner_id,
+      projectVisibility: proj?.visibility,
+      projectMemberRole: memberRole,
+    });
+  };
+
   const rawEvents = listVisibleEventsInRange(db, actor, fromDate, toDate, options);
   const expandedEvents: UnifiedCalendarItem[] = [];
 
   for (const e of rawEvents) {
+    const eventCanEdit = resolveEventCanEdit(e);
     if (e.rrule && e.rrule.trim()) {
       const spanDays = daysBetweenYmd(e.start_date, e.end_date);
       const occDates = expandRRuleInRange(e.rrule, e.start_date, fromDate, toDate);
       for (const occStart of occDates) {
         expandedEvents.push(
-          mapEventRowToItem(e, {
+          mapEventRowToItem(e, eventCanEdit, {
             startDate: occStart,
             endDate: addDaysYmd(occStart, spanDays),
             isRecurringInstance: true,
@@ -167,7 +200,7 @@ export function queryCalendarRange(
         );
       }
     } else if (e.start_date <= toDate && e.end_date >= fromDate) {
-      expandedEvents.push(mapEventRowToItem(e));
+      expandedEvents.push(mapEventRowToItem(e, eventCanEdit));
     }
   }
 
@@ -180,7 +213,7 @@ export function queryCalendarRange(
         t.scheduled_date <= toDate &&
         t.status !== 'cancelled'
     )
-    .map(mapScheduledTaskToItem);
+    .map((t) => mapScheduledTaskToItem(t, resolveTaskCanEdit(t)));
 
   const items = [...expandedEvents, ...taskBlocks].sort((a, b) => {
     if (a.startDate !== b.startDate) return a.startDate.localeCompare(b.startDate);

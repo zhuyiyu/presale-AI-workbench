@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import rootPkg from '../../../package.json' with { type: 'json' };
 import {
   ActionEnvelopeSchema,
+  can,
   groupTasksByProject,
   groupTasksByTime,
   isRestrictedTokenActor,
@@ -34,6 +35,7 @@ import {
 import type { BootstrapOptions } from './auth/bootstrap.js';
 import {
   DomainError,
+  listUserProjectRoles,
   listVisibleProjects,
   listVisibleTasks,
   safeJsonParse,
@@ -559,11 +561,34 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
     const from = pickYmd(c.req.query('from'), addDaysYmd(today, -15));
     const to = pickYmd(c.req.query('to'), addDaysYmd(today, 45));
 
-    const projects = listVisibleProjects(db, actor, { forGlobalAi: false });
+    const roleMap = listUserProjectRoles(db, actor.userId);
+    const rawProjects = listVisibleProjects(db, actor, { forGlobalAi: false });
+    const projectById = new Map(rawProjects.map((p) => [p.id, p]));
+    const projects = rawProjects.map((p) => ({
+      ...p,
+      canEdit: can(actor, 'project.update', {
+        ownerId: p.owner_id,
+        projectOwnerId: p.owner_id,
+        projectVisibility: p.visibility,
+        projectMemberRole: roleMap.get(p.id) ?? null,
+      }),
+    }));
     const tasks = sortTasksByCriticalDate(
       listVisibleTasks(db, actor, { forGlobalAi: false }),
       today
-    );
+    ).map((t) => {
+      const proj = t.project_id ? projectById.get(t.project_id) : undefined;
+      const memberRole = t.project_id ? (roleMap.get(t.project_id) ?? null) : null;
+      return {
+        ...t,
+        canEdit: can(actor, 'task.update', {
+          ownerId: t.owner_id,
+          projectOwnerId: proj?.owner_id,
+          projectVisibility: proj?.visibility,
+          projectMemberRole: memberRole,
+        }),
+      };
+    });
     const events = queryCalendarRange(db, actor, from, to, { forGlobalAi: false }).items;
     const inbox = listInboxSuggestions(db, actor.userId, 'pending');
     const settings = loadUserSettingsForActor(db, actor, { localAgentBridge });
@@ -774,7 +799,16 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
   app.get('/api/projects', (c) => {
     const actor = c.get('actor');
     const forGlobalAi = c.req.query('globalAi') === '1';
-    const projects = listVisibleProjects(db, actor, { forGlobalAi });
+    const roleMap = listUserProjectRoles(db, actor.userId);
+    const projects = listVisibleProjects(db, actor, { forGlobalAi }).map((p) => ({
+      ...p,
+      canEdit: can(actor, 'project.update', {
+        ownerId: p.owner_id,
+        projectOwnerId: p.owner_id,
+        projectVisibility: p.visibility,
+        projectMemberRole: roleMap.get(p.id) ?? null,
+      }),
+    }));
     return c.json({ ok: true, projects });
   });
 
@@ -784,7 +818,24 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
     const forGlobalAi = c.req.query('globalAi') === '1';
     const today = c.req.query('today') ?? new Date().toISOString().slice(0, 10);
     const groupBy = c.req.query('groupBy') ?? '';
-    const tasks = sortTasksByCriticalDate(listVisibleTasks(db, actor, { forGlobalAi }), today);
+    const roleMap = listUserProjectRoles(db, actor.userId);
+    const visibleProjects = listVisibleProjects(db, actor, { forGlobalAi: false });
+    const projectById = new Map(visibleProjects.map((p) => [p.id, p]));
+    const tasks = sortTasksByCriticalDate(listVisibleTasks(db, actor, { forGlobalAi }), today).map(
+      (t) => {
+        const proj = t.project_id ? projectById.get(t.project_id) : undefined;
+        const memberRole = t.project_id ? (roleMap.get(t.project_id) ?? null) : null;
+        return {
+          ...t,
+          canEdit: can(actor, 'task.update', {
+            ownerId: t.owner_id,
+            projectOwnerId: proj?.owner_id,
+            projectVisibility: proj?.visibility,
+            projectMemberRole: memberRole,
+          }),
+        };
+      }
+    );
 
     if (groupBy === 'time') {
       return c.json({ ok: true, today, tasks, groups: groupTasksByTime(tasks, today) });

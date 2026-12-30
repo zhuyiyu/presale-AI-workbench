@@ -379,6 +379,16 @@ export function getProjectMemberRole(
   return row ? row.role : null;
 }
 
+export function listUserProjectRoles(
+  db: DatabaseSync,
+  userId: string
+): Map<string, ProjectRole> {
+  const rows = db
+    .prepare('SELECT project_id, role FROM project_members WHERE user_id = ?')
+    .all(userId) as Array<{ project_id: string; role: ProjectRole }>;
+  return new Map(rows.map((r) => [r.project_id, r.role]));
+}
+
 export function getProjectAudienceUserIds(db: DatabaseSync, projectId: string): string[] {
   const project = db
     .prepare('SELECT owner_id FROM projects WHERE id = ?')
