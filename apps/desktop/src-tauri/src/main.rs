@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod desktop_embed;
 mod desktop_prefs;
 #[cfg(feature = "standalone-sidecar")]
@@ -24,7 +25,8 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, Url, WebviewWindow,
     WindowEvent,
 };
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+#[cfg(not(target_os = "windows"))]
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 
@@ -1867,7 +1869,7 @@ fn main() {
         None => return,
     }));
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .on_permission_request(|webview, kind| match kind {
             // Backed by WebView2's PermissionRequested event on Windows:
             // allow microphone requests from trusted Workbench origins while
@@ -1881,12 +1883,15 @@ fn main() {
             _ => PermissionResponse::Default,
         })
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        // HKCU user-level autostart — ZERO UAC admin elevation required
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
-        ))
+        .plugin(tauri_plugin_notification::init());
+    // Non-Windows keeps tauri-plugin-autostart behavior unchanged. Windows uses
+    // the HKCU-only autostart module so admin sessions never touch machine entries.
+    #[cfg(not(target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        MacosLauncher::LaunchAgent,
+        Some(vec!["--minimized"]),
+    ));
+    builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -2068,13 +2073,7 @@ fn main() {
                         toggle_widget_visibility(app);
                     }
                     "toggle_autostart" => {
-                        let mgr = app.autolaunch();
-                        let enabled = mgr.is_enabled().unwrap_or(false);
-                        if enabled {
-                            let _ = mgr.disable();
-                        } else {
-                            let _ = mgr.enable();
-                        }
+                        autostart::toggle(app);
                     }
                     "quit" => {
                         shutdown_sidecar_once(app);
