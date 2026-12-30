@@ -9,6 +9,8 @@ export type AiChannelProtocolVersion = '1.0' | '1.1';
 
 export type AiChannelSource = 'remote' | 'local' | 'none';
 
+export type AiChannelDeploymentMode = 'standalone' | 'cloud-fixed' | 'cloud-relay';
+
 export type AiChannelCapabilityKey = 'memory' | 'hostDocs';
 
 export type AiChannelFeatureReason =
@@ -79,6 +81,9 @@ export interface AiChannelResolvedView {
   features: AiChannelFeatures;
   localVerified?: boolean;
   localConfigFingerprint?: string | null;
+  deploymentMode?: AiChannelDeploymentMode;
+  localBridgeAllowed?: boolean;
+  localCliAllowed?: boolean;
 }
 
 export interface AiStructuredSuggestionDto {

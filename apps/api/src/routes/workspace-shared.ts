@@ -9,6 +9,7 @@ import {
   resolveNewsQuoteContent,
   resolveRelayCapabilityMode,
   type Actor,
+  type AiChannelDeploymentMode,
   type Permission,
 } from '@workbench/shared';
 import type { ActionEngine } from '../actions/engine.js';
@@ -16,6 +17,7 @@ import { safePending } from '../actions/suggestion-guard.js';
 import { normalizeSuggestion, sanitizePublicSource } from '../actions/suggestion-normalizer.js';
 import {
   disabledPublicLocalAgentConfig,
+  isLocalCliDisabled,
   readLocalAgentConfig,
   toPublicLocalAgentConfig,
   type LocalAgentBridge,
@@ -418,6 +420,40 @@ export function mapNewsRow(r: DbNewsRow): MappedNewsItem {
 
 export function requestedCapabilityFor(actor: Actor): 'restricted' | 'work_assist' {
   return resolveRelayCapabilityMode(actor) === 'full' ? 'work_assist' : 'restricted';
+}
+
+export function resolveChannelDeploymentInfo(
+  localAgentBridge: LocalAgentBridge | undefined,
+  actor: Actor,
+  standaloneDesktop?: boolean
+): {
+  deploymentMode: AiChannelDeploymentMode;
+  localBridgeAllowed: boolean;
+  localCliAllowed: boolean;
+} {
+  if (!localAgentBridge) {
+    return {
+      deploymentMode: standaloneDesktop ? 'standalone' : 'cloud-relay',
+      localBridgeAllowed: false,
+      localCliAllowed: false,
+    };
+  }
+  const policy = localAgentBridge.getPolicy();
+  const decision = localAgentBridge.evaluateActor(actor);
+  const deploymentMode: AiChannelDeploymentMode =
+    policy.mode === 'standalone' || standaloneDesktop
+      ? 'standalone'
+      : policy.mode === 'cloud-fixed'
+        ? 'cloud-fixed'
+        : policy.mode === 'test' && decision.allowed
+          ? 'standalone'
+          : 'cloud-relay';
+  const localBridgeAllowed = Boolean(decision.allowed);
+  const localCliAllowed =
+    localBridgeAllowed &&
+    (policy.mode === 'standalone' || policy.mode === 'test') &&
+    !isLocalCliDisabled(policy);
+  return { deploymentMode, localBridgeAllowed, localCliAllowed };
 }
 
 export function resolveChannelView(

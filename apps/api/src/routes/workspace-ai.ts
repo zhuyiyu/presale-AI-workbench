@@ -23,6 +23,7 @@ import {
   isValidModelId,
   relayCanAttempt,
   resolveAiSettingsView,
+  resolveChannelDeploymentInfo,
   resolveChannelView,
   truncateText,
   type WorkspaceRoutesOptions,
@@ -46,6 +47,7 @@ export function registerWorkspaceAiRoutes(
     }
     const restricted = isRestrictedTokenActor(actor);
     const channel = resolveChannelView(relayBridge, actor);
+    const deployment = resolveChannelDeploymentInfo(localAgentBridge, actor, standaloneDesktop);
     const view = resolveAiSettingsView(db, actor.userId, relayBridge, actor, channel);
     const newsStats = computeNewsStats(db);
     const localSnap =
@@ -71,6 +73,9 @@ export function registerWorkspaceAiRoutes(
       connectedAgent: channel.connectedAgent,
       relayOnline: channel.online,
       standaloneDesktop: Boolean(standaloneDesktop),
+      deploymentMode: deployment.deploymentMode,
+      localBridgeAllowed: deployment.localBridgeAllowed,
+      localCliAllowed: deployment.localCliAllowed,
       localAgent:
         !restricted && localAgentBridge && localCfg
           ? toPublicLocalAgentConfig(

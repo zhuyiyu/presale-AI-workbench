@@ -67,6 +67,7 @@ import {
   getRecentChangeSummary,
   listInboxSuggestions,
   loadUserSettingsForActor,
+  resolveChannelDeploymentInfo,
   resolveHealthSiyuanMeta,
   resolveHealthSnapshotMeta,
 } from './routes/workspace-shared.js';
@@ -576,6 +577,7 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
     );
 
     const aiView = relayBridge.resolveForActor(actor);
+    const aiDeployment = resolveChannelDeploymentInfo(localAgentBridge, actor, standaloneDesktop);
     return c.json({
       ok: true,
       today,
@@ -597,6 +599,10 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
         connectedAgent: aiView.connectedAgent,
         agentDisplayName: aiView.agentDisplayName,
         features: aiView.features,
+        localVerified: 'localVerified' in aiView ? Boolean(aiView.localVerified) : false,
+        deploymentMode: aiDeployment.deploymentMode,
+        localBridgeAllowed: aiDeployment.localBridgeAllowed,
+        localCliAllowed: aiDeployment.localCliAllowed,
       },
       unreadLearningCount: countUnreadLearningDays(db, actor.userId),
       pendingCaptureCount,
@@ -751,6 +757,8 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
     createAiRoutes({
       db,
       relayBridge,
+      localAgentBridge,
+      standaloneDesktop,
       actionEngine,
       quotaGuard: options.quotaGuard ?? (edition === 'enterprise' ? createDailyAiQuotaGuard(db) : noopAiQuotaGuard),
       sseHub,

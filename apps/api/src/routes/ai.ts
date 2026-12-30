@@ -53,8 +53,10 @@ import {
   safeJsonParse,
 } from '../db/repositories.js';
 import type { SseHub } from '../sse/hub.js';
+import type { LocalAgentBridge } from '../ai/local-agent-bridge.js';
 import {
   resolveAiSettingsView,
+  resolveChannelDeploymentInfo,
   resolveChannelView,
   relayCanAttempt,
 } from './workspace-shared.js';
@@ -406,6 +408,8 @@ export function setAsyncDispatchGateForTest(
 export function createAiRoutes(options: {
   db: DatabaseSync;
   relayBridge: RelayBridge;
+  localAgentBridge?: LocalAgentBridge;
+  standaloneDesktop?: boolean;
   actionEngine: ActionEngine;
   quotaGuard?: AiQuotaGuard;
   sseHub?: SseHub;
@@ -415,7 +419,7 @@ export function createAiRoutes(options: {
   ) => void;
 }): Hono<AuthEnv> {
   const app = new Hono<AuthEnv>();
-  const { db, relayBridge, actionEngine } = options;
+  const { db, relayBridge, localAgentBridge, standaloneDesktop, actionEngine } = options;
   const sseHub = options.sseHub;
   const quotaGuard = options.quotaGuard ?? noopAiQuotaGuard;
   const activeJobs = new Map<string, ActiveJobRuntime>();
@@ -476,6 +480,7 @@ export function createAiRoutes(options: {
   app.get('/models', (c) => {
     const actor = c.get('actor');
     const channel = resolveChannelView(relayBridge, actor);
+    const deployment = resolveChannelDeploymentInfo(localAgentBridge, actor, standaloneDesktop);
     return c.json({
       ok: true,
       source: channel.source,
@@ -484,6 +489,10 @@ export function createAiRoutes(options: {
       protocolVersion: channel.protocolVersion,
       features: channel.features,
       agentDisplayName: channel.agentDisplayName,
+      localVerified: 'localVerified' in channel ? Boolean(channel.localVerified) : false,
+      deploymentMode: deployment.deploymentMode,
+      localBridgeAllowed: deployment.localBridgeAllowed,
+      localCliAllowed: deployment.localCliAllowed,
       capabilityMode: resolveRelayCapabilityMode(actor),
       canChat: can(actor, 'ai.chat'),
       canHostMemory: channel.features.memory.effective,
