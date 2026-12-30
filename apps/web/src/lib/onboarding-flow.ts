@@ -23,6 +23,86 @@ export function resolveOnboardingOrigin(explicitOrigin?: string): string {
   if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
   return 'http://127.0.0.1:8787';
 }
+export const FIRST_LAUNCH_TEST_QUESTION = '今天有哪些重点任务或待跟进事项？';
+
+export type OnboardingLayerTone = 'ok' | 'pending' | 'muted';
+
+export interface OnboardingLayerStatus {
+  id: 'account' | 'cli' | 'sidebar';
+  label: string;
+  value: string;
+  detail: string;
+  tone: OnboardingLayerTone;
+}
+
+export type AgentSetupOutcomeKind = 'ready' | 'pending' | 'auth_required' | 'recovery' | 'error';
+
+export interface AgentSetupCheckResult {
+  ready: boolean;
+  kind: AgentSetupOutcomeKind;
+  message: string;
+  nextStep: string;
+  canRetry: boolean;
+  canFallbackManual: boolean;
+}
+
+export function resolveOnboardingLayerStatuses(input: {
+  mode: BootstrapMode;
+  step: OnboardingStep;
+  accountReady?: boolean;
+}): OnboardingLayerStatus[] {
+  const accountLayer: OnboardingLayerStatus = input.accountReady
+    ? {
+        id: 'account',
+        label: '机主账号',
+        value: '已就绪',
+        detail: '一次性初始化已完成，请用机主凭据登录。',
+        tone: 'ok',
+      }
+    : input.mode === 'cloud' && input.step === 'deployer'
+      ? {
+          id: 'account',
+          label: '机主账号',
+          value: '待验证部署者',
+          detail: '云端首次建号需先由机主提供一次性部署者验证码。',
+          tone: 'pending',
+        }
+      : {
+          id: 'account',
+          label: '机主账号',
+          value: '待创建',
+          detail: '一次性初始化，建好后已有账号不会被覆盖。',
+          tone: 'pending',
+        };
+
+  const cliLayer: OnboardingLayerStatus = {
+    id: 'cli',
+    label: '命令行（Skill / CLI）',
+    value: '待机主授权',
+    detail: '登录后在「设置 → 外部助手接入」生成访问密钥；默认仅只读与待确认建议，不自动高权。',
+    tone: 'muted',
+  };
+
+  const sidebarLayer: OnboardingLayerStatus =
+    input.mode === 'standalone'
+      ? {
+          id: 'sidebar',
+          label: '右栏对话通道',
+          value: '登录后接入验证',
+          detail: '与账号、命令行独立；登录后在「设置 → 连接本机 Agent」测通并验证右栏真实问答。',
+          tone: 'muted',
+        }
+      : {
+          id: 'sidebar',
+          label: '右栏对话通道',
+          value: '取决于云端助手',
+          detail: '与账号、命令行独立；需服务端助手通道（agent-worker）在线，未支持时可稍后重检。',
+          tone: 'muted',
+        };
+
+  return [accountLayer, cliLayer, sidebarLayer];
+}
+
 export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapMode; instanceId?: string; deployerCode?: string }): string {
   const origin = resolveOnboardingOrigin(input.origin);
   const endpoint = `${origin}/api/auth/bootstrap/agent-setup`;
@@ -34,6 +114,13 @@ export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapM
     : [
         '- 单机本地模式：无需部署者验证码，请直接在本机向上述地址发起 HTTP POST 请求即可（无需先登录或获取 Cookie）。',
         '- 示例请求体 JSON：{"username":"我的用户名","generatePassword":true,"preferences":{"enableNews":false,"enableLearning":false}}',
+      ];
+  const sidebarGuidance = input.mode === 'cloud'
+    ? [
+        '- 右栏对话通道（云端）：若服务端已部署并在线（GET /api/settings/ai 返回 online: true），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若当前后台助手不支持或未在线（agent-worker 未启动），请如实说明右栏未连接并提示机主稍后重试检测，切勿模拟成功。',
+      ]
+    : [
+        '- 右栏对话通道（单机）：若当前环境可自动完成本机兼容网关配置并通过连接测试（POST /api/settings/local-agent/test），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若使用本机 CLI（Claude Code / Codex / OpenCode），需由机主本人在「设置 → 连接本机 Agent」通过系统选择器批准程序后测试，遇此情况请说明下一步并等待机主授权后再继续。',
       ];
   return [
     '请帮我在个人工作台完成首次初始化，通过接口一次创建机主账号并完成基础偏好配置。',
@@ -50,18 +137,70 @@ export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapM
     '',
     '请帮我创建个人工作台机主账号（如未指定密码请自动生成强密码）并完成基础配置，完成后把登录地址、用户名和登录密码汇报给我',
     '',
-    '完成后汇报与异常处理要求：',
+    '三层状态区分与后续联调引导：',
+    '- 账号状态：agent-setup 返回 HTTP 201 仅代表「机主账号已就绪」（一次性初始化）；不代表命令行（Skill / CLI）已授权，也不代表右栏实时对话已连通。',
+    '- 命令行状态（需机主授权）：外部 Skill / CLI 访问密钥（wba_）必须由机主登录后在「设置 → 外部助手接入」亲自生成并授权；禁止自动开启高权直写（directWrite），默认仅使用只读查询和提交待确认建议（propose）。',
+    ...sidebarGuidance,
+    '',
+    '安全边界与异常处理要求：',
     '- 成功时接口返回 HTTP 201 与 { ok: true, createdBy: "agent", username, displayName, passwordGenerated, initialPassword, credentialsNote, ... }。',
-    '- 若 passwordGenerated 为 true，登录密码仅在本次响应的 initialPassword 字段中一次性返回；请原样完整读取并汇报给我（切勿打码、截断或省略），密码就是你设置的或服务端生成的登录密码。不要把密码写入磁盘文件或日志。',
-    '- 若返回 409 already_initialized，说明机主账号已存在，切勿重复创建，直接告诉我使用已有凭据登录。',
-    '- 汇报完凭据后，请提醒我回到引导页点击「助手已完成，去登录」。',
+    '- 若 passwordGenerated 为 true，登录密码仅在本次响应的 initialPassword 字段中一次性返回；请原样完整读取并仅在当前对话向我汇报（切勿打码、截断或省略）。严禁把密码、访问密钥（wba_）、部署者验证码或网关密钥写入磁盘文件、聊天日志、截图或验收证据。',
+    '- 若返回 409 already_initialized，说明机主账号已存在，切勿重复创建或覆盖，直接告诉我使用已有凭据登录。',
+    '- 汇报完凭据与三层状态后，请提醒我回到引导页点击「助手已完成，去登录」（若尚未完成或后台助手不支持，提示我查看下一步并可重新检测或改用手动创建）。',
   ].join('\n');
 }
-export function evaluateAgentSetupStatus(status: Pick<BootstrapStatusResponse, 'needsBootstrap' | 'state'>): { ready: boolean; message: string } {
-  if (!status.needsBootstrap || status.state === 'initialized') {
-    return { ready: true, message: '机主账号已就绪，请用助手汇报的用户名和密码登录' };
+export function evaluateAgentSetupStatus(
+  status: Pick<BootstrapStatusResponse, 'needsBootstrap' | 'state'> & Partial<Pick<BootstrapStatusResponse, 'mode' | 'deployerVerificationRequired' | 'recoveryHint'>>,
+  options?: { hasDeployerCode?: boolean }
+): AgentSetupCheckResult {
+  if (status.state === 'ambiguous_owner' || status.state === 'owner_disabled' || status.state === 'owner_error') {
+    return {
+      ready: false,
+      kind: 'recovery',
+      message: status.recoveryHint || '检测到已有账号，但机主状态需要先在本地确认或恢复。',
+      nextStep: '为保护已有数据，系统不会覆盖原机主；请按本地恢复指引处理后直接使用账号密码登录。',
+      canRetry: true,
+      canFallbackManual: false,
+    };
   }
-  return { ready: false, message: '还没检测到已建好的账号，请确认助手已执行完毕后重试' };
+  if (!status.needsBootstrap || status.state === 'initialized') {
+    return {
+      ready: true,
+      kind: 'ready',
+      message: '机主账号已就绪，请用助手汇报的用户名和密码登录',
+      nextStep: '登录后命令行（Skill / CLI）需在设置页由你授权，右栏对话通道需在线或测试通过后再验证真实问答。',
+      canRetry: false,
+      canFallbackManual: false,
+    };
+  }
+  if (status.mode === 'cloud' && status.deployerVerificationRequired && !options?.hasDeployerCode) {
+    return {
+      ready: false,
+      kind: 'auth_required',
+      message: '还没检测到已建好的账号，请确认助手已执行完毕后重试',
+      nextStep: '云端建号需机主授权：请先在下方填入部署者验证码再复制提示词发给助手，完成后点击「重新检测」。',
+      canRetry: true,
+      canFallbackManual: false,
+    };
+  }
+  return {
+    ready: false,
+    kind: 'pending',
+    message: '还没检测到已建好的账号，请确认助手已执行完毕后重试',
+    nextStep: '若后台助手暂不支持自动调用或仍在执行，可等待后点击「重新检测」，或改用下方「手动创建」。',
+    canRetry: true,
+    canFallbackManual: true,
+  };
+}
+export function evaluateAgentSetupCheckError(err: unknown): AgentSetupCheckResult {
+  return {
+    ready: false,
+    kind: 'error',
+    message: formatBootstrapError(err),
+    nextStep: '请确认工作台服务正常且网络可达后点击「重新检测」，或改用下方手动创建。',
+    canRetry: true,
+    canFallbackManual: true,
+  };
 }
 export async function copyTextToClipboard(text: string, clipboard?: { writeText(text: string): Promise<void> } | null): Promise<boolean> {
   const target = clipboard !== undefined ? clipboard : (typeof navigator !== 'undefined' ? navigator.clipboard : undefined);

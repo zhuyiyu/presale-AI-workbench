@@ -6,7 +6,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BootstrapStatusResponse } from '@workbench/shared';
 import {
-  buildAgentSetupPrompt, copyTextToClipboard, evaluateAgentSetupStatus,
+  buildAgentSetupPrompt, copyTextToClipboard, evaluateAgentSetupCheckError, evaluateAgentSetupStatus,
+  FIRST_LAUNCH_TEST_QUESTION, resolveOnboardingLayerStatuses,
 } from '../src/lib/onboarding-flow';
 import { FirstUseOnboarding } from '../src/components/FirstUseOnboarding';
 
@@ -19,22 +20,84 @@ test('AGENT-UI prompt builder embeds origin, endpoint, params, bootstrap and exa
   const cloudPrompt = buildAgentSetupPrompt({ origin: 'https://wb.example.com', mode: 'cloud', instanceId: 'inst_cloud_agent', deployerCode: 'SYNTH-DEP-CODE' });
   assert.ok(cloudPrompt.includes('https://wb.example.com'));
   assert.ok(cloudPrompt.includes('/api/auth/bootstrap/agent-setup'));
-  for (const token of ['deployerCode', 'generatePassword', 'preferences', 'enableNews', 'enableLearning', 'SYNTH-DEP-CODE', REPORT_SENTENCE]) {
+  for (const token of [
+    'deployerCode', 'generatePassword', 'preferences', 'enableNews', 'enableLearning', 'SYNTH-DEP-CODE', REPORT_SENTENCE,
+    '账号状态', '命令行状态', '右栏对话通道（云端）', FIRST_LAUNCH_TEST_QUESTION, 'agent-worker', 'directWrite', 'propose',
+    '409 already_initialized', '聊天日志、截图或验收证据',
+  ]) {
     assert.ok(cloudPrompt.includes(token), `cloud prompt missing ${token}`);
   }
   const standalonePrompt = buildAgentSetupPrompt({ origin: 'http://127.0.0.1:8787', mode: 'standalone' });
   assert.ok(standalonePrompt.includes('http://127.0.0.1:8787/api/auth/bootstrap/agent-setup'));
-  for (const token of ['单机', 'generatePassword', REPORT_SENTENCE]) assert.ok(standalonePrompt.includes(token), `standalone prompt missing ${token}`);
+  for (const token of [
+    '单机', 'generatePassword', REPORT_SENTENCE, '右栏对话通道（单机）', '/api/settings/local-agent/test',
+    FIRST_LAUNCH_TEST_QUESTION, '系统选择器批准程序', 'directWrite', '聊天日志、截图或验收证据',
+  ]) assert.ok(standalonePrompt.includes(token), `standalone prompt missing ${token}`);
   assert.equal(standalonePrompt.includes('在此填入部署者验证码'), false);
 });
 
-test('AGENT-UI status check evaluation and clipboard helper', async () => {
+test('AGENT-UI status check evaluation, layered states, error retry and clipboard helper', async () => {
   const ready = evaluateAgentSetupStatus({ needsBootstrap: false, state: 'initialized' });
   assert.equal(ready.ready, true);
+  assert.equal(ready.kind, 'ready');
+  assert.equal(ready.canRetry, false);
   assert.ok(ready.message.includes('机主账号已就绪，请用助手汇报的用户名和密码登录'));
-  const pending = evaluateAgentSetupStatus({ needsBootstrap: true, state: 'needs_bootstrap' });
+  assert.ok(ready.nextStep.includes('命令行（Skill / CLI）') && ready.nextStep.includes('右栏对话通道'));
+
+  const pending = evaluateAgentSetupStatus({ needsBootstrap: true, state: 'needs_bootstrap', mode: 'standalone' });
   assert.equal(pending.ready, false);
+  assert.equal(pending.kind, 'pending');
+  assert.equal(pending.canRetry, true);
+  assert.equal(pending.canFallbackManual, true);
   assert.ok(pending.message.includes('还没检测到已建好的账号，请确认助手已执行完毕后重试'));
+  assert.ok(pending.nextStep.includes('重新检测'));
+
+  const cloudAuthNeeded = evaluateAgentSetupStatus(
+    { needsBootstrap: true, state: 'needs_bootstrap', mode: 'cloud', deployerVerificationRequired: true },
+    { hasDeployerCode: false }
+  );
+  assert.equal(cloudAuthNeeded.ready, false);
+  assert.equal(cloudAuthNeeded.kind, 'auth_required');
+  assert.equal(cloudAuthNeeded.canRetry, true);
+  assert.ok(cloudAuthNeeded.nextStep.includes('部署者验证码'));
+
+  const recovery = evaluateAgentSetupStatus({
+    needsBootstrap: false,
+    state: 'ambiguous_owner',
+    recoveryHint: '检测到多个活跃管理员',
+  });
+  assert.equal(recovery.ready, false);
+  assert.equal(recovery.kind, 'recovery');
+  assert.equal(recovery.canFallbackManual, false);
+  assert.ok(recovery.message.includes('检测到多个活跃管理员'));
+
+  const checkErr = evaluateAgentSetupCheckError(new Error('network down'));
+  assert.equal(checkErr.ready, false);
+  assert.equal(checkErr.kind, 'error');
+  assert.equal(checkErr.canRetry, true);
+  assert.ok(checkErr.nextStep.includes('重新检测'));
+
+  const standaloneLayers = resolveOnboardingLayerStatuses({ mode: 'standalone', step: 'choose' });
+  assert.deepEqual(
+    standaloneLayers.map((l) => [l.id, l.value, l.tone]),
+    [
+      ['account', '待创建', 'pending'],
+      ['cli', '待机主授权', 'muted'],
+      ['sidebar', '登录后接入验证', 'muted'],
+    ]
+  );
+  const cloudDeployerLayers = resolveOnboardingLayerStatuses({ mode: 'cloud', step: 'deployer' });
+  assert.deepEqual(
+    cloudDeployerLayers.map((l) => [l.id, l.value, l.tone]),
+    [
+      ['account', '待验证部署者', 'pending'],
+      ['cli', '待机主授权', 'muted'],
+      ['sidebar', '取决于云端助手', 'muted'],
+    ]
+  );
+  const readyLayers = resolveOnboardingLayerStatuses({ mode: 'standalone', step: 'choose', accountReady: true });
+  assert.deepEqual([readyLayers[0].value, readyLayers[0].tone], ['已就绪', 'ok']);
+
   let written = '';
   const ok = await copyTextToClipboard('复制这段提示词', { writeText: async (t: string) => { written = t; } });
   assert.deepEqual([ok, written], [true, '复制这段提示词']);
@@ -48,6 +111,8 @@ test('AGENT-UI FirstUseOnboarding renders clean two-choice layout, zero third as
     '交给 AI 助手自动配置', '含账号与密码', '一键复制提示词', '助手已完成，去登录', '我自己手动填写', '手动创建',
     '复制提示词', '发给助手执行', '回来登录', 'data-action="copy-agent-prompt"', 'data-action="agent-check-status"',
     'data-action="manual"', 'agent-setup', '已有账号，直接登录',
+    'data-onboarding-layers="true"', 'data-layer-id="account"', 'data-layer-id="cli"', 'data-layer-id="sidebar"',
+    '机主账号', '命令行（Skill / CLI）', '右栏对话通道', 'data-security-boundary="true"', '一次性初始化', '不自动开启高权直写',
   ]) assert.ok(standalone.includes(token), `standalone missing ${token}`);
   assert.equal(standalone.includes('让助手协助填写'), false, 'must not render 3rd assist option on choose screen');
   assert.equal(standalone.includes('data-action="assisted"'), false, 'must not render 3rd assist button on choose screen');

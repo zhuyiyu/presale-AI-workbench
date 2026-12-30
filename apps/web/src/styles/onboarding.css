@@ -107,9 +107,40 @@
 .onboarding-shell .onboarding-btn-outline:hover:not(:disabled) { background: var(--surface-subtle); border-color: var(--ink-muted); }
 .onboarding-shell .onboarding-btn-outline:disabled { opacity: 0.65; cursor: not-allowed; }
 
-.onboarding-feedback { margin: 0; padding: 9px 12px; border-radius: 9px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.onboarding-layers {
+  list-style: none; margin: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid var(--border-faint); border-radius: var(--radius-lg); background: var(--surface-canvas-alt);
+}
+.onboarding-layer { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.onboarding-layer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.onboarding-layer-label { font-size: 12.5px; font-weight: 600; color: var(--ink-primary); min-width: 0; }
+.onboarding-layer-val { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.onboarding-layer-dot { width: 6px; height: 6px; border-radius: var(--radius-pill); flex-shrink: 0; }
+.onboarding-layer-val.is-ok { color: var(--signal-green); }
+.onboarding-layer-val.is-ok .onboarding-layer-dot { background: var(--signal-green); }
+.onboarding-layer-val.is-pending { color: var(--signal-amber); }
+.onboarding-layer-val.is-pending .onboarding-layer-dot { background: var(--signal-amber); }
+.onboarding-layer-val.is-muted { color: var(--ink-muted); }
+.onboarding-layer-val.is-muted .onboarding-layer-dot { background: var(--ink-light); }
+.onboarding-layer-detail { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-muted); overflow-wrap: anywhere; }
+
+.onboarding-boundary {
+  margin: 0; padding: 8px 11px; border-radius: var(--radius-lg); font-size: 12px; line-height: 1.5;
+  color: var(--ink-secondary); background: var(--surface-subtle); border: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.onboarding-feedback { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border-radius: var(--radius-lg); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .onboarding-feedback.is-ok { color: var(--signal-green); background: var(--signal-green-soft); border: 1px solid var(--signal-green-border); }
-.onboarding-feedback.is-wait { color: #8a5c0b; background: var(--signal-amber-soft); border: 1px solid var(--signal-amber-border); }
+.onboarding-feedback.is-wait { color: var(--signal-amber); background: var(--signal-amber-soft); border: 1px solid var(--signal-amber-border); }
+.onboarding-feedback.is-error { color: var(--signal-red); background: var(--signal-red-soft); border: 1px solid var(--signal-red-border); }
+.onboarding-feedback-title { margin: 0; font-weight: 600; color: inherit; }
+.onboarding-feedback-next { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ink-secondary); }
+.onboarding-feedback-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.onboarding-shell .onboarding-btn-retry {
+  border: 1px solid var(--border-strong); background: var(--surface-card); color: var(--ink-primary); font-weight: 600;
+}
+.onboarding-shell .onboarding-btn-retry:hover:not(:disabled) { background: var(--surface-subtle); border-color: var(--ink-muted); }
 
 .onboarding-divider { display: flex; align-items: center; gap: 12px; color: var(--ink-light); font-size: 12px; }
 .onboarding-divider::before, .onboarding-divider::after { content: ''; flex: 1; height: 1px; background: var(--border-faint); }
@@ -135,6 +166,8 @@
   .onboarding-section-title { font-size: 16.5px; }
   .onboarding-steps { gap: 6px 10px; padding: 8px 10px; }
   .onboarding-step { font-size: 12px; gap: 5px; }
+  .onboarding-layers { padding: 9px 10px; gap: 7px; }
+  .onboarding-layer-head { flex-wrap: wrap; gap: 4px 8px; }
   .onboarding-prompt { max-height: 185px; padding: 11px 12px 24px; font-size: 11.5px; }
   .onboarding-btn-row { grid-template-columns: 1fr; gap: 9px; }
   .onboarding-manual-box { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; }

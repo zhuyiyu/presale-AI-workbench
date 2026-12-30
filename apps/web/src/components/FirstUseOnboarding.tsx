@@ -4,10 +4,10 @@ import { BrandLogoIcon } from './Icons';
 import {
   applyAssistPreview, applyDeployerVerified, buildAgentSetupPrompt, buildAssistPreviewPayload, buildOwnerPayload,
   cancelAssistToChoose, cancelBootstrapTicket, confirmAssistToPassword, copyTextToClipboard, createOnboardingFlowState,
-  createSingleFlightGuard, evaluateAgentSetupStatus, fetchBootstrapStatus, formatBootstrapError, isAlreadyInitializedError,
-  previewAssistBootstrap, resetOnboardingToStart, resolveBootstrapEntry, startAssistFromChoose, startManualFromChoose,
+  createSingleFlightGuard, evaluateAgentSetupCheckError, evaluateAgentSetupStatus, fetchBootstrapStatus, formatBootstrapError, isAlreadyInitializedError,
+  previewAssistBootstrap, resetOnboardingToStart, resolveBootstrapEntry, resolveOnboardingLayerStatuses, startAssistFromChoose, startManualFromChoose,
   submitBootstrapOwner, switchAssistToManual, updateAssistDraft, validateAssistDraft, validateOwnerForm, verifyDeployerCode,
-  type OnboardingFlowState, type OwnerFormValues,
+  type AgentSetupCheckResult, type OnboardingFlowState, type OwnerFormValues,
 } from '../lib/onboarding-flow';
 
 // Stylesheet loaded via dynamic import('../styles/onboarding.css'): bundled by Vite in browser builds
@@ -29,7 +29,7 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const [alreadyInitialized, setAlreadyInitialized] = useState(false);
   const [completedMask, setCompletedMask] = useState('');
   const [copied, setCopied] = useState(false);
-  const [agentCheck, setAgentCheck] = useState<{ ready: boolean; message: string } | null>(null);
+  const [agentCheck, setAgentCheck] = useState<AgentSetupCheckResult | null>(null);
   const guardRef = useRef(createSingleFlightGuard());
   const pendingCsrfRef = useRef<string | undefined>(undefined);
   const setManual = (patch: Partial<OwnerFormValues>) => setFlow((prev) => ({ ...prev, manual: { ...prev.manual, ...patch } }));
@@ -76,19 +76,44 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   });
 
   const agentPrompt = buildAgentSetupPrompt({ mode: flow.mode, instanceId: flow.instanceId, deployerCode: flow.deployerCode });
+  const onboardingLayers = resolveOnboardingLayerStatuses({
+    mode: flow.mode,
+    step: flow.step,
+    accountReady: agentCheck?.ready === true,
+  });
   const handleCopyAgentPrompt = async () => {
     setError('');
     const ok = await copyTextToClipboard(agentPrompt);
     setCopied(ok);
     setAgentCheck(ok
-      ? { ready: true, message: '提示词已复制到剪贴板，请粘贴发给你的 AI 助手执行。' }
-      : { ready: false, message: '当前环境未开放自动复制，请手动全选下方提示词复制给你的 AI 助手。' });
+      ? {
+          ready: false,
+          kind: 'pending',
+          message: '提示词已复制到剪贴板，请粘贴发给你的 AI 助手执行。',
+          nextStep: flow.mode === 'cloud' && flow.step === 'deployer' && !flow.deployerCode.trim()
+            ? '云端首次建号需机主授权：请先在下方填入部署者验证码再发给助手，完成后点击「助手已完成，去登录」。'
+            : '若助手支持自动调用，完成后会汇报账号与密码；不支持或需机主授权时，可按提示继续或改用下方手动创建。',
+          canRetry: false,
+          canFallbackManual: flow.step === 'choose',
+        }
+      : {
+          ready: false,
+          kind: 'pending',
+          message: '当前环境未开放自动复制，请手动全选下方提示词复制给你的 AI 助手。',
+          nextStep: '复制发给助手执行后，回来点击「助手已完成，去登录」；也可直接改用下方手动创建。',
+          canRetry: false,
+          canFallbackManual: flow.step === 'choose',
+        });
   };
   const handleCheckAgentSetup = () => void runGuarded(async () => {
-    const latest = await fetchBootstrapStatus();
-    const result = evaluateAgentSetupStatus(latest);
-    setAgentCheck(result);
-    if (result.ready) onGoLogin();
+    try {
+      const latest = await fetchBootstrapStatus();
+      const result = evaluateAgentSetupStatus(latest, { hasDeployerCode: Boolean(flow.deployerCode.trim() || flow.bootstrapTicket) });
+      setAgentCheck(result);
+      if (result.ready) onGoLogin();
+    } catch (err) {
+      setAgentCheck(evaluateAgentSetupCheckError(err));
+    }
   });
   const agentSetupCard = (
     <section className="onboarding-agent-hero" aria-labelledby="agent-setup-title">
@@ -98,13 +123,27 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
           <h2 id="agent-setup-title" className="onboarding-section-title">交给 AI 助手自动配置</h2>
           <span className="onboarding-tag">含账号与密码</span>
         </div>
-        <p className="onboarding-muted">复制发给你的助手，建好后会把账号和密码告诉你。</p>
+        <p className="onboarding-muted">复制发给你的助手完成首次建号；能自动联调时继续验证右栏真实问答，需机主授权或后台不支持时按提示分步处理。</p>
       </div>
       <ol className="onboarding-steps" aria-label="配置步骤">
         <li className={`onboarding-step${copied ? '' : ' is-active'}`}><span className="onboarding-step-num">1</span>复制提示词</li>
         <li className={`onboarding-step${copied ? ' is-active' : ''}`}><span className="onboarding-step-num">2</span>发给助手执行</li>
-        <li className="onboarding-step"><span className="onboarding-step-num">3</span>回来登录</li>
+        <li className="onboarding-step"><span className="onboarding-step-num">3</span>回来登录并按需联调</li>
       </ol>
+      <ul className="onboarding-layers" aria-label="三层状态区分" data-onboarding-layers="true">
+        {onboardingLayers.map((layer) => (
+          <li key={layer.id} className="onboarding-layer" data-layer-id={layer.id}>
+            <div className="onboarding-layer-head">
+              <span className="onboarding-layer-label">{layer.label}</span>
+              <span className={`onboarding-layer-val is-${layer.tone}`}>
+                <span className="onboarding-layer-dot" aria-hidden="true" />
+                {layer.value}
+              </span>
+            </div>
+            <p className="onboarding-layer-detail">{layer.detail}</p>
+          </li>
+        ))}
+      </ul>
       {flow.mode === 'cloud' && flow.step === 'deployer' ? (
         <p className="onboarding-cloud-tip">先在下方填入部署者验证码，提示词会自动带上。</p>
       ) : null}
@@ -121,6 +160,9 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
           <pre className="onboarding-prompt" data-testid="agent-prompt">{agentPrompt}</pre>
         </div>
       </div>
+      <p className="onboarding-boundary" data-security-boundary="true">
+        安全边界：一次性初始化，已有账号不可覆盖；密钥与密码不进聊天日志或证据，默认不自动开启高权直写。
+      </p>
       <div className="onboarding-btn-row">
         <button type="button" className={`login-btn onboarding-btn-accent${copied ? ' is-copied' : ''}`} data-action="copy-agent-prompt" onClick={() => void handleCopyAgentPrompt()}>
           {copied ? '已复制，去发给助手' : '一键复制提示词'}
@@ -130,7 +172,24 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
         </button>
       </div>
       {agentCheck ? (
-        <p className={`onboarding-feedback ${agentCheck.ready ? 'is-ok' : 'is-wait'}`} role="status" data-agent-ready={agentCheck.ready ? 'true' : 'false'}>{agentCheck.message}</p>
+        <div className={`onboarding-feedback ${agentCheck.ready ? 'is-ok' : agentCheck.kind === 'error' ? 'is-error' : 'is-wait'}`} role="status" data-agent-ready={agentCheck.ready ? 'true' : 'false'} data-agent-kind={agentCheck.kind}>
+          <p className="onboarding-feedback-title">{agentCheck.message}</p>
+          {agentCheck.nextStep ? <p className="onboarding-feedback-next">{agentCheck.nextStep}</p> : null}
+          {!agentCheck.ready && (agentCheck.canRetry || (agentCheck.canFallbackManual && flow.step === 'choose')) ? (
+            <div className="onboarding-feedback-actions">
+              {agentCheck.canRetry ? (
+                <button type="button" className="btn btn-sm onboarding-btn-retry" data-action="agent-retry-check" disabled={busy} onClick={handleCheckAgentSetup}>
+                  {busy ? '正在检测…' : '重新检测'}
+                </button>
+              ) : null}
+              {agentCheck.canFallbackManual && flow.step === 'choose' ? (
+                <button type="button" className="btn btn-sm btn-ghost" data-action="agent-fallback-manual" disabled={busy} onClick={() => { setError(''); setFlow((prev) => startManualFromChoose(prev)); }}>
+                  改由我手动填写
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );
