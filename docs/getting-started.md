@@ -13,7 +13,7 @@
 | **Windows 轻客户端**（cloud-thin） | `workbench-cloud-win-x64-setup.exe` 或 `workbench-cloud-win-x64-portable.exe` | 连接你已有的云服务地址 | 输入云服务地址 + 在云端生成的个人访问令牌（`wba_`）配对登录 |
 | **源码本机运行** | 仓库根目录执行 `node apps/api/dist/server.mjs` | `http://127.0.0.1:18097/` | 未显式设置旧种子变量时同云服务：读取 `./data/bootstrap-deployer-code.txt` 走部署者验证码门禁，再在引导页交由助手自动建号或手动创建 |
 
-> 安全前提：0.4.0 服务端在空库时必须完成机主初始化，不存在「未登录裸奔进后台」。`GET /health` 是公开健康检查（返回 `{"ok":true}`），业务接口（如 `/api/state`）未登录返回 `401`。默认空库启动不会预建管理员，也不会生成旧版 `init-admin.txt`；只有显式设置兼容种子变量 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 时才走启动期建号（见下文「启动期旧种子自动建号」）。初始化完成后所有业务接口都要求有效登录会话或令牌。详细鉴权说明见 [security.md](security.md)。
+> 安全前提：0.4.0 服务端在空库时必须完成机主初始化，不存在「未登录裸奔进后台」。`GET /health` 是公开健康检查（返回 `{"ok":true}`），业务接口（如 `/api/actions`）未登录返回 `401`。默认空库启动不会预建管理员，也不会生成旧版 `init-admin.txt`；只有显式设置兼容种子变量 `WB_INIT_ADMIN_USER` / `WB_INIT_ADMIN_PASSWORD_FILE` 时才走启动期建号（见下文「启动期旧种子自动建号」）。初始化完成后所有业务接口都要求有效登录会话或令牌。详细鉴权说明见 [security.md](security.md)。
 
 ### 1. Windows 单机桌面版（内置运行资源、离线建机主）
 
@@ -282,7 +282,7 @@ $WB propose --token-file "$TOKEN_FILE" --dry-run --file ./sample-proposal.json
 
 | 现象 / 返回码 | 常见原因 | 处理方法 |
 | --- | --- | --- |
-| 打开页面提示初始化 / `401` | 空库尚未建机主，或会话已过期/未登录 | 空库在引导页交给 AI 助手自动建号（`agent-setup`；云端须带 `deployerCode`/`bootstrapTicket`）或手动创建；旧种子变量显式设置时启动期自动建号；非空库直接登录。`/api/state` 未登录返回 401 属正常保护 |
+| 打开页面提示初始化 / `401` | 空库尚未建机主，或会话已过期/未登录 | 空库在引导页交给 AI 助手自动建号（`agent-setup`；云端须带 `deployerCode`/`bootstrapTicket`）或手动创建；旧种子变量显式设置时启动期自动建号；非空库直接登录。`/api/actions` 未登录返回 401 属正常保护 |
 | `403 deployer_code_invalid` / `cross_instance_rejected` / `deployer_verification_required` | 验证码抄错、把其他实例的票据/码拿错、未带部署者验证就调用云端建号接口，或重启空库后实例标识/验证码已刷新 | 从当前实例数据目录重新读取 `bootstrap-deployer-code.txt` 最新 `code`（勿带多余空格；若显式设置了 `WB_DEPLOYER_CODE` 则用该值）；云端自动建号请求需带 `deployerCode` 或有效 `bootstrapTicket` |
 | `410 deployer_code_expired` / `bootstrap_ticket_expired` | 验证码（默认 15 分钟）或建票（默认 10 分钟）过期 | 重新点「验证部署者」领取新票；若验证码本身过期，在自动生成模式下重启空库服务使其重新生成后重读文件（显式 `WB_DEPLOYER_CODE` 重启会刷新有效期但值不变） |
 | `409 already_initialized` | 该机主已创建完成 | 无需再初始化或覆盖原账号，直接用已有凭据登录；`initialPassword` 等初始密码只在自动建号 201 响应一次性交付，服务端只存哈希，无法再次查询 |

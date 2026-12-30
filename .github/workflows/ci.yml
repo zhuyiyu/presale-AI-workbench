@@ -73,7 +73,7 @@ jobs:
           trap 'docker compose -f deploy/compose.v3.example.yaml down -v' EXIT
           docker compose -f deploy/compose.v3.example.yaml up --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:18088/health | grep -q '"ok":true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18088/api/state)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18088/api/actions)" = 401
           # 0.4.0 empty DB bootstrap writes bootstrap-deployer-code.txt; init-admin.txt requires explicit WB_INIT_ADMIN_*.
           docker compose -f deploy/compose.v3.example.yaml exec -T workbench-v3 test -s /data/bootstrap-deployer-code.txt
           ! docker compose -f deploy/compose.v3.example.yaml exec -T workbench-v3 test -e /data/init-admin.txt
