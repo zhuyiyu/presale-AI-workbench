@@ -45,9 +45,19 @@ test('cloud-thin pairing change event syncs widget and keeps remote ACL minimal/
   assert.ok(deferred.includes('return Ok(true);'), 'revoked origin must defer restart with Ok(true)');
   assert.ok(!deferred.includes('restart_cloud_app'), 'save_pairing_token must not restart before frontend persists');
   const restartFn = rust.slice(rust.indexOf('fn restart_for_pairing'), rust.indexOf('fn load_pairing_token'));
-  for (const token of ['ensure_shell_caller(&window)?', 'validate_cloud_pairing', 'restart_cloud_app(&app)']) {
+  for (const token of ['ensure_shell_caller(&window)?', 'validate_cloud_pairing', 'recovery: Option<bool>', 'recover_revoked_pairing_and_restart(&app', 'restart_cloud_app(&app)']) {
     assert.ok(restartFn.includes(token), `restart_for_pairing missing ${token}`);
   }
+  const recoveryFn = rust.slice(rust.indexOf('fn run_cloud_recovery'), rust.indexOf('fn snapshot_cloud_recovery_origins'));
+  for (const token of ['confirm_revoked', 'clear_trust', 'return_to_shell', 'restart', 'CloudRecoveryOutcome::ExitUnconfirmed']) {
+    assert.ok(recoveryFn.includes(token), `run_cloud_recovery missing ${token}`);
+  }
+  const recoverFn = rust.slice(rust.indexOf('fn recover_revoked_pairing_and_restart'), rust.indexOf('fn set_paired_cloud_origin'));
+  assert.ok(recoverFn.includes('app.exit(1)'), 'unconfirmed revocation must exit the process');
+  for (const token of ['revoke_cloud_origin_capability', 'confirm_cloud_origin_revoked', 'clear_cloud_runtime_trust', 'return_cloud_recovery_to_shell', 'restart_cloud_app']) {
+    assert.ok(recoverFn.includes(token), `recover_revoked_pairing_and_restart missing ${token}`);
+  }
+  assert.ok(!recoverFn.includes('ensure_cloud_origin_capability'), 'recovery must never grant a revoked origin in the current process');
   assert.ok(rust.includes('restore_cloud_pairing_on_startup(app.handle())?;'), 'startup restore failure must propagate');
   assert.ok(rust.includes('restart_for_pairing,'), 'restart_for_pairing must be registered in invoke_handler');
 
@@ -56,6 +66,9 @@ test('cloud-thin pairing change event syncs widget and keeps remote ACL minimal/
   const writeAt = saveAsync.indexOf("saveWidgetConnectionTo({ serverUrl, token: '' }, storage, true)");
   const restartAt = saveAsync.indexOf('backend.restartPairingSession()');
   assert.ok(writeAt > 0 && restartAt > writeAt, 'localStorage address and pairing version must persist before restart');
+  for (const token of ["'restartRequired' in restoreRes && restoreRes.restartRequired === true", 'backend.restartPairingSession({ recovery: true })', 'pairingUnavailable: true', '已恢复原配对并重启']) {
+    assert.ok(saveAsync.includes(token), `write-failure recovery missing ${token}`);
+  }
 });
 
 test('cloud-thin EOD reminder remains single-owner and never steals focus', () => {

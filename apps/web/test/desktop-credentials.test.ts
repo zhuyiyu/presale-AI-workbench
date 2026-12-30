@@ -277,6 +277,11 @@ test('savePairingToken surfaces restartRequired and restartPairingSession invoke
     assert.equal(args, undefined);
     return null;
   }), { ok: true });
+  assert.deepEqual(await restartPairingSession(async (cmd, args) => {
+    assert.equal(cmd, 'restart_for_pairing');
+    assert.deepEqual(args, { recovery: true });
+    return null;
+  }, { recovery: true }), { ok: true });
   assert.equal((await restartPairingSession(async () => { throw new Error('spawn denied'); })).ok, false);
 });
 
@@ -287,6 +292,12 @@ interface RestartSnapshot {
   granted: string[];
 }
 
+interface RecoverySnapshot extends RestartSnapshot {
+  trustedOrigin: string | null;
+  mainLocation: string;
+  widgetVisible: boolean;
+}
+
 function cloudShellSim(storage: ReturnType<typeof memStorage>) {
   let keyring: string | null = null;
   let prefsUrl: string | null = null;
@@ -294,12 +305,22 @@ function cloudShellSim(storage: ReturnType<typeof memStorage>) {
   let granted = new Set<string>();
   let revoked = new Set<string>();
   const restartSnapshots: RestartSnapshot[] = [];
+  const recoverySnapshots: RecoverySnapshot[] = [];
   const sim = {
     backend: null as unknown as PairingCredentialBackend,
     restartSnapshots,
+    recoverySnapshots,
+    events: [] as string[],
     failRestart: null as string | null,
+    failRevokeConfirm: null as string | null,
+    failClearTrust: false,
+    failReturnShell: false,
     keyringReadError: null as string | null,
     bootCount: 0,
+    mainLocation: 'shell',
+    widgetVisible: false,
+    exited: false,
+    exitCode: null as number | null,
     get keyring() { return keyring; },
     get prefsUrl() { return prefsUrl; },
     get trustedOrigin() { return trustedOrigin; },
@@ -320,6 +341,7 @@ function cloudShellSim(storage: ReturnType<typeof memStorage>) {
     granted = new Set();
     revoked = new Set();
     trustedOrigin = null;
+    sim.mainLocation = 'shell';
     if (prefsUrl !== null) {
       let valid = false;
       if (!sim.keyringReadError) {
@@ -334,10 +356,15 @@ function cloudShellSim(storage: ReturnType<typeof memStorage>) {
         prefsUrl = null;
         keyring = null;
         trustedOrigin = null;
+        sim.mainLocation = 'shell';
+        sim.widgetVisible = false;
         return;
       }
       const origin = originOf(prefsUrl);
-      if (grant(origin)) trustedOrigin = origin;
+      if (grant(origin)) {
+        trustedOrigin = origin;
+        sim.mainLocation = origin;
+      }
     }
   };
   sim.backend = {
@@ -349,6 +376,7 @@ function cloudShellSim(storage: ReturnType<typeof memStorage>) {
       if (!grant(targetOrigin)) return { ok: false, error: 'grant failed' };
       if (trustedOrigin && trustedOrigin !== targetOrigin) revoke(trustedOrigin);
       trustedOrigin = targetOrigin;
+      sim.mainLocation = targetOrigin;
       return { ok: true };
     },
     async loadPairingToken() {
@@ -361,9 +389,67 @@ function cloudShellSim(storage: ReturnType<typeof memStorage>) {
       prefsUrl = null;
       if (prev) revoke(prev);
       trustedOrigin = null;
+      sim.mainLocation = 'shell';
+      sim.widgetVisible = false;
       return { ok: true };
     },
-    async restartPairingSession() {
+    async restartPairingSession(options?: { recovery?: boolean }) {
+      if (options?.recovery === true) {
+        sim.events.push('recovery:start');
+        const target = prefsUrl ? originOf(prefsUrl) : null;
+        const targets = new Set<string>();
+        if (trustedOrigin) targets.add(trustedOrigin);
+        for (const origin of granted) targets.add(origin);
+        if (target) targets.add(target);
+        for (const origin of [...targets].sort()) {
+          if (sim.failRevokeConfirm === '*' || sim.failRevokeConfirm === origin) {
+            sim.exited = true;
+            sim.exitCode = 1;
+            sim.events.push(`recovery:exit-unconfirmed:${origin}`);
+            return { ok: false as const, error: `无法确认撤销当前运行来源，已退出应用: ${origin}` };
+          }
+          revoke(origin);
+          sim.events.push(`revoke:${origin}`);
+          if (!revoked.has(origin) || granted.has(origin)) {
+            sim.exited = true;
+            sim.exitCode = 1;
+            sim.events.push(`recovery:exit-unconfirmed:${origin}`);
+            return { ok: false as const, error: `无法确认撤销当前运行来源，已退出应用: ${origin}` };
+          }
+        }
+        if (sim.failClearTrust) {
+          sim.exited = true;
+          sim.exitCode = 1;
+          sim.events.push('recovery:exit-unconfirmed:trust');
+          return { ok: false as const, error: '无法确认清除运行信任，已退出应用' };
+        }
+        trustedOrigin = null;
+        sim.events.push('clear-trust');
+        if (sim.failReturnShell) {
+          sim.events.push('shell:failed');
+          return { ok: false as const, error: '安全恢复失败，配对不可用，请重新配对: 返回本地壳失败' };
+        }
+        sim.mainLocation = 'shell';
+        sim.widgetVisible = false;
+        sim.events.push('shell');
+        sim.events.push('hide-widget');
+        recoverySnapshots.push({
+          localUrl: connEntry(storage)?.serverUrl ?? null,
+          version: storage.getItem(WIDGET_PAIRING_VERSION_KEY),
+          revoked: [...revoked],
+          granted: [...granted],
+          trustedOrigin,
+          mainLocation: sim.mainLocation,
+          widgetVisible: sim.widgetVisible,
+        });
+        if (sim.failRestart) {
+          sim.events.push('restart:failed');
+          return { ok: false as const, error: `${sim.failRestart}（配对不可用，请重新配对）` };
+        }
+        sim.events.push('restart');
+        boot();
+        return { ok: true as const };
+      }
       restartSnapshots.push({
         localUrl: connEntry(storage)?.serverUrl ?? null,
         version: storage.getItem(WIDGET_PAIRING_VERSION_KEY),
@@ -519,6 +605,237 @@ test('deferred restart requires restartPairingSession bridge and handles localSt
   assert.equal(writeFailed.ok, false);
   assert.equal(sim.restartSnapshots.length, 0, 'never restarts when localStorage persistence failed');
   assert.equal(sim.prefsUrl, B);
+});
+
+async function assertWriteFailureRecovery(kind: 'switch' | 'unpair', failVersion: boolean) {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+  const versionAfterA = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+  assert.ok(versionAfterA);
+  const failStorage = failSetStorage(
+    storage,
+    failVersion ? (k) => k === WIDGET_PAIRING_VERSION_KEY : (k) => k !== WIDGET_PAIRING_VERSION_KEY
+  );
+  const attempt = kind === 'unpair'
+    ? await saveWidgetConnectionAsync({ serverUrl: '', token: '' }, { ...opts, storage: failStorage })
+    : await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, { ...opts, storage: failStorage });
+  assert.equal(attempt.ok, false);
+  assert.equal(attempt.pairingUnavailable, undefined, attempt.error);
+  assert.ok(attempt.error?.includes(failVersion ? '配对版本写入失败' : '连接配置写入失败'), attempt.error);
+  assert.ok(attempt.error?.includes('已恢复原配对并重启') && !attempt.error?.includes('配对不可用'), attempt.error);
+  assert.equal(sim.recoverySnapshots.length, 1, 'exactly one safe recovery restart');
+  assert.equal(sim.events.filter((event) => event === 'restart').length, 1);
+  const snap = sim.recoverySnapshots[0]!;
+  assert.deepEqual(
+    { localUrl: snap.localUrl, version: snap.version, trustedOrigin: snap.trustedOrigin, mainLocation: snap.mainLocation, widgetVisible: snap.widgetVisible },
+    { localUrl: A, version: versionAfterA, trustedOrigin: null, mainLocation: 'shell', widgetVisible: false }
+  );
+  assert.deepEqual(snap.granted, [], 'no granted origin remains before restart');
+  assert.ok(snap.revoked.includes(A), 'old origin A stays denied in current process');
+  if (kind === 'switch') assert.ok(snap.revoked.includes(B) && sim.events.includes(`revoke:${B}`), 'current origin B revoked');
+  else assert.equal(snap.revoked.includes(B), false, 'B was never a runtime origin');
+  const events = sim.events;
+  const revokeAt = events.findIndex((event) => event.startsWith('revoke:'));
+  const clearAt = events.indexOf('clear-trust');
+  const shellAt = events.indexOf('shell');
+  const hideAt = events.indexOf('hide-widget');
+  const restartAt = events.indexOf('restart');
+  assert.ok(revokeAt >= 0 && revokeAt < clearAt && clearAt < shellAt && shellAt < hideAt && hideAt < restartAt,
+    `recovery order must revoke -> clear trust -> shell -> hide widget -> restart: ${events.join(',')}`);
+  assert.equal(sim.bootCount, 1);
+  assert.equal(sim.trustedOrigin, A);
+  assert.ok(sim.granted.has(A) && !sim.granted.has(B) && !sim.revoked.has(A), 'fresh process grants only restored A');
+  assert.equal(sim.prefsUrl, A);
+  assert.equal(JSON.parse(sim.keyring!).serverUrl, A);
+  assert.equal(sim.mainLocation, A);
+  assert.equal(sim.exited, false);
+  const loaded = await loadWidgetConnectionAsync(opts);
+  assert.deepEqual(
+    { serverUrl: loaded.serverUrl, token: loaded.token, conflict: loaded.conflict, error: loaded.error },
+    { serverUrl: A, token: 'wba_a1', conflict: undefined, error: undefined }
+  );
+  for (const value of storage.data.values()) assert.equal(value.includes('wba_b1'), false);
+}
+
+for (const scenario of [
+  { name: 'A→B address write failure', kind: 'switch' as const, failVersion: false },
+  { name: 'A→B version write failure', kind: 'switch' as const, failVersion: true },
+  { name: 'A→unpair address write failure', kind: 'unpair' as const, failVersion: false },
+  { name: 'A→unpair version write failure', kind: 'unpair' as const, failVersion: true },
+]) {
+  test(`${scenario.name} recovers by revoking current origin, clearing trust, shelling and restoring only A after restart`, async () => {
+    await assertWriteFailureRecovery(scenario.kind, scenario.failVersion);
+  });
+}
+
+test('write-failure recovery exits when current origin revocation or trust clear cannot be confirmed', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+  for (const failStep of ['revoke', 'clear-trust'] as const) {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+    if (failStep === 'revoke') sim.failRevokeConfirm = B;
+    else sim.failClearTrust = true;
+    const failStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+    const res = await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, { ...opts, storage: failStorage });
+    assert.equal(res.ok, false, failStep);
+    assert.equal(res.pairingUnavailable, true, failStep);
+    assert.ok(res.error?.includes('重新配对'), `${failStep}: ${res.error}`);
+    assert.equal(sim.exited, true, `${failStep}: process must exit when revocation cannot be confirmed`);
+    assert.equal(sim.exitCode, 1, failStep);
+    assert.equal(sim.bootCount, 0, failStep);
+    assert.equal(sim.recoverySnapshots.length, 0, failStep);
+    assert.equal(sim.events.includes('shell'), false, failStep);
+    assert.equal(sim.events.includes('restart'), false, failStep);
+    assert.ok(sim.revoked.has(A) && !sim.granted.has(A), `${failStep}: A must never be re-granted in current process`);
+  }
+});
+
+test('write-failure recovery keeps runtime unavailable and prompts repair when shell return or restart fails', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+  const versionAfterA = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+  sim.failReturnShell = true;
+  const failStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+  const shellFailed = await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, { ...opts, storage: failStorage });
+  assert.equal(shellFailed.ok, false);
+  assert.equal(shellFailed.pairingUnavailable, true);
+  assert.ok(shellFailed.error?.includes('重新配对'), shellFailed.error);
+  assert.equal(sim.bootCount, 0);
+  assert.equal(sim.recoverySnapshots.length, 0);
+  assert.equal(sim.events.includes('restart'), false);
+  assert.equal(sim.exited, false);
+  assert.equal(sim.trustedOrigin, null);
+  assert.deepEqual([...sim.granted], []);
+  assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+  assert.ok(sim.revoked.has(B) && !sim.granted.has(B));
+  assert.equal(sim.prefsUrl, A);
+  assert.equal(storage.getItem(WIDGET_PAIRING_VERSION_KEY), versionAfterA);
+
+  for (const kind of ['switch', 'unpair'] as const) {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+    const versionAfterA = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+    sim.failRestart = '重启启动新进程失败';
+    const failStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+    const cfg = kind === 'switch' ? { serverUrl: B, token: 'wba_b1' } : { serverUrl: '', token: '' };
+    const res = await saveWidgetConnectionAsync(cfg, { ...opts, storage: failStorage });
+    assert.equal(res.ok, false);
+    assert.equal(res.pairingUnavailable, true);
+    assert.ok(res.error?.includes('重启启动新进程失败') && res.error?.includes('重新配对'), res.error);
+    assert.equal(sim.bootCount, 0);
+    assert.equal(sim.exited, false);
+    assert.equal(sim.recoverySnapshots.length, 1);
+    const snap = sim.recoverySnapshots[0]!;
+    assert.deepEqual(
+      { localUrl: snap.localUrl, version: snap.version, trustedOrigin: snap.trustedOrigin, mainLocation: snap.mainLocation, widgetVisible: snap.widgetVisible },
+      { localUrl: A, version: versionAfterA, trustedOrigin: null, mainLocation: 'shell', widgetVisible: false }
+    );
+    assert.deepEqual(snap.granted, []);
+    assert.ok(snap.revoked.includes(A));
+    if (kind === 'switch') assert.ok(snap.revoked.includes(B));
+    assert.equal(sim.trustedOrigin, null);
+    assert.equal(sim.granted.has(A), false, 'A stays denied in current process after restart failure');
+    assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+    if (kind === 'switch') assert.ok(sim.revoked.has(B) && !sim.granted.has(B));
+    assert.equal(sim.mainLocation, 'shell');
+    assert.equal(sim.widgetVisible, false);
+    assert.equal(sim.prefsUrl, A);
+    assert.equal(JSON.parse(sim.keyring!).serverUrl, A);
+  }
+});
+
+test('write-failure recovery only runs when local and credential restore both succeed and needs restart', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+
+  // Missing restart bridge: cannot safely recover -> unavailable prompt, no boot/restart.
+  {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+    const { restartPairingSession: _omit, ...withoutBridge } = sim.backend;
+    const failStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+    const res = await saveWidgetConnectionAsync(
+      { serverUrl: B, token: 'wba_b1' },
+      { ...opts, credentialStore: withoutBridge, storage: failStorage }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.pairingUnavailable, true);
+    assert.ok(res.error?.includes('重新配对'), res.error);
+    assert.equal(sim.bootCount, 0);
+    assert.equal(sim.recoverySnapshots.length, 0);
+    assert.equal(sim.events.includes('restart'), false);
+  }
+
+  // Credential restore failure: mark unavailable without attempting recovery restart.
+  {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+    const failRestoreCred: PairingCredentialBackend = {
+      ...sim.backend,
+      async savePairingToken(u, t) {
+        if (u === A) return { ok: false, error: '凭据恢复失败' };
+        return sim.backend.savePairingToken(u, t);
+      },
+    };
+    const failStorage = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+    const res = await saveWidgetConnectionAsync(
+      { serverUrl: B, token: 'wba_b1' },
+      { ...opts, credentialStore: failRestoreCred, storage: failStorage }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.pairingUnavailable, true);
+    assert.equal(sim.bootCount, 0);
+    assert.equal(sim.recoverySnapshots.length, 0);
+    assert.equal(sim.events.includes('restart'), false);
+    assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+  }
+
+  // Local restore failure: even if credential restore returns restartRequired, never trigger recovery.
+  {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+    let connWrites = 0;
+    const flakyStorage = {
+      getItem: (k: string) => storage.getItem(k),
+      removeItem: (k: string) => storage.removeItem(k),
+      setItem: (k: string, v: string) => {
+        if (k === WIDGET_PAIRING_VERSION_KEY) throw new Error('version write failed');
+        connWrites += 1;
+        if (connWrites === 1) { storage.setItem(k, v); return; }
+        throw new Error('local restore failed');
+      },
+    };
+    const res = await saveWidgetConnectionAsync(
+      { serverUrl: B, token: 'wba_b1' },
+      { ...opts, storage: flakyStorage }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.pairingUnavailable, true);
+    assert.equal(sim.bootCount, 0);
+    assert.equal(sim.recoverySnapshots.length, 0);
+    assert.equal(sim.events.includes('restart'), false);
+    assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+  }
 });
 
 test('startup restore failure resets to consistent unpaired guide state with clean keyring and prefs', async () => {

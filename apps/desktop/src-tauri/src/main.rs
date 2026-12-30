@@ -338,6 +338,11 @@ fn revoke_cloud_origin_capability(app: &AppHandle, origin: &str) -> Result<(), S
         .try_state::<TrustedOriginsState>()
         .ok_or("Trusted origin state unavailable")?;
     if is_cloud_origin_revoked(app, origin) {
+        let mut granted = state
+            .granted_cloud_origins
+            .lock()
+            .map_err(|_| "Cloud origin state lock poisoned")?;
+        granted.remove(origin);
         return Ok(());
     }
     add_cloud_remote_capability(
@@ -353,10 +358,214 @@ fn revoke_cloud_origin_capability(app: &AppHandle, origin: &str) -> Result<(), S
             .map_err(|_| "Cloud origin state lock poisoned")?;
         revoked.insert(origin.to_string());
     }
-    if let Ok(mut granted) = state.granted_cloud_origins.lock() {
+    {
+        let mut granted = state
+            .granted_cloud_origins
+            .lock()
+            .map_err(|_| "Cloud origin state lock poisoned")?;
         granted.remove(origin);
     }
     Ok(())
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn collect_cloud_runtime_recovery_origins(
+    paired_origin: Option<&str>,
+    granted_origins: &[String],
+    target_origin: &str,
+) -> Vec<String> {
+    let mut origins: Vec<String> = Vec::new();
+    if let Some(paired) = paired_origin.map(str::trim).filter(|s| !s.is_empty()) {
+        origins.push(paired.to_string());
+    }
+    for origin in granted_origins
+        .iter()
+        .map(|origin| origin.trim())
+        .filter(|origin| !origin.is_empty())
+    {
+        origins.push(origin.to_string());
+    }
+    origins.push(target_origin.trim().to_string());
+    origins.sort();
+    origins.dedup();
+    origins
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+#[derive(Debug, PartialEq, Eq)]
+enum CloudRecoveryOutcome {
+    Restarted,
+    ExitUnconfirmed(String),
+    Unavailable(String),
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn run_cloud_recovery<R, C, T, S, P>(
+    origins: &[String],
+    mut revoke: R,
+    mut confirm_revoked: C,
+    mut clear_trust: T,
+    mut return_to_shell: S,
+    mut restart: P,
+) -> CloudRecoveryOutcome
+where
+    R: FnMut(&str) -> Result<(), String>,
+    C: FnMut(&str) -> Result<(), String>,
+    T: FnMut() -> Result<(), String>,
+    S: FnMut() -> Result<(), String>,
+    P: FnMut() -> Result<(), String>,
+{
+    for origin in origins {
+        if let Err(e) = revoke(origin) {
+            return CloudRecoveryOutcome::ExitUnconfirmed(format!(
+                "撤销运行来源 {origin} 失败: {e}"
+            ));
+        }
+        if let Err(e) = confirm_revoked(origin) {
+            return CloudRecoveryOutcome::ExitUnconfirmed(format!(
+                "无法确认运行来源 {origin} 已撤销: {e}"
+            ));
+        }
+    }
+    if let Err(e) = clear_trust() {
+        return CloudRecoveryOutcome::ExitUnconfirmed(format!(
+            "无法确认清除运行信任: {e}"
+        ));
+    }
+    if let Err(e) = return_to_shell() {
+        return CloudRecoveryOutcome::Unavailable(format!(
+            "安全恢复失败，配对不可用，请重新配对: {e}"
+        ));
+    }
+    match restart() {
+        Ok(()) => CloudRecoveryOutcome::Restarted,
+        Err(e) => CloudRecoveryOutcome::Unavailable(format!(
+            "{e}（配对不可用，请重新配对）"
+        )),
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn snapshot_cloud_recovery_origins(
+    app: &AppHandle,
+    target_origin: &str,
+) -> Result<Vec<String>, String> {
+    let state = app
+        .try_state::<TrustedOriginsState>()
+        .ok_or("Trusted origin state unavailable")?;
+    let paired_origin = state
+        .paired_cloud_origin
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?
+        .clone();
+    let granted_origins: Vec<String> = state
+        .granted_cloud_origins
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?
+        .iter()
+        .cloned()
+        .collect();
+    Ok(collect_cloud_runtime_recovery_origins(
+        paired_origin.as_deref(),
+        &granted_origins,
+        target_origin,
+    ))
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn confirm_cloud_origin_revoked(app: &AppHandle, origin: &str) -> Result<(), String> {
+    let state = app
+        .try_state::<TrustedOriginsState>()
+        .ok_or("Trusted origin state unavailable")?;
+    let revoked = state
+        .revoked_cloud_origins
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?
+        .contains(origin);
+    let granted = state
+        .granted_cloud_origins
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?
+        .contains(origin);
+    if revoked && !granted {
+        Ok(())
+    } else {
+        Err(format!("revoked={revoked}, granted={granted}"))
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn clear_cloud_runtime_trust(app: &AppHandle) -> Result<(), String> {
+    let state = app
+        .try_state::<TrustedOriginsState>()
+        .ok_or("Trusted origin state unavailable")?;
+    let mut paired_origin = state
+        .paired_cloud_origin
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?;
+    *paired_origin = None;
+    if paired_origin.is_none() {
+        Ok(())
+    } else {
+        Err("运行信任仍指向已配对来源".to_string())
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn return_cloud_recovery_to_shell(app: &AppHandle) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    match main_shell_url(app) {
+        Some(shell_url) => {
+            if app.get_webview_window("main").is_none() {
+                errors.push("主窗口不可用".to_string());
+            } else if let Err(e) = navigate_main_to_url(app, &shell_url) {
+                errors.push(format!("主窗返回本地壳失败: {e}"));
+            }
+        }
+        None => errors.push("本地壳地址不可用".to_string()),
+    }
+    if let Some(widget) = app.get_webview_window("widget") {
+        if let Err(e) = widget.hide() {
+            errors.push(format!("隐藏悬浮窗失败: {e}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn recover_revoked_pairing_and_restart(
+    app: &AppHandle,
+    target_origin: &str,
+) -> Result<(), String> {
+    let origins = match snapshot_cloud_recovery_origins(app, target_origin) {
+        Ok(origins) => origins,
+        Err(e) => {
+            eprintln!("[workbench-desktop] cloud pairing recovery cannot inspect runtime origins: {e}");
+            app.exit(1);
+            return Err(format!("无法确认当前运行来源，已退出应用: {e}"));
+        }
+    };
+    let outcome = run_cloud_recovery(
+        &origins,
+        |origin| revoke_cloud_origin_capability(app, origin),
+        |origin| confirm_cloud_origin_revoked(app, origin),
+        || clear_cloud_runtime_trust(app),
+        || return_cloud_recovery_to_shell(app),
+        || restart_cloud_app(app),
+    );
+    match outcome {
+        CloudRecoveryOutcome::Restarted => Ok(()),
+        CloudRecoveryOutcome::ExitUnconfirmed(reason) => {
+            eprintln!("[workbench-desktop] cloud pairing recovery cannot confirm revocation: {reason}");
+            app.exit(1);
+            Err(format!("无法确认撤销当前运行来源，已退出应用: {reason}"))
+        }
+        CloudRecoveryOutcome::Unavailable(reason) => Err(reason),
+    }
 }
 
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
@@ -1125,7 +1334,7 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
 }
 
 #[tauri::command]
-fn restart_for_pairing(window: WebviewWindow) -> Result<(), String> {
+fn restart_for_pairing(window: WebviewWindow, recovery: Option<bool>) -> Result<(), String> {
     #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     {
         ensure_shell_caller(&window)?;
@@ -1135,12 +1344,16 @@ fn restart_for_pairing(window: WebviewWindow) -> Result<(), String> {
             .ok_or("桌面偏好状态未初始化")?
             .snapshot();
         let raw = read_pairing_raw()?;
-        desktop_prefs::validate_cloud_pairing(prefs.paired_server_url.as_deref(), raw.as_deref())
-            .map_err(|e| format!("配对凭据与地址未一致持久化，拒绝重启: {e}"))?;
+        let (_, target_origin) =
+            desktop_prefs::validate_cloud_pairing(prefs.paired_server_url.as_deref(), raw.as_deref())
+                .map_err(|e| format!("配对凭据与地址未一致持久化，拒绝重启: {e}"))?;
+        if recovery == Some(true) {
+            return recover_revoked_pairing_and_restart(&app, &target_origin);
+        }
         restart_cloud_app(&app)
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
-    { let _ = window; Err("仅云端轻壳模式支持配对重启".to_string()) }
+    { let _ = (window, recovery); Err("仅云端轻壳模式支持配对重启".to_string()) }
 }
 
 #[tauri::command]
@@ -1860,8 +2073,11 @@ fn main() {
 
 #[cfg(all(test, feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 mod cloud_capability_tests {
-    use super::{plan_cloud_startup_restore, run_cloud_startup_restore, CloudStartupPlan};
-    use std::collections::BTreeMap;
+    use super::{
+        collect_cloud_runtime_recovery_origins, plan_cloud_startup_restore, run_cloud_recovery,
+        run_cloud_startup_restore, CloudRecoveryOutcome, CloudStartupPlan,
+    };
+    use std::collections::{BTreeMap, HashSet};
     use tauri::ipc::{CapabilityBuilder, Origin, RuntimeAuthority};
     use tauri::utils::acl::manifest::Manifest;
     use tauri::utils::acl::resolved::Resolved;
@@ -2031,5 +2247,195 @@ mod cloud_capability_tests {
         assert!(fresh_authority.resolve_access("restart_for_pairing", "main", "main", &exact).is_none());
         assert!(fresh_authority.resolve_access("save_pairing_token", "main", "main", &exact).is_none());
         assert!(authority.resolve_access("confirm_desktop_close", "main", "main", &exact).is_none());
+    }
+
+    #[test]
+    fn cloud_runtime_recovery_revokes_current_origins_then_shell_and_restart() {
+        let (target, current, extra) = (
+            "https://a.example.com",
+            "https://b.example.com",
+            "https://c.example.com",
+        );
+        assert_eq!(
+            collect_cloud_runtime_recovery_origins(Some(current), &[current.to_string()], target),
+            vec![target.to_string(), current.to_string()]
+        );
+        assert_eq!(
+            collect_cloud_runtime_recovery_origins(None, &[], target),
+            vec![target.to_string()]
+        );
+        assert_eq!(
+            collect_cloud_runtime_recovery_origins(
+                Some(current),
+                &[current.to_string(), extra.to_string(), current.to_string()],
+                target
+            ),
+            vec![target.to_string(), current.to_string(), extra.to_string()]
+        );
+
+        let origins = collect_cloud_runtime_recovery_origins(
+            Some(current),
+            &[current.to_string(), extra.to_string()],
+            target,
+        );
+        let log = std::cell::RefCell::new(Vec::<String>::new());
+        let revoked = std::cell::RefCell::new(HashSet::<String>::new());
+        let granted = std::cell::RefCell::new(HashSet::<String>::from([
+            current.to_string(),
+            extra.to_string(),
+        ]));
+        let outcome = run_cloud_recovery(
+            &origins,
+            |origin| {
+                log.borrow_mut().push(format!("revoke:{origin}"));
+                revoked.borrow_mut().insert(origin.to_string());
+                granted.borrow_mut().remove(origin);
+                Ok(())
+            },
+            |origin| {
+                let ok = revoked.borrow().contains(origin) && !granted.borrow().contains(origin);
+                log.borrow_mut().push(format!("confirm:{origin}"));
+                if ok { Ok(()) } else { Err("not revoked".to_string()) }
+            },
+            || { log.borrow_mut().push("clear-trust".into()); Ok(()) },
+            || { log.borrow_mut().push("shell".into()); Ok(()) },
+            || { log.borrow_mut().push("restart".into()); Ok(()) },
+        );
+        assert_eq!(outcome, CloudRecoveryOutcome::Restarted);
+        assert!(granted.borrow().is_empty());
+        for origin in [target, current, extra] {
+            assert!(revoked.borrow().contains(origin), "{origin}");
+        }
+        let entries = log.borrow().clone();
+        let clear_at = entries.iter().position(|e| e == "clear-trust").unwrap();
+        let shell_at = entries.iter().position(|e| e == "shell").unwrap();
+        let restart_at = entries.iter().position(|e| e == "restart").unwrap();
+        assert!(clear_at < shell_at && shell_at < restart_at);
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.starts_with("revoke:") || entry.starts_with("confirm:") {
+                assert!(index < clear_at, "revocation must precede trust clear: {entry}");
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_runtime_recovery_never_grants_in_current_process() {
+        let (target, current) = ("https://a.example.com", "https://b.example.com");
+        let origins =
+            collect_cloud_runtime_recovery_origins(Some(current), &[current.to_string()], target);
+        let granted = std::cell::RefCell::new(HashSet::<String>::from([current.to_string()]));
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+        let outcome = run_cloud_recovery(
+            &origins,
+            |origin| {
+                granted.borrow_mut().remove(origin);
+                events.borrow_mut().push("revoke".into());
+                Ok(())
+            },
+            |origin| {
+                assert!(!granted.borrow().contains(origin));
+                events.borrow_mut().push("confirm".into());
+                Ok(())
+            },
+            || { events.borrow_mut().push("clear".into()); Ok(()) },
+            || { events.borrow_mut().push("shell".into()); Ok(()) },
+            || { events.borrow_mut().push("restart".into()); Ok(()) },
+        );
+        assert_eq!(outcome, CloudRecoveryOutcome::Restarted);
+        assert!(!granted.borrow().contains(target));
+        assert!(events.borrow().iter().all(|event| event != "grant"));
+    }
+
+    #[test]
+    fn cloud_runtime_recovery_exits_when_revocation_or_trust_clear_cannot_be_confirmed() {
+        let origins = vec![
+            "https://a.example.com".to_string(),
+            "https://b.example.com".to_string(),
+        ];
+        for fail_step in ["revoke", "confirm", "clear-trust"] {
+            let (shell_called, restart_called) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            let outcome = run_cloud_recovery(
+                &origins,
+                |origin| {
+                    if fail_step == "revoke" && origin == "https://b.example.com" {
+                        Err("deny capability failed".to_string())
+                    } else { Ok(()) }
+                },
+                |origin| {
+                    if fail_step == "confirm" && origin == "https://b.example.com" {
+                        Err("revoked=false, granted=true".to_string())
+                    } else { Ok(()) }
+                },
+                || if fail_step == "clear-trust" { Err("lock poisoned".to_string()) } else { Ok(()) },
+                || { shell_called.set(true); Ok(()) },
+                || { restart_called.set(true); Ok(()) },
+            );
+            match outcome {
+                CloudRecoveryOutcome::ExitUnconfirmed(reason) => assert!(!reason.is_empty(), "{fail_step}"),
+                other => panic!("{fail_step}: expected exit, got {other:?}"),
+            }
+            assert!(!shell_called.get(), "{fail_step}: must not return to shell before confirming revocation");
+            assert!(!restart_called.get(), "{fail_step}: must not restart before confirming revocation");
+        }
+    }
+
+    #[test]
+    fn cloud_runtime_recovery_failure_stays_unavailable_and_prompts_repair() {
+        let origins = vec![
+            "https://a.example.com".to_string(),
+            "https://b.example.com".to_string(),
+        ];
+        let (shell_called, restart_called) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        let shell_failure = run_cloud_recovery(
+            &origins,
+            |_| Ok(()),
+            |_| Ok(()),
+            || Ok(()),
+            || { shell_called.set(true); Err("navigate failed".to_string()) },
+            || { restart_called.set(true); Ok(()) },
+        );
+        match shell_failure {
+            CloudRecoveryOutcome::Unavailable(reason) => {
+                assert!(reason.contains("配对不可用") && reason.contains("重新配对"), "{reason}");
+            }
+            other => panic!("expected unavailable on shell failure, got {other:?}"),
+        }
+        assert!(shell_called.get());
+        assert!(!restart_called.get(), "shell failure must not spawn a new process");
+
+        let spawn_failure = run_cloud_recovery(
+            &origins,
+            |_| Ok(()),
+            |_| Ok(()),
+            || Ok(()),
+            || Ok(()),
+            || Err("spawn denied".to_string()),
+        );
+        match spawn_failure {
+            CloudRecoveryOutcome::Unavailable(reason) => {
+                assert!(reason.contains("spawn denied"), "{reason}");
+                assert!(reason.contains("配对不可用") && reason.contains("重新配对"), "{reason}");
+            }
+            other => panic!("expected unavailable on spawn failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cloud_origin_recovery_revokes_running_origin_and_restores_only_in_fresh_authority() {
+        let (a, b) = ("https://a.example.com", "https://b.example.com");
+        let mut authority = test_authority();
+        authority.add_capability(cap("allow-live-b", b, "allow-cloud-thin-remote")).unwrap();
+        authority.add_capability(cap("deny-a", a, "deny-cloud-thin-remote")).unwrap();
+        assert!(authority.resolve_access("confirm_desktop_close", "main", "main", &remote(b)).is_some());
+        assert!(authority.resolve_access("confirm_desktop_close", "main", "main", &remote(a)).is_none());
+        authority.add_capability(cap("deny-b-recovery", b, "deny-cloud-thin-remote")).unwrap();
+        for command in COMMANDS {
+            assert!(authority.resolve_access(command, "main", "main", &remote(b)).is_none());
+            assert!(authority.resolve_access(command, "main", "main", &remote(a)).is_none());
+        }
+        let mut fresh = test_authority();
+        fresh.add_capability(cap("allow-a-boot", a, "allow-cloud-thin-remote")).unwrap();
+        assert!(fresh.resolve_access("confirm_desktop_close", "main", "main", &remote(a)).is_some());
+        assert!(fresh.resolve_access("confirm_desktop_close", "main", "main", &remote(b)).is_none());
     }
 }

@@ -378,8 +378,17 @@ export async function savePairingToken(
     return { ok: false, error: errText(err, '凭据库写入失败') };
   }
 }
-export const restartPairingSession = (invokeFn?: TauriInvokeFn) =>
-  invokeVoid('restart_for_pairing', undefined, '系统重启通道不可用', '重启失败', invokeFn);
+export interface PairingRestartOptions {
+  recovery?: boolean;
+}
+export const restartPairingSession = (invokeFn?: TauriInvokeFn, options?: PairingRestartOptions) =>
+  invokeVoid(
+    'restart_for_pairing',
+    options?.recovery ? { recovery: true } : undefined,
+    '系统重启通道不可用',
+    '重启失败',
+    invokeFn
+  );
 export const clearPairingToken = (invokeFn?: TauriInvokeFn) =>
   invokeVoid('clear_pairing_token', undefined, '系统凭据库通道不可用', '凭据库清除失败', invokeFn);
 

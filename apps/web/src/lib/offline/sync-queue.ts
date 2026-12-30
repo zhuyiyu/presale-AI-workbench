@@ -4,6 +4,7 @@ import {
   loadPairingToken as defaultLoadPairingToken,
   restartPairingSession as defaultRestartPairingSession,
   savePairingToken as defaultSavePairingToken,
+  type PairingRestartOptions,
 } from '../desktop';
 
 export interface WidgetIdentityKey {
@@ -298,7 +299,7 @@ export interface PairingCredentialBackend {
   savePairingToken: (serverUrl: string, token: string) => Promise<{ ok: true; restartRequired?: boolean } | { ok: false; error: string }>;
   loadPairingToken: () => Promise<{ ok: true; token: string | null } | { ok: false; error: string }>;
   clearPairingToken: () => Promise<{ ok: true } | { ok: false; error: string }>;
-  restartPairingSession?: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  restartPairingSession?: (options?: PairingRestartOptions) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void; }
 export interface WidgetConnectionStorageOptions { useCredentialStore?: boolean; credentialStore?: PairingCredentialBackend; storage?: StorageLike; shouldCommit?: () => boolean; }
@@ -307,7 +308,7 @@ const DEFAULT_CRED_BACKEND: PairingCredentialBackend = {
   savePairingToken: (u, t) => defaultSavePairingToken(u, t),
   loadPairingToken: () => defaultLoadPairingToken(),
   clearPairingToken: () => defaultClearPairingToken(),
-  restartPairingSession: () => defaultRestartPairingSession(),
+  restartPairingSession: (options) => defaultRestartPairingSession(undefined, options),
 };
 
 const normalizeUrl = (u: string) => u.trim().replace(/\/+$/, '');
@@ -453,6 +454,21 @@ export async function saveWidgetConnectionAsync(
       : await backend.clearPairingToken();
     if (!restoreRes.ok || !localRestored) {
       return { ok: false, version: '', pairingUnavailable: true, error: '配对不可用，请重新配对' };
+    }
+    if ('restartRequired' in restoreRes && restoreRes.restartRequired === true) {
+      // Old local state and credentials/prefs are restored, but the old origin stays denied in
+      // this process. Revoke the current runtime origin, clear runtime trust, return to shell
+      // and restart so only the fresh process restores the old origin; never re-grant it here.
+      const recoveryRes = backend.restartPairingSession
+        ? await backend.restartPairingSession({ recovery: true })
+        : { ok: false as const, error: '重启通道不可用' };
+      if (!recoveryRes.ok) {
+        const detail = recoveryRes.error && recoveryRes.error.includes('重新配对')
+          ? recoveryRes.error
+          : `${recoveryRes.error || '安全恢复失败'}（配对不可用，请重新配对）`;
+        return { ok: false, version: '', pairingUnavailable: true, error: detail };
+      }
+      return { ok: false, version: '', error: `${primaryError}（已恢复原配对并重启）` };
     }
     return { ok: false, version: '', error: primaryError };
   };
