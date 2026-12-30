@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   can,
   isRestrictedTokenActor,
@@ -16,6 +17,7 @@ import {
   type AiStructuredSuggestionDto,
 } from '@workbench/shared';
 import { sha256Hex } from '../auth/crypto.js';
+import { resolveStandaloneOwner } from '../auth/service.js';
 import { DomainError } from '../db/repositories.js';
 
 export const MAX_IMAGES_PER_MESSAGE = 4;
@@ -501,6 +503,7 @@ export interface RelayBridgeOptions {
   defaultHeartbeatTimeoutMs?: number;
   now?: () => number;
   ownerUserId?: string | null;
+  db?: DatabaseSync;
   localFallback?: LocalFallbackProvider | null;
 }
 
@@ -562,7 +565,8 @@ export class RelayBridge {
   private readonly defaultHeartbeatTimeoutMs: number;
   private readonly explicitDefaultTimeout: boolean;
   private readonly now: () => number;
-  private readonly ownerUserId: string | null;
+  private readonly fixedOwnerUserId: string | null | undefined;
+  private readonly ownerDb: DatabaseSync | null;
 
   private lastAgentTakeAt = 0;
   private lastGraceUntil = 0;
@@ -590,11 +594,20 @@ export class RelayBridge {
     this.defaultHeartbeatTimeoutMs = options.defaultHeartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
     if (options.ownerUserId !== undefined) {
-      this.ownerUserId = options.ownerUserId?.trim() || null;
+      this.fixedOwnerUserId = options.ownerUserId?.trim() || null;
     } else {
-      this.ownerUserId = process.env.WB_RELAY_OWNER_USER_ID?.trim() || null;
+      const envOwner = process.env.WB_RELAY_OWNER_USER_ID?.trim();
+      this.fixedOwnerUserId = envOwner ? envOwner : undefined;
     }
+    this.ownerDb = options.db ?? null;
     this.localFallback = options.localFallback ?? null;
+  }
+
+  private resolveOwnerUserId(): string | null {
+    if (this.fixedOwnerUserId !== undefined) return this.fixedOwnerUserId;
+    if (!this.ownerDb) return null;
+    const resolved = resolveStandaloneOwner(this.ownerDb, { autoBindUnique: false });
+    return resolved.status === 'bound' ? resolved.user.id : null;
   }
 
   setLocalFallback(provider: LocalFallbackProvider | null): void {
@@ -884,7 +897,8 @@ export class RelayBridge {
       (localSnap ? localSnap.configured : Boolean(this.localFallback?.isConfigured(actor)));
     const isRestricted = isRestrictedTokenActor(actor);
     const isSuperAdmin = actor.role === 'super_admin';
-    const isOwner = Boolean(this.ownerUserId && actor.userId === this.ownerUserId);
+    const ownerUserId = this.resolveOwnerUserId();
+    const isOwner = Boolean(ownerUserId && actor.userId === ownerUserId);
     const canChat = (() => {
       try {
         return can(actor, 'ai.chat');
@@ -1559,7 +1573,8 @@ export class RelayBridge {
       options.actor,
       options.requestedCapability
     );
-    const isOwner = Boolean(this.ownerUserId && options.actor.userId === this.ownerUserId);
+    const ownerUserId = this.resolveOwnerUserId();
+    const isOwner = Boolean(ownerUserId && options.actor.userId === ownerUserId);
     const is11 = this.protocolVersion === '1.1';
     let hostMemoryAllowed = false;
     let hostDocsAllowed = false;

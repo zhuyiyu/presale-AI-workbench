@@ -210,7 +210,7 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
   const { db } = options;
   const edition: WorkbenchEdition = options.edition ?? 'personal';
   const sseHub = options.sseHub ?? new SseHub();
-  const relayBridge = options.relayBridge ?? new RelayBridge();
+  const relayBridge = options.relayBridge ?? new RelayBridge({ db });
   const localAgentDeployment =
     options.localAgentDeployment ??
     resolveDefaultLocalAgentDeploymentPolicy({

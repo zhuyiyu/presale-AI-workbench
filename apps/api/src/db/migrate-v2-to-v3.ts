@@ -7,6 +7,7 @@ import {
   normalizeProjectTypeName,
 } from '@workbench/shared';
 import { hashPassword, sha256Hex } from '../auth/crypto.js';
+import { persistStandaloneOwnerBinding } from '../auth/service.js';
 import { normalizeSuggestion } from '../actions/suggestion-normalizer.js';
 import { nowIso, openDatabase, withImmediateTransaction } from './client.js';
 import { getUserByUsername } from './repositories.js';
@@ -344,6 +345,10 @@ export function migrateV2ToV3(options: MigrateOptions): MigrationReport {
             ts
           );
       }
+
+      // Bind the migrated sole super_admin as the durable owner so auth capabilities and
+      // Relay 1.1 owner-only hostMemory/hostDocs eligibility agree after migration.
+      persistStandaloneOwnerBinding(dst, ownerUserId);
 
       // 2. Projects
       const validProjectIds = new Set<string>();

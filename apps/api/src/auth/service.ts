@@ -279,6 +279,13 @@ export function ensureInitialSuperAdmin(
     .prepare("SELECT * FROM users WHERE role = 'super_admin' ORDER BY created_at ASC LIMIT 1")
     .get() as DbUserRow | undefined;
   if (existing) {
+    // Backfill the durable owner binding for legacy/migrated databases that predate owner
+    // binding persistence. resolveStandaloneOwner only binds when there is exactly one active
+    // super_admin and no binding row, and never guesses among multiple admins.
+    resolveStandaloneOwner(db, {
+      autoBindUnique: true,
+      edition: options.edition ?? 'enterprise',
+    });
     return {
       created: false,
       user: mapUserRowForEdition(existing, options.edition ?? 'enterprise'),
