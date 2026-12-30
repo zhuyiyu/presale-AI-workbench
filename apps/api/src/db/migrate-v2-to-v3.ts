@@ -347,9 +347,11 @@ export function migrateV2ToV3(options: MigrateOptions): MigrationReport {
       }
 
       // Bind the migrated sole super_admin only when the target has no owner binding yet.
-      // Existing bindings are preserved verbatim (including boundAt/updated_at), so repeated
-      // migrations remain strictly idempotent even if later reconciliation fails.
-      insertStandaloneOwnerBindingIfAbsent(dst, ownerUserId);
+      // Existing bindings are preserved verbatim (including boundAt/updated_at), and the
+      // unique-active-super_admin guard prevents binding ambiguous, disabled or ordinary users.
+      insertStandaloneOwnerBindingIfAbsent(dst, ownerUserId, {
+        requireUniqueActiveSuperAdmin: true,
+      });
 
       // 2. Projects
       const validProjectIds = new Set<string>();

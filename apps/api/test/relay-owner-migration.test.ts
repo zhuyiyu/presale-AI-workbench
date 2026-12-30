@@ -10,6 +10,7 @@ import { startServer } from '../src/index.js';
 import {
   STANDALONE_OWNER_BINDING_KEY,
   createUser,
+  ensureInitialSuperAdmin,
   resolveStandaloneOwner,
 } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
@@ -456,4 +457,175 @@ test('auto owner backfill never creates admin on empty DB and never binds disabl
   } finally {
     db.close();
   }
+});
+
+test('unbound target migration never writes owner_binding when two active super_admins exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-v3-unbound-multi-admin-'));
+  try {
+    const sourceDbPath = makeV2Source(dir);
+    const targetDbPath = join(dir, 'multi-admin-target.sqlite');
+    const first = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(first.ok, true);
+
+    const db = openDatabase(targetDbPath, { initSchema: true });
+    db.prepare('DELETE FROM user_settings WHERE setting_key = ?').run(STANDALONE_OWNER_BINDING_KEY);
+    createUser(db, {
+      username: 'second-active-super',
+      password: SECOND_ADMIN_PW,
+      role: 'super_admin',
+    });
+    db.close();
+
+    const second = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(second.ok, true);
+
+    const check = openDatabase(targetDbPath, { readOnly: true });
+    assert.deepEqual(readOwnerBindingSnapshot(check), []);
+    check.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unbound target migration never writes owner_binding for a same-name ordinary member', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-v3-unbound-member-admin-'));
+  try {
+    const sourceDbPath = makeV2Source(dir);
+    const targetDbPath = join(dir, 'member-admin-target.sqlite');
+    const seed = openDatabase(targetDbPath, { initSchema: true });
+    const member = createUser(seed, {
+      username: 'admin',
+      password: MEMBER_PW,
+      role: 'member',
+    });
+    seed.close();
+
+    const report = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(report.ok, true);
+    assert.equal(report.ownerUserId, member.id);
+
+    const check = openDatabase(targetDbPath, { readOnly: true });
+    assert.deepEqual(readOwnerBindingSnapshot(check), []);
+    assert.equal(
+      (check.prepare('SELECT COUNT(*) AS n FROM users WHERE role = ?').get('super_admin') as { n: number }).n,
+      0
+    );
+    check.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unbound target migration never writes owner_binding for a disabled super_admin', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-v3-unbound-disabled-admin-'));
+  try {
+    const sourceDbPath = makeV2Source(dir);
+    const targetDbPath = join(dir, 'disabled-admin-target.sqlite');
+    const seed = openDatabase(targetDbPath, { initSchema: true });
+    const disabled = createUser(seed, {
+      username: 'admin',
+      password: SECOND_ADMIN_PW,
+      role: 'super_admin',
+    });
+    seed.exec('DROP TRIGGER IF EXISTS trg_protect_last_super_admin_update');
+    seed.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(disabled.id);
+    seed.close();
+
+    const report = migrateV2ToV3({
+      sourceDbPath,
+      targetDbPath,
+      adminUsername: 'admin',
+      adminPassword: MIGRATE_PW,
+    });
+    assert.equal(report.ok, true);
+    assert.equal(report.ownerUserId, disabled.id);
+
+    const check = openDatabase(targetDbPath, { readOnly: true });
+    assert.deepEqual(readOwnerBindingSnapshot(check), []);
+    check.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Relay 1.1 without persisted owner_binding returns not_owner until startup backfill binds the unique active super_admin', async () => {
+  await withEnv({ WB_RELAY_OWNER_USER_ID: undefined }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wb-v3-relay-requires-binding-'));
+    try {
+      const sourceDbPath = makeV2Source(dir);
+      const targetDbPath = join(dir, 'relay-unbound.sqlite');
+      const migrated = migrateV2ToV3({
+        sourceDbPath,
+        targetDbPath,
+        adminUsername: 'admin',
+        adminPassword: MIGRATE_PW,
+      });
+      assert.equal(migrated.ok, true);
+
+      const db = openDatabase(targetDbPath, { initSchema: true });
+      db.prepare('DELETE FROM user_settings WHERE setting_key = ?').run(STANDALONE_OWNER_BINDING_KEY);
+      assert.equal(
+        (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin' AND status = 'active'").get() as { n: number }).n,
+        1
+      );
+
+      const { app, relayBridge } = createApiApp({ db });
+      try {
+        registerRelay11(relayBridge);
+        const cookie = await login(app, 'admin', MIGRATE_PW);
+        const readModels = async (): Promise<ModelsBody> =>
+          (await (
+            await app.request('http://127.0.0.1/api/ai/models', {
+              headers: { cookie },
+            })
+          ).json()) as ModelsBody;
+
+        const before = await readModels();
+        for (const feature of [before.features.memory, before.features.hostDocs]) {
+          assert.equal(feature.supported, true);
+          assert.equal(feature.eligible, false);
+          assert.equal(feature.effective, false);
+          assert.equal(feature.reason, 'not_owner');
+        }
+        assert.equal(before.canHostMemory, false);
+        assert.equal(before.canHostDocs, false);
+        assert.deepEqual(readOwnerBindingSnapshot(db), []);
+
+        ensureInitialSuperAdmin(db, { standaloneDesktop: false, edition: 'personal', env: {} });
+        const bound = readOwnerBindingSnapshot(db);
+        assert.equal(bound.length, 1);
+        assert.equal(bound[0]?.userId, migrated.ownerUserId);
+
+        const after = await readModels();
+        for (const feature of [after.features.memory, after.features.hostDocs]) {
+          assert.equal(feature.supported, true);
+          assert.equal(feature.eligible, true);
+          assert.equal(feature.effective, true);
+          assert.equal(feature.reason, 'ok');
+        }
+        assert.equal(after.canHostMemory, true);
+        assert.equal(after.canHostDocs, true);
+      } finally {
+        await relayBridge.close();
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

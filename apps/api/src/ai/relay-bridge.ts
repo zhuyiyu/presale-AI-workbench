@@ -17,7 +17,7 @@ import {
   type AiStructuredSuggestionDto,
 } from '@workbench/shared';
 import { sha256Hex } from '../auth/crypto.js';
-import { resolveStandaloneOwner } from '../auth/service.js';
+import { STANDALONE_OWNER_BINDING_KEY } from '../auth/service.js';
 import { DomainError } from '../db/repositories.js';
 
 export const MAX_IMAGES_PER_MESSAGE = 4;
@@ -606,8 +606,24 @@ export class RelayBridge {
   private resolveOwnerUserId(): string | null {
     if (this.fixedOwnerUserId !== undefined) return this.fixedOwnerUserId;
     if (!this.ownerDb) return null;
-    const resolved = resolveStandaloneOwner(this.ownerDb, { autoBindUnique: false });
-    return resolved.status === 'bound' ? resolved.user.id : null;
+    try {
+      const rows = this.ownerDb
+        .prepare('SELECT value_json FROM user_settings WHERE setting_key = ?')
+        .all(STANDALONE_OWNER_BINDING_KEY) as Array<{ value_json: string }>;
+      if (rows.length !== 1) return null;
+      const parsed = JSON.parse(rows[0]!.value_json) as unknown;
+      const ownerUserId =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>).ownerUserId
+          : null;
+      if (typeof ownerUserId !== 'string' || !ownerUserId.trim()) return null;
+      const owner = this.ownerDb
+        .prepare("SELECT id FROM users WHERE id = ? AND role = 'super_admin' AND status = 'active'")
+        .get(ownerUserId.trim()) as { id: string } | undefined;
+      return owner?.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   setLocalFallback(provider: LocalFallbackProvider | null): void {
