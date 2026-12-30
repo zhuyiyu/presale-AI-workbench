@@ -611,16 +611,75 @@ fn navigate_main_to_origin(app: &AppHandle, origin: &str) -> Result<(), String> 
 }
 
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn normalize_shell_root_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw.trim()).ok()?;
+    if !is_shell_origin(&url) {
+        return None;
+    }
+    url.join("/").ok()
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn default_main_shell_url(use_https_scheme: bool) -> Url {
+    #[cfg(target_os = "windows")]
+    let raw = if use_https_scheme {
+        "https://tauri.localhost/"
+    } else {
+        "http://tauri.localhost/"
+    };
+    #[cfg(not(target_os = "windows"))]
+    let raw = {
+        let _ = use_https_scheme;
+        "tauri://localhost/"
+    };
+    Url::parse(raw).expect("valid default shell URL")
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn resolve_main_shell_url(
+    captured: Option<&str>,
+    main_url: Option<&str>,
+    widget_url: Option<&str>,
+    use_https_scheme: bool,
+) -> Url {
+    captured
+        .and_then(normalize_shell_root_url)
+        .or_else(|| main_url.and_then(normalize_shell_root_url))
+        .or_else(|| widget_url.and_then(normalize_shell_root_url))
+        .unwrap_or_else(|| default_main_shell_url(use_https_scheme))
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 fn main_shell_url(app: &AppHandle) -> Option<Url> {
-    app.try_state::<TrustedOriginsState>()
-        .and_then(|state| {
-            state
-                .main_shell_url
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone())
-        })
-        .and_then(|raw| Url::parse(&raw).ok())
+    let captured = app.try_state::<TrustedOriginsState>().and_then(|state| {
+        state
+            .main_shell_url
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    });
+    let main_url = app
+        .get_webview_window("main")
+        .and_then(|w| w.url().ok())
+        .map(|u| u.to_string());
+    let widget_url = app
+        .get_webview_window("widget")
+        .and_then(|w| w.url().ok())
+        .map(|u| u.to_string());
+    let use_https_scheme = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .map(|w| w.use_https_scheme)
+        .unwrap_or(false);
+    Some(resolve_main_shell_url(
+        captured.as_deref(),
+        main_url.as_deref(),
+        widget_url.as_deref(),
+        use_https_scheme,
+    ))
 }
 
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
@@ -1862,9 +1921,11 @@ fn main() {
             {
                 if let Some(main_win) = app.get_webview_window("main") {
                     if let Ok(url) = main_win.url() {
-                        if let Some(state) = app.try_state::<TrustedOriginsState>() {
-                            if let Ok(mut guard) = state.main_shell_url.lock() {
-                                *guard = Some(url.to_string());
+                        if let Some(root) = normalize_shell_root_url(url.as_str()) {
+                            if let Some(state) = app.try_state::<TrustedOriginsState>() {
+                                if let Ok(mut guard) = state.main_shell_url.lock() {
+                                    *guard = Some(root.to_string());
+                                }
                             }
                         }
                     }
@@ -2074,7 +2135,8 @@ fn main() {
 #[cfg(all(test, feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 mod cloud_capability_tests {
     use super::{
-        collect_cloud_runtime_recovery_origins, plan_cloud_startup_restore, run_cloud_recovery,
+        collect_cloud_runtime_recovery_origins, default_main_shell_url, normalize_shell_root_url,
+        plan_cloud_startup_restore, resolve_main_shell_url, run_cloud_recovery,
         run_cloud_startup_restore, CloudRecoveryOutcome, CloudStartupPlan,
     };
     use std::collections::{BTreeMap, HashSet};
@@ -2437,5 +2499,49 @@ mod cloud_capability_tests {
         fresh.add_capability(cap("allow-a-boot", a, "allow-cloud-thin-remote")).unwrap();
         assert!(fresh.resolve_access("confirm_desktop_close", "main", "main", &remote(a)).is_some());
         assert!(fresh.resolve_access("confirm_desktop_close", "main", "main", &remote(b)).is_none());
+    }
+
+    #[test]
+    fn cloud_main_shell_url_rejects_about_blank_and_resolves_root() {
+        for bad in ["", "about:blank", "http://127.0.0.1:18098/", "https://cloud.example.com/"] {
+            assert!(normalize_shell_root_url(bad).is_none(), "unexpectedly accepted {bad}");
+        }
+        assert_eq!(
+            normalize_shell_root_url("http://tauri.localhost/widget?v=1").unwrap().as_str(),
+            "http://tauri.localhost/"
+        );
+        assert_eq!(
+            normalize_shell_root_url("https://tauri.localhost/today").unwrap().as_str(),
+            "https://tauri.localhost/"
+        );
+        assert_eq!(
+            normalize_shell_root_url("tauri://localhost/widget").unwrap().as_str(),
+            "tauri://localhost/"
+        );
+        // When setup captured about:blank and main navigated to cloud A, resolve via widget or platform default.
+        assert_eq!(
+            resolve_main_shell_url(
+                Some("about:blank"),
+                Some("http://127.0.0.1:18098/"),
+                Some("http://tauri.localhost/widget"),
+                false,
+            )
+            .as_str(),
+            "http://tauri.localhost/"
+        );
+        assert_eq!(
+            resolve_main_shell_url(Some("about:blank"), None, None, false),
+            default_main_shell_url(false)
+        );
+        assert_eq!(
+            resolve_main_shell_url(
+                Some("tauri://localhost/sub"),
+                Some("http://tauri.localhost/"),
+                None,
+                false,
+            )
+            .as_str(),
+            "tauri://localhost/"
+        );
     }
 }

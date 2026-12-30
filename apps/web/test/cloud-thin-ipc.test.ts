@@ -60,6 +60,9 @@ test('cloud-thin pairing change event syncs widget and keeps remote ACL minimal/
   assert.ok(!recoverFn.includes('ensure_cloud_origin_capability'), 'recovery must never grant a revoked origin in the current process');
   assert.ok(rust.includes('restore_cloud_pairing_on_startup(app.handle())?;'), 'startup restore failure must propagate');
   assert.ok(rust.includes('restart_for_pairing,'), 'restart_for_pairing must be registered in invoke_handler');
+  assert.ok(rust.includes('fn normalize_shell_root_url'), 'shell URL capture must validate shell origin');
+  assert.ok(rust.includes('fn resolve_main_shell_url'), 'shell URL navigation must fallback from about:blank');
+  assert.ok(rust.includes('normalize_shell_root_url(url.as_str())'), 'setup must ignore non-shell URLs like about:blank');
 
   const queue = read('apps/web/src/lib/offline/sync-queue.ts');
   const saveAsync = queue.slice(queue.indexOf('export async function saveWidgetConnectionAsync('), queue.indexOf('export async function saveWidgetConnectionLocked('));
