@@ -31,6 +31,7 @@ import {
 import type { PositionedTimelineItem } from '../lib/calendar-grid';
 import type { CalendarItem, TaskItem } from '../lib/types';
 import { useWorkbench } from '../store/useWorkbenchStore';
+import { GripIcon } from '../components/Icons';
 import { CalendarHeader } from '../components/calendar/CalendarHeader';
 import { CalendarMonthGrid } from '../components/calendar/CalendarMonthGrid';
 import { CalendarPoolDrawer } from '../components/calendar/CalendarPoolDrawer';
@@ -1393,6 +1394,17 @@ export function CalendarView() {
                               >
                                 {it.title}
                               </span>
+                              {canDrag ? (
+                                <span
+                                  className="cal-drag-handle"
+                                  data-drag-handle="calendar-item"
+                                  aria-label="拖动调整日程"
+                                  title="拖动调整日程"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <GripIcon size={12} />
+                                </span>
+                              ) : null}
                               {it.readOnly ? <LockIcon /> : null}
                             </div>
                           );
@@ -1611,6 +1623,17 @@ export function CalendarView() {
                                   >
                                     {it.title}
                                   </span>
+                                  {canDrag ? (
+                                    <span
+                                      className="cal-drag-handle"
+                                      data-drag-handle="calendar-item"
+                                      aria-label="拖动调整日程"
+                                      title="拖动调整日程"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <GripIcon size={12} />
+                                    </span>
+                                  ) : null}
                                   {it.readOnly ? <LockIcon /> : null}
                                 </div>
                                 <div className="cal-time-block-meta tabular-nums">

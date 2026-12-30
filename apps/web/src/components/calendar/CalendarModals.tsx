@@ -779,6 +779,9 @@ export function CalendarModals({
                   </span>
                 </label>
                 <h3 className="modal-title cal-task-modal-title">编辑已排期任务</h3>
+                {taskBlockModal.item.canEdit === false ? (
+                  <span className="pill">仅查看权限</span>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -1034,13 +1037,15 @@ export function CalendarModals({
 
               <div className="modal-foot modal-foot-split cal-task-modal-foot">
                 <div className="cal-task-modal-left-actions">
-                  <button
-                    type="button"
-                    className="btn cal-task-unschedule-btn"
-                    onClick={() => void handleUnscheduleTaskBlock()}
-                  >
-                    取消排期
-                  </button>
+                  {taskBlockModal.item.canEdit !== false ? (
+                    <button
+                      type="button"
+                      className="btn cal-task-unschedule-btn"
+                      onClick={() => void handleUnscheduleTaskBlock()}
+                    >
+                      取消排期
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="btn cal-task-ai-btn"
@@ -1051,11 +1056,13 @@ export function CalendarModals({
                 </div>
                 <div className="cal-modal-actions">
                   <button type="button" className="btn" onClick={closeTaskBlockModal}>
-                    取消
+                    {taskBlockModal.item.canEdit === false ? '关闭' : '取消'}
                   </button>
-                  <button type="submit" className="btn btn-primary">
-                    保存修改
-                  </button>
+                  {taskBlockModal.item.canEdit !== false ? (
+                    <button type="submit" className="btn btn-primary">
+                      保存修改
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </form>
@@ -1172,7 +1179,11 @@ export function CalendarModals({
                 ✕
               </button>
             </div>
-            {eventEditMode && editEventDraft && editingItem.kind === 'event' && !editingItem.readOnly ? (
+            {eventEditMode &&
+            editEventDraft &&
+            editingItem.kind === 'event' &&
+            !editingItem.readOnly &&
+            editingItem.canEdit !== false ? (
               <form className="form-grid" onSubmit={(e) => void saveEditedEvent(e)}>
                 {editingItem.kind === 'event' &&
                 (editingItem.isRecurringInstance || editingItem.rrule) ? (
@@ -1390,9 +1401,16 @@ export function CalendarModals({
                   ) : null}
                   <div className="toolbar-group">
                     {editingItem.kind === 'task_block' ? (
-                      <span className="pill pill-orange">已排期任务</span>
+                      <>
+                        <span className="pill pill-orange">已排期任务</span>
+                        {editingItem.canEdit === false ? (
+                          <span className="pill">仅查看权限</span>
+                        ) : null}
+                      </>
                     ) : editingItem.readOnly ? (
                       <span className="pill">外部同步 · 只读</span>
+                    ) : editingItem.canEdit === false ? (
+                      <span className="pill">仅查看权限</span>
                     ) : (
                       <span className="pill pill-blue">个人日程</span>
                     )}
@@ -1425,14 +1443,16 @@ export function CalendarModals({
 
                 <div className="modal-foot">
                   {editingItem.kind === 'task_block' ? (
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => void handleUnscheduleTaskFromDetail(editingItem)}
-                    >
-                      取消排期
-                    </button>
-                  ) : !editingItem.readOnly ? (
+                    editingItem.canEdit !== false ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => void handleUnscheduleTaskFromDetail(editingItem)}
+                      >
+                        取消排期
+                      </button>
+                    ) : null
+                  ) : !editingItem.readOnly && editingItem.canEdit !== false ? (
                     <>
                       <button type="button" className="btn" onClick={() => startEditEvent(editingItem)}>
                         编辑日程

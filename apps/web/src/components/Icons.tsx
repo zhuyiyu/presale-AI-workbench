@@ -175,6 +175,28 @@ export function PlusIcon(props: IconProps) {
   );
 }
 
+/** Monochrome 6-dot drag grip handle (calendar items, pool cards, kanban cards) */
+export function GripIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 12 12"
+      width={size}
+      height={size}
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="4" cy="2.5" r="1" />
+      <circle cx="8" cy="2.5" r="1" />
+      <circle cx="4" cy="6" r="1" />
+      <circle cx="8" cy="6" r="1" />
+      <circle cx="4" cy="9.5" r="1" />
+      <circle cx="8" cy="9.5" r="1" />
+    </svg>
+  );
+}
+
 /** Monochrome thumbtack / pin (desktop widget toolbar) */
 export function PinIcon({ size = 14, className }: IconProps) {
   return (

@@ -10,6 +10,7 @@ import {
 } from '../../lib/calendar-grid';
 import type { CalendarItem } from '../../lib/types';
 import { quoteBodyAttrs } from '../../lib/selection-quote';
+import { GripIcon } from '../Icons';
 import {
   LockIcon,
   WEEKDAY_HEADERS,
@@ -113,6 +114,17 @@ export function CalendarMonthGrid({
                       >
                         {ev.title}
                       </span>
+                      {canDrag ? (
+                        <span
+                          className="cal-drag-handle"
+                          data-drag-handle="calendar-item"
+                          aria-label="拖动调整日程"
+                          title="拖动调整日程"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <GripIcon size={12} />
+                        </span>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -249,6 +261,17 @@ export function CalendarMonthGrid({
                           >
                             {it.title}
                           </span>
+                          {canDrag ? (
+                            <span
+                              className="cal-drag-handle"
+                              data-drag-handle="calendar-item"
+                              aria-label="拖动调整日程"
+                              title="拖动调整日程"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <GripIcon size={12} />
+                            </span>
+                          ) : null}
                           {it.readOnly ? <LockIcon /> : null}
                         </div>
                       );

@@ -617,7 +617,7 @@
   pointer-events: auto;
   position: relative;
   margin: 1px 2px;
-  padding: 3px 6px;
+  padding: 6px 6px;
   border-radius: 5px;
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-xs);
@@ -737,6 +737,54 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+.cal-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  opacity: 0.45;
+  cursor: grab;
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.cal-drag-handle:active {
+  cursor: grabbing;
+}
+
+.cal-time-block:hover .cal-drag-handle,
+.cal-time-block:focus-within .cal-drag-handle,
+.cal-month-pill:hover .cal-drag-handle,
+.cal-month-pill:focus-within .cal-drag-handle,
+.cal-multiday-bar:hover .cal-drag-handle,
+.cal-multiday-bar:focus-within .cal-drag-handle,
+.cal-pool-card:hover .cal-drag-handle,
+.cal-pool-card:focus-within .cal-drag-handle,
+.cal-drag-handle:hover {
+  opacity: 1;
+  color: var(--ink-primary);
+  background: var(--surface-subtle);
+}
+
+.cal-pool-drag-handle {
+  width: 18px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+.cal-pool-card[draggable='false'] {
+  cursor: default;
+}
+
+@media (hover: none) {
+  .cal-drag-handle {
+    opacity: 0.65;
+  }
 }
 
 .cal-time-block.is-done .cal-time-block-title {

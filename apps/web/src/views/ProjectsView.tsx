@@ -6,6 +6,7 @@ import {
   stagesOfProjectType,
 } from '@workbench/shared';
 import type { StageTemplateEntry } from '@workbench/shared';
+import { GripIcon } from '../components/Icons';
 import { IosSwitch } from '../components/IosSwitch';
 import { DocumentVersionModal } from '../components/DocumentVersionModal';
 import { ProjectBriefDrawer } from '../components/ProjectBriefDrawer';
@@ -1974,6 +1975,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
 
   // --- PROJECT CENTER TABLE / STAGE BOARD ---
   const renderBoardCard = (p: ProjectItem, draggable: boolean) => {
+    const canDrag = draggable && p.canEdit !== false;
     const archived = isProjectArchived(p);
     const due = p.due_date || '';
     const overdue = Boolean(due && due < today && !archived);
@@ -1992,9 +1994,9 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
         data-entity-id={p.id}
         data-quote-boundary="true"
         data-tone={tone}
-        draggable={draggable}
+        draggable={canDrag}
         onMouseOver={
-          draggable
+          canDrag
             ? (e) => {
                 const target = e.target as HTMLElement | null;
                 e.currentTarget.draggable = !Boolean(target?.closest('[data-quote-body]'));
@@ -2002,14 +2004,14 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             : undefined
         }
         onMouseLeave={
-          draggable
+          canDrag
             ? (e) => {
-                e.currentTarget.draggable = draggable;
+                e.currentTarget.draggable = canDrag;
               }
             : undefined
         }
         onMouseDown={
-          draggable
+          canDrag
             ? (e) => {
                 const target = e.target as HTMLElement | null;
                 e.currentTarget.draggable = !Boolean(target?.closest('[data-quote-body]'));
@@ -2017,7 +2019,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             : undefined
         }
         onDragStart={
-          draggable
+          canDrag
             ? (e) => {
                 if (!shouldInitiateItemDragStart(e.target, e.dataTransfer.types)) return;
                 e.dataTransfer.setData('text/plain', p.id);
@@ -2027,7 +2029,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             : undefined
         }
         onDragEnd={
-          draggable
+          canDrag
             ? () => {
                 setDraggingId(null);
                 setDragOverStage(null);
@@ -2042,20 +2044,33 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
           setSelectedProjectId(p.id);
         }}
       >
-        <div className="kanban-card-title">
-          {p.name ? (
-            <QuotableText
-              entityType="project"
-              entityId={p.id}
-              projectId={p.id}
-              field="name"
-              version={p.version}
+        <div className="kanban-card-head">
+          <div className="kanban-card-title">
+            {p.name ? (
+              <QuotableText
+                entityType="project"
+                entityId={p.id}
+                projectId={p.id}
+                field="name"
+                version={p.version}
+              >
+                {p.name}
+              </QuotableText>
+            ) : (
+              '未命名项目'
+            )}
+          </div>
+          {canDrag ? (
+            <span
+              className="kanban-drag-handle"
+              data-drag-handle="kanban-card"
+              aria-label="拖动切换项目阶段"
+              title="拖动切换项目阶段"
+              onClick={(e) => e.stopPropagation()}
             >
-              {p.name}
-            </QuotableText>
-          ) : (
-            '未命名项目'
-          )}
+              <GripIcon size={14} />
+            </span>
+          ) : null}
         </div>
         {p.client ? (
           <div className="kanban-card-client">
@@ -2080,6 +2095,9 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             </span>
           ) : null}
           {archived ? <span className="badge badge-muted">已归档</span> : null}
+          {draggable && p.canEdit === false ? (
+            <span className="badge badge-muted">仅查看权限</span>
+          ) : null}
         </div>
         <div className="kanban-card-progress">
           {p.progress_summary ? (
@@ -2707,7 +2725,7 @@ export function ProjectsView({ initialMode = 'table' }: { initialMode?: 'table' 
             <span className="spacer" />
             <span className="muted small">
               {boardMode === 'stage'
-                ? '左右滑动查看更多阶段'
+                ? '拖动抓手或卡片空白处切换阶段 · 左右滑动查看更多'
                 : '此视图仅查看，切换阶段请用阶段看板'}
             </span>
           </div>
