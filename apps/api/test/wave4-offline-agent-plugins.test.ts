@@ -655,8 +655,8 @@ test('Offline Agent Plugins: SKILL.md WorkBuddy + OpenCode frontmatter & GET /ap
     };
     assert.equal(jsonBody.ok, true);
     assert.equal(jsonBody.name, 'agent-workbench');
-    assert.equal(jsonBody.version, '0.4.0');
-    assert.equal(jsonBody.productVersion, '0.4.0');
+    assert.equal(jsonBody.version, '0.4.1');
+    assert.equal(jsonBody.productVersion, '0.4.1');
     assert.ok(jsonBody.files.some((f) => f.path === 'agent-workbench/SKILL.md'));
     assert.ok(jsonBody.files.some((f) => f.path === 'agent-workbench/scripts/wb.mjs'));
 

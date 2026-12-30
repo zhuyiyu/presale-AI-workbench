@@ -5,7 +5,7 @@ display_name_en: Personal Workbench Assistant
 description: Use when reading or updating projects, tasks, calendar events, notes, documents, or inbox proposals in Personal Workbench V3 via wb CLI or MCP bridge. Defaults to inbox proposals (B1 write gate).
 description_zh: 通过零依赖 wb CLI 或 MCP 薄桥读写个人工作台 V3 的项目、任务、日程、随手记与文档，默认先提交待确认建议卡（B1 安全闸门），支持自动发现离线桌面版端口。
 description_en: Read and update Personal Workbench V3 projects, tasks, calendar events, notes, and docs via zero-dependency wb CLI or stdio MCP bridge, defaulting to B1 inbox proposals with automatic local runtime discovery.
-version: "0.4.0"
+version: "0.4.1"
 examples_zh:
   - "查看我今天的重点任务、到期日程和停滞项目风险"
   - "把这段会议纪要整理成待确认任务和日程建议提交到工作台"

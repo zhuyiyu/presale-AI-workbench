@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unified runtime file manifest & consistency checker for Personal Workbench 0.4.0:
+ * Unified runtime file manifest & consistency checker for Personal Workbench 0.4.1:
  * standalone (installer + portable), cloud-thin desktop client, Docker/Compose service,
  * and every local script/workflow path referenced by release workflows.
  * Usage: node scripts/runtime-manifest.mjs --check [--root <dir>] | --check-portable-dir <dir>
@@ -11,7 +11,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const RUNTIME_MANIFEST = {
-  version: '0.4.0',
+  version: '0.4.1',
   embeddedNodeVersion: '22.24.0',
   workflows: ['.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/build-desktop-exe.yml'],
   standalone: {
