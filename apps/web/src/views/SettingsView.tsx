@@ -7,7 +7,10 @@ import {
   type Actor,
   type AiChannelDeploymentMode,
 } from '@workbench/shared';
-import { ASSISTANT_TEST_QUESTION } from '../lib/assistant-connection';
+import {
+  ASSISTANT_TEST_QUESTION,
+  resolveLocalAgentTestResolution,
+} from '../lib/assistant-connection';
 import { IosSwitch } from '../components/IosSwitch';
 import {
   ApiError,
@@ -808,6 +811,12 @@ export function SettingsView() {
     refreshAiStatus,
     accountGeneration,
     getAccountSession,
+    getAiChannelSnapshot,
+    getAiChannelSession,
+    isAiChannelSessionCurrent,
+    markAiConfigChanged,
+    beginAiStatusRequest,
+    isAiStatusRequestCurrent,
     applyAiSnapshot,
     refreshSlice,
     showToast,
@@ -1101,13 +1110,12 @@ export function SettingsView() {
   const [applying, setApplying] = useState(false);
 
   const loadAiSettings = useCallback(async (opts?: { preserveOnError?: boolean }): Promise<SettingsRefreshResult> => {
-    const session = getAccountSession();
+    const request = beginAiStatusRequest();
     try {
       const res = await apiFetch<AiRemote>('/api/settings/ai');
-      const cur = getAccountSession();
-      if (cur.generation !== session.generation || cur.userId !== session.userId) return 'stale';
+      if (!isAiStatusRequestCurrent(request)) return 'stale';
       setAiRemote(res);
-      applyAiSnapshot(
+      const applied = applyAiSnapshot(
         {
           source: res.source,
           configured: res.configured,
@@ -1129,12 +1137,11 @@ export function SettingsView() {
               }
             : undefined,
         },
-        session
+        request
       );
-      return 'ok';
+      return applied ? 'ok' : 'stale';
     } catch {
-      const cur = getAccountSession();
-      if (cur.generation !== session.generation || cur.userId !== session.userId) return 'stale';
+      if (!isAiStatusRequestCurrent(request)) return 'stale';
       if (opts?.preserveOnError) return 'failed';
       setAiRemote({
         online: false,
@@ -1150,13 +1157,16 @@ export function SettingsView() {
           connectedAgent: null,
           catalog: { defaultModel: '', models: [] },
         },
-        session
+        request
       );
       return 'failed';
     } finally {
-      setAiLoaded(true);
+      const cur = getAccountSession();
+      if (cur.generation === request.generation && cur.userId === request.userId) {
+        setAiLoaded(true);
+      }
     }
-  }, [applyAiSnapshot, getAccountSession]);
+  }, [applyAiSnapshot, beginAiStatusRequest, getAccountSession, isAiStatusRequestCurrent]);
 
   useEffect(() => {
     setRevealedToken('');
@@ -1176,7 +1186,14 @@ export function SettingsView() {
       const session = getAccountSession();
       setLocalProgramError('');
       setLocalProgramBusy(true);
-      void runLocalAgentProgramAction(action, () => refreshAi({ preserveOnError: true }))
+      void runLocalAgentProgramAction(
+        async () => {
+          const out = await action();
+          if (out.completed) markAiConfigChanged();
+          return out;
+        },
+        () => refreshAi({ preserveOnError: true })
+      )
         .then((out) => {
           const cur = getAccountSession();
           if (cur.generation === session.generation && cur.userId === session.userId && out.error) {
@@ -1185,7 +1202,7 @@ export function SettingsView() {
         })
         .finally(() => setLocalProgramBusy(false));
     },
-    [getAccountSession, refreshAi]
+    [getAccountSession, markAiConfigChanged, refreshAi]
   );
 
   useEffect(() => {
@@ -1393,6 +1410,7 @@ export function SettingsView() {
             { toastMessage }
           );
           if (!isSaveSessionCurrent()) return false;
+          markAiConfigChanged();
           if (patch.localToken !== undefined) {
             setLocalAgentTokenDraft('');
             setLocalAgentHasToken(true);
@@ -1468,6 +1486,8 @@ export function SettingsView() {
         await localAgentSaveChainRef.current.catch(() => undefined);
         if (!isTestSessionCurrent()) return;
       }
+      const aiSession = getAiChannelSession();
+      const isAiSessionCurrent = () => isAiChannelSessionCurrent(aiSession);
       const body = buildLocalAgentTestPayload({
         mode: localAgentMode,
         name: nextName,
@@ -1475,28 +1495,46 @@ export function SettingsView() {
         model: nextModel,
         localTokenDraft: '',
       });
-      const res = await apiFetch<{
-        ok?: boolean;
-        latencyMs?: number;
-        error?: string;
-      }>('/api/settings/local-agent/test', { method: 'POST', body });
-      if (!isTestSessionCurrent()) return;
-      if (res.ok === false) {
-        setLocalAgentTestResult({ ok: false, text: res.error || '连接失败' });
-      } else {
-        await refreshAi({ preserveOnError: true });
-        if (!isTestSessionCurrent()) return;
-        const ms =
-          typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
-            ? Math.max(0, Math.round(res.latencyMs))
-            : 0;
-        setLocalAgentTestResult({ ok: true, text: `连接成功 · ${ms} ms` });
+      let testOk = true;
+      let testError = '';
+      let latencyMs = 0;
+      try {
+        const res = await apiFetch<{
+          ok?: boolean;
+          latencyMs?: number;
+          error?: string;
+        }>('/api/settings/local-agent/test', { method: 'POST', body });
+        if (res.ok === false) {
+          testOk = false;
+          testError = res.error || '连接失败';
+        } else if (typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)) {
+          latencyMs = Math.max(0, Math.round(res.latencyMs));
+        }
+      } catch (err) {
+        testOk = false;
+        testError = err instanceof Error && err.message ? err.message : '连接失败，请稍后重试';
+      }
+      if (!isTestSessionCurrent() || !isAiSessionCurrent()) return;
+      const refreshResult = await refreshAi({ preserveOnError: true });
+      if (!isTestSessionCurrent() || !isAiSessionCurrent()) return;
+      const resolution = resolveLocalAgentTestResolution({
+        sessionCurrent: true,
+        testOk,
+        testError,
+        refreshResult,
+        channel: getAiChannelSnapshot(),
+        latencyMs,
+      });
+      if (resolution.kind === 'result') {
+        setLocalAgentTestResult({ ok: resolution.ok, text: resolution.text });
       }
     } catch (err) {
-      setLocalAgentTestResult({
-        ok: false,
-        text: err instanceof Error ? err.message : '连接失败，请稍后重试',
-      });
+      if (isTestSessionCurrent()) {
+        setLocalAgentTestResult({
+          ok: false,
+          text: err instanceof Error ? err.message : '连接失败，请稍后重试',
+        });
+      }
     } finally {
       setLocalAgentTesting(false);
     }
@@ -2005,8 +2043,9 @@ export function SettingsView() {
   const handleRefreshStatus = async () => {
     setAiRefreshing(true);
     try {
-      await loadAiSettings();
-      showToast('状态已刷新');
+      const result = await loadAiSettings();
+      if (result === 'ok') showToast('状态已刷新');
+      else if (result === 'failed') showToast('状态刷新失败，请稍后重试', 'error');
     } finally {
       setAiRefreshing(false);
     }
