@@ -161,6 +161,7 @@ export interface AiChannelReadbackOptions {
   markUnconfirmedOnFailure?: boolean;
   rethrow?: boolean;
   expectedSession?: AiChannelSession;
+  background?: boolean;
 }
 
 export function resolveAffectedChannelSource(
@@ -220,6 +221,9 @@ export interface AiChannelGuard {
   isSessionCurrent(account: AiChannelAccount, session: AiChannelSession): boolean;
   isRequestCurrent(account: AiChannelAccount, ticket: AiChannelRequestTicket): boolean;
   currentRequestOrder(): number;
+  getInFlightReadback(backgroundOnly?: boolean): Promise<AiStatusRefreshResult> | null;
+  trackInFlightReadback(promise: Promise<AiStatusRefreshResult>, background?: boolean): void;
+  clearInFlightReadback(promise: Promise<AiStatusRefreshResult>): void;
   bumpConfigVersion(): void;
   resetAccount(): void;
 }
@@ -227,6 +231,7 @@ export interface AiChannelGuard {
 export function createAiChannelGuard(): AiChannelGuard {
   let configVersion = 0;
   let requestOrder = 0;
+  let inFlightReadback: { promise: Promise<AiStatusRefreshResult>; background: boolean } | null = null;
   const sameAccount = (a: AiChannelAccount, b: AiChannelAccount): boolean =>
     a.generation === b.generation && (a.userId ?? null) === (b.userId ?? null);
 
@@ -256,12 +261,19 @@ export function createAiChannelGuard(): AiChannelGuard {
     currentRequestOrder() {
       return requestOrder;
     },
+    getInFlightReadback(backgroundOnly = false) {
+      return !inFlightReadback || (backgroundOnly && !inFlightReadback.background) ? null : inFlightReadback.promise;
+    },
+    trackInFlightReadback(promise, background = false) { inFlightReadback = { promise, background }; },
+    clearInFlightReadback(promise) { if (inFlightReadback?.promise === promise) inFlightReadback = null; },
     bumpConfigVersion() {
       configVersion += 1;
+      inFlightReadback = null;
     },
     resetAccount() {
       configVersion += 1;
       requestOrder += 1;
+      inFlightReadback = null;
     },
   };
 }

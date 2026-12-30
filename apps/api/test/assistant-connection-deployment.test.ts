@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiApp } from '../src/app.js';
@@ -311,6 +311,7 @@ test('Standalone local bridge persists CLI approval and verification across rest
     });
     const wrapperBin = join(dir, process.platform === 'win32' ? 'approved-cli.cmd' : 'approved-cli.sh');
     writeFileSync(wrapperBin, '');
+    if (process.platform !== 'win32') chmodSync(wrapperBin, 0o700);
     db.prepare(
       `INSERT INTO user_settings (user_id, setting_key, value_json, updated_at)
        VALUES (?, 'local_agent_config', ?, ?)`
@@ -362,6 +363,44 @@ test('Standalone local bridge persists CLI approval and verification across rest
     db.close();
   } finally {
     await mockAi.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Standalone local bridge drops verification when approved CLI is uninstalled across restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-local-persist--uninstall'));
+  const dbPath = join(dir, 'v3.sqlite');
+  const isWin = process.platform === 'win32';
+  const cliBin = join(dir, isWin ? 'approved-cli.cmd' : 'approved-cli.sh');
+  writeFileSync(cliBin, isWin ? '@echo OK\r\n' : '#!/bin/sh\ncat >/dev/null\nprintf OK\n');
+  if (!isWin) chmodSync(cliBin, 0o700);
+  try {
+    let db = openDatabase(dbPath, { initSchema: true });
+    const owner = createUser(db, { username: 'uninstall-owner', password: makeSecret('pw'), role: 'super_admin' });
+    persistStandaloneOwnerBinding(db, owner.id);
+    const session = createSession(db, owner.id, 'workbench-desktop', undefined, true);
+    const resolved = session ? resolveSessionActor(db, session.sessionId) : null;
+    assert.ok(session && resolved);
+    db.prepare(`INSERT INTO user_settings (user_id, setting_key, value_json, updated_at) VALUES (?, 'local_agent_config', ?, ?)`)
+      .run(owner.id, JSON.stringify({ mode: 'cli_claude', name: 'Temp CLI', endpoint: '', model: '', localToken: '', cliBin: '' }), new Date().toISOString());
+    const bridge1 = new LocalAgentBridge(db, resolveDefaultLocalAgentDeploymentPolicy({ standaloneDesktop: true, bindHost: '127.0.0.1', env: {} }));
+    bridge1.approveCliDriver({ driverId: 'cli_claude', executablePath: cliBin, displayName: 'Temp CLI' });
+    const tested = await bridge1.testConnection(undefined, owner.id, resolved.actor);
+    assert.equal(tested.ok, true, tested.error);
+    assert.equal(bridge1.isVerifiedForActor(resolved.actor), true);
+    db.close();
+    unlinkSync(cliBin);
+    db = openDatabase(dbPath, { initSchema: true });
+    const { app, relayBridge } = createApiApp({ db, bindHost: '127.0.0.1', standaloneDesktop: true });
+    try {
+      const modelsRes = await app.request('http://127.0.0.1/api/ai/models', { headers: { cookie: `wb_session=${session.sessionId}` } });
+      const models = (await modelsRes.json()) as any;
+      assert.deepEqual([models.online, models.localVerified, models.configured], [false, false, false]);
+    } finally {
+      relayBridge.close();
+      db.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

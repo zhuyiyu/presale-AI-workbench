@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Actor } from '@workbench/shared';
 import {
@@ -914,6 +914,18 @@ function validateCliBinPath(rawBin: string): string {
   return bin;
 }
 
+function isExecutableCliPath(rawBin: string): boolean {
+  try {
+    const bin = validateCliBinPath(rawBin);
+    if (!isAbsolute(bin) && !/^[A-Za-z]:[\\/]/.test(bin)) return false;
+    if (!statSync(bin).isFile()) return false;
+    accessSync(bin, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validateCliModel(mode: CliAgentMode, rawModel: unknown): string {
   if (mode !== 'cli_opencode') return '';
   if (rawModel === undefined || rawModel === null) return '';
@@ -1503,27 +1515,30 @@ export class LocalAgentBridge {
     }));
   }
 
+  private isApprovedCliExecutable(mode: CliAgentMode): boolean {
+    const approved = this.approvedCliDrivers.get(mode);
+    return Boolean(approved && isExecutableCliPath(approved.executablePath));
+  }
+
   getApprovedCliDisplayName(driverId: CliAgentMode): string | null {
-    return this.approvedCliDrivers.get(driverId)?.displayName ?? null;
+    return this.isApprovedCliExecutable(driverId) ? (this.approvedCliDrivers.get(driverId)?.displayName ?? null) : null;
   }
 
   hasApprovedCli(mode: CliAgentMode): boolean {
-    if (isLocalCliDisabled(this.policy)) return false;
-    if (this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return false;
-    return this.approvedCliDrivers.has(mode);
+    if (isLocalCliDisabled(this.policy) || this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return false;
+    return this.isApprovedCliExecutable(mode);
   }
 
   private resolveCliExecution(mode: CliAgentMode): LocalAgentTestExecution | null {
-    if (isLocalCliDisabled(this.policy)) return null;
-    if (this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return null;
-    const approved = this.approvedCliDrivers.get(mode);
-    return approved ? { command: approved.executablePath, args: approved.args ?? [] } : null;
+    if (isLocalCliDisabled(this.policy) || this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return null;
+    if (!this.isApprovedCliExecutable(mode)) return null;
+    const approved = this.approvedCliDrivers.get(mode)!;
+    return { command: approved.executablePath, args: approved.args ?? [] };
   }
 
   private hasAnyCliAllowed(): boolean {
-    if (isLocalCliDisabled(this.policy)) return false;
-    if (this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return false;
-    return this.approvedCliDrivers.size > 0;
+    if (isLocalCliDisabled(this.policy) || this.policy.mode === 'cloud-fixed' || this.policy.mode === 'disabled') return false;
+    return [...this.approvedCliDrivers.keys()].some((mode) => this.isApprovedCliExecutable(mode));
   }
 
   private isCfgConfigured(cfg: LocalAgentConfig): boolean {
@@ -1740,14 +1755,7 @@ export class LocalAgentBridge {
         if (!(CLI_AGENT_MODES as readonly string[]).includes(driverId)) continue;
         const executablePath =
           typeof item.executablePath === 'string' ? item.executablePath.trim() : '';
-        if (
-          !executablePath ||
-          executablePath.length > 1024 ||
-          CLI_CONTROL_CHARS_RE.test(executablePath) ||
-          CLI_SHELL_METACHARS_RE.test(executablePath)
-        ) {
-          continue;
-        }
+        if (executablePath.length > 1024 || !isExecutableCliPath(executablePath)) continue;
         const rawName = typeof item.displayName === 'string' ? item.displayName : '';
         const args =
           Array.isArray(item.args) && item.args.every((arg): arg is string => typeof arg === 'string')
@@ -1778,6 +1786,12 @@ export class LocalAgentBridge {
         this.verifiedByUser.set(cleanUserId, { fingerprint, verifiedAt });
       }
     }
+    const invalidVerification = [...this.verifiedByUser.keys()].filter((userId) => {
+      const cfg = readLocalAgentConfigState(this.db, userId).config;
+      return isCliAgentMode(cfg.mode) && !this.isApprovedCliExecutable(cfg.mode);
+    });
+    for (const userId of invalidVerification) this.verifiedByUser.delete(userId);
+    if (invalidVerification.length > 0) this.persistVerificationState();
   }
 
   private persistApprovedCliDrivers(): void {

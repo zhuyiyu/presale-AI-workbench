@@ -883,76 +883,73 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [refreshSlice]
   );
 
-  const readbackAiChannel = useCallback(async (opts?: AiChannelReadbackOptions): Promise<AiStatusRefreshResult> => {
+  const readbackAiChannel = useCallback((opts?: AiChannelReadbackOptions): Promise<AiStatusRefreshResult> => {
+    const guard = aiChannelGuardRef.current;
     const accountAtStart = currentAiAccount();
-    if (
-      opts?.expectedSession &&
-      !aiChannelGuardRef.current.isSessionCurrent(accountAtStart, opts.expectedSession)
-    ) {
-      return { outcome: 'stale', channel: aiChannelRef.current };
+    if (opts?.expectedSession && !guard.isSessionCurrent(accountAtStart, opts.expectedSession)) {
+      return Promise.resolve({ outcome: 'stale', channel: aiChannelRef.current });
     }
-    const ticket = aiChannelGuardRef.current.beginRequest(accountAtStart);
-    const signal = accountAbortRef.current.signal;
-    const isTicketLive = () => {
-      const account = currentAiAccount();
-      return (
-        aiChannelGuardRef.current.isSessionCurrent(account, ticket) &&
-        aiChannelGuardRef.current.isRequestCurrent(account, ticket)
-      );
-    };
-    try {
-      const aiRes = await apiFetch<{
-        source?: AiChannelSource;
-        configured?: boolean;
-        online: boolean;
-        localVerified?: boolean;
-        deploymentMode?: AiChannelDeploymentMode;
-        localBridgeAllowed?: boolean;
-        localCliAllowed?: boolean;
-        agentDisplayName?: string;
-        catalog?: { defaultModel?: string; models?: ModelCatalogItem[] };
-        connectedAgent?: ConnectedAgentInfo | null;
-      }>('/api/ai/models', { signal });
-      if (!isTicketLive()) {
-        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
-      }
-      const prev = aiChannelRef.current;
-      const nextChannel = mergeAssistantChannelSnapshot(prev, {
-        source: aiRes.source,
-        configured:
-          aiRes.configured !== undefined ? Boolean(aiRes.configured) : Boolean(aiRes.online),
-        online: Boolean(aiRes.online),
-        localVerified:
-          aiRes.localVerified !== undefined ? Boolean(aiRes.localVerified) : prev.localVerified,
-        deploymentMode: aiRes.deploymentMode,
-        localBridgeAllowed:
-          aiRes.localBridgeAllowed !== undefined ? Boolean(aiRes.localBridgeAllowed) : prev.localBridgeAllowed,
-        localCliAllowed:
-          aiRes.localCliAllowed !== undefined ? Boolean(aiRes.localCliAllowed) : prev.localCliAllowed,
-        agentDisplayName: aiRes.agentDisplayName,
-        unconfirmed: false,
+    const existing = guard.getInFlightReadback(!opts?.background);
+    if (existing && opts?.background) return existing;
+    if (existing) {
+      return existing.then((joined) => {
+        if (opts?.expectedSession && !guard.isSessionCurrent(currentAiAccount(), opts.expectedSession)) {
+          return { outcome: 'stale' as const, channel: aiChannelRef.current };
+        }
+        return joined.outcome === 'applied' && joined.channel.online && joined.channel.localVerified ? joined : startRequest(opts);
       });
-      commitAiChannel(nextChannel);
-      clearAiReceipt();
-      setConnectedAgent(aiRes.connectedAgent ?? null);
-      setModels(aiRes.catalog?.models ?? []);
-      setDefaultModel(aiRes.catalog?.defaultModel ?? '');
-      return { outcome: 'applied', channel: nextChannel, ticket };
-    } catch (err) {
-      if (!isTicketLive()) {
-        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
-      }
-      const nextChannel =
-        opts?.markUnconfirmedOnFailure === false
-          ? aiChannelRef.current
-          : resolveReadbackFailureSnapshot(aiChannelRef.current, opts?.affectedSource ?? 'active');
-      if (!isTicketLive()) {
-        return { outcome: 'stale', channel: aiChannelRef.current, ticket };
-      }
-      if (nextChannel !== aiChannelRef.current) commitAiChannel(nextChannel);
-      clearAiReceipt();
-      if (opts?.rethrow) throw err;
-      return { outcome: 'failed', channel: nextChannel, error: err, ticket };
+    }
+    return startRequest(opts);
+    function startRequest(requestOpts?: AiChannelReadbackOptions): Promise<AiStatusRefreshResult> {
+      const request = (async (): Promise<AiStatusRefreshResult> => {
+        const ticket = guard.beginRequest(currentAiAccount());
+        const signal = accountAbortRef.current.signal;
+        const isTicketLive = () => {
+          const account = currentAiAccount();
+          return aiChannelGuardRef.current.isSessionCurrent(account, ticket) && guard.isRequestCurrent(account, ticket);
+        };
+        try {
+          const aiRes = await apiFetch<{ source?: AiChannelSource; configured?: boolean; online: boolean; localVerified?: boolean; deploymentMode?: AiChannelDeploymentMode; localBridgeAllowed?: boolean; localCliAllowed?: boolean; agentDisplayName?: string; catalog?: { defaultModel?: string; models?: ModelCatalogItem[] }; connectedAgent?: ConnectedAgentInfo | null }>('/api/ai/models', { signal });
+          if (!isTicketLive()) {
+            return { outcome: 'stale', channel: aiChannelRef.current, ticket };
+          }
+          const prev = aiChannelRef.current;
+          const nextChannel = mergeAssistantChannelSnapshot(prev, {
+            source: aiRes.source,
+            configured: aiRes.configured !== undefined ? Boolean(aiRes.configured) : Boolean(aiRes.online),
+            online: Boolean(aiRes.online),
+            localVerified: aiRes.localVerified !== undefined ? Boolean(aiRes.localVerified) : prev.localVerified,
+            deploymentMode: aiRes.deploymentMode,
+            localBridgeAllowed: aiRes.localBridgeAllowed !== undefined ? Boolean(aiRes.localBridgeAllowed) : prev.localBridgeAllowed,
+            localCliAllowed: aiRes.localCliAllowed !== undefined ? Boolean(aiRes.localCliAllowed) : prev.localCliAllowed,
+            agentDisplayName: aiRes.agentDisplayName,
+            unconfirmed: false,
+          });
+          commitAiChannel(nextChannel);
+          if (!requestOpts?.background) clearAiReceipt();
+          setConnectedAgent(aiRes.connectedAgent ?? null);
+          setModels(aiRes.catalog?.models ?? []);
+          setDefaultModel(aiRes.catalog?.defaultModel ?? '');
+          return { outcome: 'applied', channel: nextChannel, ticket };
+        } catch (err) {
+          if (!isTicketLive()) {
+            return { outcome: 'stale', channel: aiChannelRef.current, ticket };
+          }
+          const nextChannel =
+            requestOpts?.markUnconfirmedOnFailure === false
+              ? aiChannelRef.current
+              : resolveReadbackFailureSnapshot(aiChannelRef.current, requestOpts?.affectedSource ?? 'active');
+          if (!isTicketLive()) {
+            return { outcome: 'stale', channel: aiChannelRef.current, ticket };
+          }
+          if (nextChannel !== aiChannelRef.current) commitAiChannel(nextChannel);
+          if (!requestOpts?.background) clearAiReceipt();
+          if (requestOpts?.rethrow) throw err;
+          return { outcome: 'failed', channel: nextChannel, error: err, ticket };
+        }
+      })();
+      guard.trackInFlightReadback(request, requestOpts?.background === true);
+      return request.finally(() => guard.clearInFlightReadback(request));
     }
   }, [clearAiReceipt, commitAiChannel, currentAiAccount]);
 
@@ -979,7 +976,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const pollOnce = () => {
       if (disposed || pollInFlight || document.hidden) return;
       pollInFlight = true;
-      void readbackAiChannel({ affectedSource: 'active', markUnconfirmedOnFailure: false }).finally(() => {
+      void readbackAiChannel({ affectedSource: 'active', markUnconfirmedOnFailure: false, background: true }).finally(() => {
         pollInFlight = false;
       });
     };
@@ -1454,7 +1451,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       resetWatchdog();
       const reconnectEffects = resolveSseConnectEffects(isReconnect);
       if (reconnectEffects.refreshAiChannel) {
-        void readbackAiChannel({ affectedSource: 'active' });
+        void readbackAiChannel({ affectedSource: 'active', background: true });
       }
       // Notify AI job subscribers only on reconnect so cold start doesn't duplicate /api/ai/jobs/active.
       if (reconnectEffects.notifyJobRecovery) {
@@ -1505,7 +1502,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               })()
             : undefined;
       if (parsed.actionName === 'ai.channel_status') {
-        void readbackAiChannel({ affectedSource: 'active' });
+        void readbackAiChannel({ affectedSource: 'active', background: true });
         return;
       }
 
@@ -1633,7 +1630,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (!isAiChannelStatusEvent(parsed)) return;
-      void readbackAiChannel({ affectedSource: 'active' });
+      void readbackAiChannel({ affectedSource: 'active', background: true });
     };
 
     const makeAiJobListener = (eventName: string) => (evt: MessageEvent) => {

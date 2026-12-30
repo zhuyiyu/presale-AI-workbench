@@ -1058,6 +1058,18 @@ export function SettingsView() {
   const localAgentTestSeqRef = useRef(0);
   const localProgramOpSeqRef = useRef(0);
   const aiRefreshSeqRef = useRef(0);
+  const localAgentFingerprint = JSON.stringify([
+    localAgentMode,
+    localAgentName.trim(),
+    localAgentEndpoint.trim(),
+    localAgentModel.trim(),
+    localAgentHasToken || Boolean(localAgentTokenDraft),
+  ]);
+  const localAgentTestFeedbackRef = useRef<{ ok: boolean; text: string; fingerprint: string; session: AiChannelSession } | null>(null);
+  if (aiConnection.receipt?.kind === 'local-test') {
+    const r = aiConnection.receipt;
+    localAgentTestFeedbackRef.current = { ok: r.ok, text: r.text, fingerprint: localAgentFingerprint, session: r };
+  }
 
   const settingsLocalAgent =
     settings.local_agent_config && typeof settings.local_agent_config === 'object'
@@ -1821,9 +1833,12 @@ export function SettingsView() {
   const aiUnconfirmed = aiConnection.unconfirmed;
   const aiConfigured = Boolean(aiConnection.channel.configured);
   const aiAgentDisplayName = aiConnection.channel.agentDisplayName?.trim() || '个人 Agent';
+  const savedLocalTest = localAgentTestFeedbackRef.current;
   const localAgentTestResult = aiConnection.receipt
     ? { ok: aiConnection.receipt.ok, text: aiConnection.receipt.text }
-    : null;
+    : savedLocalTest && savedLocalTest.fingerprint === localAgentFingerprint && isAiChannelSessionCurrent(savedLocalTest.session)
+      ? { ok: savedLocalTest.ok, text: savedLocalTest.text }
+      : null;
 
   const resolveCapabilityUi = (
     key: 'memory' | 'hostDocs',

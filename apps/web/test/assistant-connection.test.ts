@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 import {
   ASSISTANT_CHANNEL_POLL_INTERVAL_MS,
   ASSISTANT_TEST_QUESTION,
@@ -14,6 +16,7 @@ import {
   resolveAssistantLocalVerifyResolution,
   resolveAssistantRecheckResolution,
   resolveLocalAgentTestResolution,
+  resolveReadbackFailureSnapshot,
   resolveSseConnectEffects,
   shouldPollAssistantChannel,
   type AssistantChannelSnapshot,
@@ -370,7 +373,7 @@ test('reconnect refreshes channel status and historical chat still exposes a rec
     storeSrc.indexOf('const onPing =')
   );
   assert.ok(onConnected.includes('resolveSseConnectEffects(isReconnect)'));
-  assert.ok(onConnected.includes('readbackAiChannel({ affectedSource: \'active\' })'));
+  assert.ok(onConnected.includes("readbackAiChannel({ affectedSource: 'active', background: true })"));
 
   const panelSrc = readFileSync(ASSISTANT_PANEL_PATH, 'utf8');
   const reconnectStart = panelSrc.indexOf("if (type === 'sse.reconnected')");
@@ -436,7 +439,7 @@ test('first connect, low-frequency polling, channel-status SSE, and success read
     storeSrc.indexOf('const onPing =')
   );
   assert.ok(onConnected.includes('resolveSseConnectEffects(isReconnect)'));
-  assert.ok(onConnected.includes("readbackAiChannel({ affectedSource: 'active' })"));
+  assert.ok(onConnected.includes("readbackAiChannel({ affectedSource: 'active', background: true })"));
 
   const pollingStart = storeSrc.indexOf('const assistantChannelNeedsPoll = shouldPollAssistantChannel(aiChannel);');
   assert.ok(pollingStart > -1, 'store should gate polling by authoritative channel status');
@@ -474,4 +477,40 @@ test('first connect, low-frequency polling, channel-status SSE, and success read
     panelSrc.indexOf('const runFailureChannelReadback = useCallback(', doneStart)
   );
   assert.ok(doneSlice.includes('readbackAiChannel({ affectedSource: \'active\' })'));
+});
+
+test('P2: SSE background readback coalesces with manual local test readback and preserves same-config receipt', async () => {
+  const storeSrc = readFileSync(STORE_PATH, 'utf8');
+  const start = storeSrc.indexOf('const readbackAiChannel = useCallback(');
+  const code = storeSrc.slice(start, storeSrc.indexOf('const refreshAiStatus = useCallback(', start));
+  assert.ok(storeSrc.includes("readbackAiChannel({ affectedSource: 'active', background: true })") && storeSrc.includes('markUnconfirmedOnFailure: false, background: true'));
+  const settingsSrc = readFileSync(SETTINGS_VIEW_PATH, 'utf8');
+  assert.ok(settingsSrc.includes('localAgentTestFeedbackRef') && settingsSrc.includes('savedLocalTest.fingerprint === localAgentFingerprint'));
+  const makeStore = (pending: Array<(v: unknown) => void>) => {
+    const guard = createAiChannelGuard(); const account = { generation: 1, userId: 'alice' };
+    const aiChannelRef = { current: { ...DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT } };
+    const state: { channel: AssistantChannelSnapshot; receipt: null | { ok: boolean; text: string } } = { channel: aiChannelRef.current, receipt: null };
+    const js = ts.transpileModule(`${code}\n__out.readbackAiChannel = readbackAiChannel;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const out: Record<string, any> = {};
+    vm.runInNewContext(js, { useCallback: (f: unknown) => f, Error, TypeError, __out: out, aiChannelGuardRef: { current: guard }, aiChannelRef, currentAiAccount: () => account, accountAbortRef: { current: new AbortController() }, apiFetch: () => new Promise((resolve) => pending.push(resolve)), commitAiChannel: (next: AssistantChannelSnapshot) => { aiChannelRef.current = next; state.channel = next; }, clearAiReceipt: () => { state.receipt = null; }, mergeAssistantChannelSnapshot, resolveReadbackFailureSnapshot, setConnectedAgent: () => {}, setModels: () => {}, setDefaultModel: () => {} });
+    return { guard, account, state, readback: out.readbackAiChannel as (opts?: any) => Promise<any> };
+  };
+  const online = { source: 'local', configured: true, online: true, localVerified: true, deploymentMode: 'standalone', localBridgeAllowed: true }; const receipt = { ok: true, text: '连接成功 · 12 ms' };
+  const bgPending: Array<(v: unknown) => void> = []; const s1 = makeStore(bgPending);
+  const bg = s1.readback({ affectedSource: 'active', background: true });
+  const manual = s1.readback({ affectedSource: 'local', expectedSession: s1.guard.captureSession(s1.account) });
+  assert.equal(bgPending.length, 1, 'manual readback must join in-flight background readback');
+  bgPending[0]!(online);
+  assert.equal((await manual).outcome, 'applied');
+  s1.state.receipt = receipt;
+  assert.equal((await bg).outcome, 'applied');
+  assert.deepEqual(s1.state.receipt, receipt, 'background readback must not clear same-config manual receipt');
+  const manualPending: Array<(v: unknown) => void> = []; const s2 = makeStore(manualPending);
+  const manual2 = s2.readback({ affectedSource: 'local', expectedSession: s2.guard.captureSession(s2.account) }); const bg2 = s2.readback({ affectedSource: 'active', background: true });
+  assert.equal(manualPending.length, 1, 'background readback must join in-flight manual readback');
+  manualPending[0]!(online);
+  assert.equal((await manual2).outcome, 'applied');
+  s2.state.receipt = receipt; await bg2;
+  assert.deepEqual(s2.state.receipt, receipt, 'joined background readback must not mark manual readback stale');
+  s2.guard.bumpConfigVersion(); assert.equal(s2.guard.getInFlightReadback(), null);
 });
