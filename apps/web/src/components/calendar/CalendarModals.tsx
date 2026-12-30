@@ -19,6 +19,8 @@ export interface CalendarDragPayload {
   origEndDate?: string;
   origStart?: string;
   origEnd?: string;
+  /** Day cell where the drag actually started (week all-day row has one pill per day). */
+  grabDate?: string;
   allDaySource?: boolean;
   isRecurring?: boolean;
 }

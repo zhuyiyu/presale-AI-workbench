@@ -2,10 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CALENDAR_DND_MIME,
+  calendarEventDurationMinutes,
   canDragCalendarItem,
+  canToggleCalendarTaskDone,
+  isCrossDayEventPayload,
   isInternalCalendarDragTypes,
+  isTimedColumnDropAllowed,
   resolveEventDropDates,
   resolveMonthDropSchedule,
+  resolveTimedColumnDrop,
   shouldInitiateItemDragStart,
 } from '../src/lib/calendar-grid.js';
 
@@ -186,4 +191,170 @@ test('calendar drag permission gate: blocks external read-only and viewer-only i
   assert.equal(canDragCalendarItem({ readOnly: true, canEdit: true }), false);
   assert.equal(canDragCalendarItem({ readOnly: true, canEdit: false }), false);
   assert.equal(canDragCalendarItem({ readOnly: false, canEdit: false }), false);
+});
+
+test('week all-day repeated pill: shifts from actual grabDate, skips returning to non-first grabbed cell', () => {
+  const allDayPill = {
+    origDate: '2026-12-28',
+    origEndDate: '2026-12-30',
+    allDaySource: true,
+    grabDate: '2026-12-29',
+  };
+  assert.deepEqual(
+    resolveEventDropDates(allDayPill, '2026-12-29', { targetAllDay: true }),
+    { skip: true }
+  );
+  assert.deepEqual(
+    resolveEventDropDates(allDayPill, '2026-12-30', { targetAllDay: true }),
+    { skip: false, startDate: '2026-12-29', endDate: '2026-12-31' }
+  );
+  assert.deepEqual(
+    resolveEventDropDates(allDayPill, '2026-12-28', { targetAllDay: true }),
+    { skip: false, startDate: '2026-12-27', endDate: '2026-12-29' }
+  );
+
+  // Timed multi-day events shown in the all-day row also skip same grabbed cell.
+  const timedPill = { ...allDayPill, allDaySource: false };
+  assert.deepEqual(
+    resolveEventDropDates(timedPill, '2026-12-29', { targetAllDay: true }),
+    { skip: true }
+  );
+  assert.deepEqual(
+    resolveEventDropDates(timedPill, '2026-12-30', { targetAllDay: true }),
+    { skip: false, startDate: '2026-12-29', endDate: '2026-12-31' }
+  );
+});
+
+test('timed column drop: blocks all-day/cross-day events instead of collapsing span or type', () => {
+  assert.equal(
+    isTimedColumnDropAllowed({
+      kind: 'event',
+      origDate: '2026-12-28',
+      origEndDate: '2026-12-30',
+      allDaySource: false,
+    }),
+    false
+  );
+  assert.equal(
+    isTimedColumnDropAllowed({
+      kind: 'event',
+      origDate: '2026-12-28',
+      origEndDate: '2026-12-28',
+      allDaySource: true,
+    }),
+    false
+  );
+  assert.equal(
+    isTimedColumnDropAllowed({
+      kind: 'event',
+      origDate: '2026-12-28',
+      origEndDate: '2026-12-28',
+      allDaySource: false,
+    }),
+    true
+  );
+  assert.equal(isTimedColumnDropAllowed({ kind: 'task_block' }), true);
+
+  assert.deepEqual(
+    resolveTimedColumnDrop(
+      {
+        kind: 'event',
+        origDate: '2026-12-28',
+        origEndDate: '2026-12-30',
+        origStart: '12:30',
+        origEnd: '13:30',
+        allDaySource: false,
+      },
+      '2026-12-29',
+      56
+    ),
+    { action: 'block' }
+  );
+});
+
+test('timed column drop: non-quarter-hour event same displayed slot is no-op and moves keep exact duration', () => {
+  assert.equal(calendarEventDurationMinutes('12:05', '12:35', 45), 30);
+  assert.equal(calendarEventDurationMinutes('10:00', '11:00', 45), 60);
+  assert.equal(calendarEventDurationMinutes('', '', 60), 60);
+
+  const odd = {
+    kind: 'event' as const,
+    origDate: '2026-12-28',
+    origEndDate: '2026-12-28',
+    origStart: '12:05',
+    origEnd: '12:35',
+    durationMinutes: 45,
+    allDaySource: false,
+  };
+  // Displayed at slot 48 (12:00); returning to that slot is a no-op, version unchanged.
+  assert.deepEqual(resolveTimedColumnDrop(odd, '2026-12-28', 48), { action: 'skip' });
+  // Moving to slot 49 keeps exact 30m duration instead of rounded 45m display span.
+  assert.deepEqual(resolveTimedColumnDrop(odd, '2026-12-28', 49), {
+    action: 'move',
+    kind: 'event',
+    startDate: '2026-12-28',
+    endDate: '2026-12-28',
+    startTime: '12:15',
+    endTime: '12:45',
+    durationMinutes: 30,
+  });
+  // Moving to another day at displayed slot 48 keeps exact 30m duration.
+  assert.deepEqual(resolveTimedColumnDrop(odd, '2026-12-29', 48), {
+    action: 'move',
+    kind: 'event',
+    startDate: '2026-12-29',
+    endDate: '2026-12-29',
+    startTime: '12:00',
+    endTime: '12:30',
+    durationMinutes: 30,
+  });
+
+  const exact = {
+    kind: 'event' as const,
+    origDate: '2026-12-28',
+    origStart: '10:00',
+    origEnd: '11:00',
+    durationMinutes: 60,
+    allDaySource: false,
+  };
+  assert.deepEqual(resolveTimedColumnDrop(exact, '2026-12-28', 40), { action: 'skip' });
+  assert.deepEqual(resolveTimedColumnDrop(exact, '2026-12-28', 41), {
+    action: 'move',
+    kind: 'event',
+    startDate: '2026-12-28',
+    endDate: '2026-12-28',
+    startTime: '10:15',
+    endTime: '11:15',
+    durationMinutes: 60,
+  });
+  assert.deepEqual(
+    resolveTimedColumnDrop(
+      {
+        kind: 'pool_task',
+        origDate: undefined,
+        origStart: undefined,
+        origEnd: undefined,
+        durationMinutes: 60,
+      },
+      '2026-12-28',
+      52
+    ),
+    {
+      action: 'move',
+      kind: 'pool_task',
+      startDate: '2026-12-28',
+      endDate: '2026-12-28',
+      startTime: '13:00',
+      endTime: '14:00',
+      durationMinutes: 60,
+    }
+  );
+});
+
+test('calendar task done toggle gate and cross-day detector follow trusted canEdit only', () => {
+  assert.equal(canToggleCalendarTaskDone({ canEdit: true }), true);
+  assert.equal(canToggleCalendarTaskDone({}), true);
+  assert.equal(canToggleCalendarTaskDone({ canEdit: false }), false);
+  assert.equal(isCrossDayEventPayload({ origDate: '2026-12-28', origEndDate: '2026-12-30' }), true);
+  assert.equal(isCrossDayEventPayload({ origDate: '2026-12-28', origEndDate: '2026-12-28' }), false);
 });

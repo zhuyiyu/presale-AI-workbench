@@ -209,18 +209,138 @@ export interface EventDropDatePayload {
   origDate?: string;
   origEndDate?: string;
   allDaySource?: boolean;
+  /** Day cell that was actually grabbed (week all-day row repeats multi-day pills per day). */
+  grabDate?: string;
+}
+
+export function isCrossDayEventPayload(payload: {
+  origDate?: string;
+  origEndDate?: string;
+}): boolean {
+  return Boolean(payload.origDate && payload.origEndDate && payload.origEndDate > payload.origDate);
+}
+
+export interface TimedColumnDropPayload {
+  kind?: 'event' | 'task_block' | 'pool_task' | string;
+  origDate?: string;
+  origEndDate?: string;
+  origStart?: string;
+  origEnd?: string;
+  durationMinutes?: number;
+  allDaySource?: boolean;
+  grabDate?: string;
+}
+
+export type TimedColumnDropPlan =
+  | { action: 'block' }
+  | { action: 'skip' }
+  | {
+      action: 'move';
+      kind: 'event' | 'task_block' | 'pool_task';
+      startDate: string;
+      endDate: string;
+      startTime: string;
+      endTime: string;
+      durationMinutes: number;
+    };
+
+/** Exact duration in minutes from original HH:MM strings, falling back only when invalid. */
+export function calendarEventDurationMinutes(
+  start?: string,
+  end?: string,
+  fallbackMinutes?: number
+): number {
+  const s = start ? timeToMinutes(start) : null;
+  const e = end ? timeToMinutes(end) : null;
+  if (s !== null && e !== null && e > s) return e - s;
+  const fallback = Math.round(fallbackMinutes ?? 60);
+  return fallback > 0 ? fallback : 60;
+}
+
+/**
+ * Week/day timed columns can safely accept single-day timed events/tasks.
+ * All-day items and cross-day events must not silently collapse to one day:
+ * block those drops instead of changing event type or span/time.
+ */
+export function isTimedColumnDropAllowed(payload: {
+  kind?: string;
+  origDate?: string;
+  origEndDate?: string;
+  allDaySource?: boolean;
+}): boolean {
+  if (payload.kind !== 'event') return true;
+  if (payload.allDaySource) return false;
+  return !isCrossDayEventPayload(payload);
+}
+
+/**
+ * Resolve a drop onto a 15-minute timed column:
+ * - blocks all-day / cross-day events (safe conversion unsupported),
+ * - treats returning to the original displayed 15-minute slot as a no-op even for
+ *   non-quarter-hour events (e.g. 12:05–12:35 shows at 12:00),
+ * - keeps exact original duration (30m, not the rounded display span 45m).
+ */
+export function resolveTimedColumnDrop(
+  payload: TimedColumnDropPayload,
+  targetDate: string,
+  startSlot: number
+): TimedColumnDropPlan {
+  if (!isTimedColumnDropAllowed(payload)) return { action: 'block' };
+  const slot = Math.max(0, Math.min(95, Math.floor(startSlot)));
+  const startMin = slot * 15;
+  const origMin = payload.origStart ? timeToMinutes(payload.origStart) : null;
+  const anchorDate = payload.grabDate || payload.origDate;
+  if (
+    anchorDate &&
+    anchorDate === targetDate &&
+    origMin !== null &&
+    Math.floor(origMin / 15) === slot
+  ) {
+    return { action: 'skip' };
+  }
+  const fallback = payload.durationMinutes && payload.durationMinutes > 0 ? payload.durationMinutes : 60;
+  const durationMinutes = calendarEventDurationMinutes(payload.origStart, payload.origEnd, fallback);
+  const rawEndMin = Math.min(24 * 60 - 1, Math.max(startMin + 15, startMin + durationMinutes));
+  const startTime = minutesToTime(startMin);
+  const endTime = rawEndMin >= 24 * 60 - 1 ? '23:59' : minutesToTime(rawEndMin);
+  const kind: 'event' | 'task_block' | 'pool_task' =
+    payload.kind === 'task_block' || payload.kind === 'pool_task' ? payload.kind : 'event';
+  return {
+    action: 'move',
+    kind,
+    startDate: targetDate,
+    endDate: targetDate,
+    startTime,
+    endTime,
+    durationMinutes,
+  };
 }
 
 /**
  * Resolve startDate/endDate when dropping an event onto an all-day cell or month cell:
  * - Preserves original multi-day span (endDate - startDate in days).
- * - Skips no-op drops back onto the same origin date (except timed -> all-day conversion on the same date).
+ * - Shifts from the actual grabbed day cell (grabDate when present, otherwise origDate),
+ *   so returning a repeated week all-day pill to its own cell is a no-op.
+ * - Skips no-op drops back onto the same grabbed date (except single-day timed -> all-day
+ *   conversion on the same date).
  */
 export function resolveEventDropDates(
   payload: EventDropDatePayload,
   targetDate: string,
   options?: { targetAllDay?: boolean }
 ): { skip: true } | { skip: false; startDate: string; endDate: string } {
+  const anchorDate = payload.grabDate || payload.origDate;
+  if (anchorDate && targetDate === anchorDate) {
+    if (!options?.targetAllDay || payload.allDaySource || isCrossDayEventPayload(payload)) {
+      return { skip: true };
+    }
+  }
+  const deltaDays = anchorDate
+    ? Math.round(
+        (parseYmdUtc(targetDate).getTime() - parseYmdUtc(anchorDate).getTime()) / 86400_000
+      )
+    : 0;
+  const startDate = payload.origDate ? shiftYmd(payload.origDate, deltaDays) : targetDate;
   const spanDays =
     payload.origDate && payload.origEndDate && payload.origEndDate > payload.origDate
       ? Math.max(
@@ -231,18 +351,16 @@ export function resolveEventDropDates(
           )
         )
       : 0;
-
-  if (payload.origDate === targetDate) {
-    if (!options?.targetAllDay || payload.allDaySource) {
-      return { skip: true };
-    }
-  }
-
   return {
     skip: false,
-    startDate: targetDate,
-    endDate: shiftYmd(targetDate, spanDays),
+    startDate,
+    endDate: shiftYmd(startDate, spanDays),
   };
+}
+
+/** Viewer-only shared tasks may not toggle done from calendar checkboxes; server stays authoritative. */
+export function canToggleCalendarTaskDone(item: Pick<CalendarItem, 'canEdit'>): boolean {
+  return item.canEdit !== false;
 }
 
 export function timeToSlotIndex(hhmm: string): number {

@@ -2,6 +2,7 @@ import React from 'react';
 import { getDayBadge, type HolidayOverrides } from '@workbench/shared';
 import {
   canDragCalendarItem,
+  canToggleCalendarTaskDone,
   eventAccentClass,
   isInternalCalendarDragTypes,
   multiDaySpanForWeek,
@@ -247,6 +248,7 @@ export function CalendarMonthGrid({
                               type="button"
                               className={`cal-mini-check${isDone ? ' checked' : ''}`}
                               aria-label={`勾选任务 ${it.title}`}
+                              disabled={!canToggleCalendarTaskDone(it)}
                               onClick={(e) => onToggleTaskBlockDone(e, it)}
                             >
                               {isDone ? '✓' : ''}

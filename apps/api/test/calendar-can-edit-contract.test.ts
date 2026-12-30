@@ -224,6 +224,12 @@ test('canEdit contract: owner/editor get canEdit=true, viewer gets canEdit=false
   assert.equal(badTask.status, 403);
   assert.equal(badTask.body.code, 'forbidden');
 
+  const badToggle = await postAction(tokViewer.plainToken, 'task.toggle_done', {
+    id: schedTaskId,
+  });
+  assert.equal(badToggle.status, 403);
+  assert.equal(badToggle.body.code, 'forbidden');
+
   // Verify DB rows unchanged
   const projDb = db.prepare('SELECT stage, version FROM projects WHERE id = ?').get(projectId) as {
     stage: string;
@@ -238,8 +244,15 @@ test('canEdit contract: owner/editor get canEdit=true, viewer gets canEdit=false
   assert.equal(evDb.start_date, '2026-12-30');
   assert.equal(evDb.start_time, '10:00');
   const taskDb = db
-    .prepare('SELECT scheduled_date, scheduled_start, version FROM tasks WHERE id = ?')
-    .get(schedTaskId) as { scheduled_date: string; scheduled_start: string; version: number };
+    .prepare('SELECT scheduled_date, scheduled_start, status, version FROM tasks WHERE id = ?')
+    .get(schedTaskId) as {
+      scheduled_date: string;
+      scheduled_start: string;
+      status: string;
+      version: number;
+    };
   assert.equal(taskDb.scheduled_date, '2026-12-30');
   assert.equal(taskDb.scheduled_start, '15:00');
+  assert.equal(taskDb.status, 'todo');
+  assert.equal(taskDb.version, 1);
 });

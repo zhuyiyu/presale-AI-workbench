@@ -15,15 +15,19 @@ import {
   CALENDAR_DND_MIME,
   buildMonthGrid,
   buildWeekDays,
+  calendarEventDurationMinutes,
   canDragCalendarItem,
+  canToggleCalendarTaskDone,
   eventAccentClass,
   findLocalConflicts,
   formatCalendarPeriodLabel,
+  isCrossDayEventPayload,
   isInternalCalendarDragTypes,
+  isTimedColumnDropAllowed,
   layoutDayTimedItems,
-  minutesToTime,
   resolveEventDropDates,
   resolveMonthDropSchedule,
+  resolveTimedColumnDrop,
   shouldInitiateItemDragStart,
   shiftMonthYmd,
   shiftYmd,
@@ -582,6 +586,7 @@ export function CalendarView() {
           origEndDate?: unknown;
           origStart?: unknown;
           origEnd?: unknown;
+          grabDate?: unknown;
           allDaySource?: unknown;
           isRecurring?: unknown;
         };
@@ -603,6 +608,7 @@ export function CalendarView() {
             origEndDate: typeof parsed.origEndDate === 'string' ? parsed.origEndDate : undefined,
             origStart: typeof parsed.origStart === 'string' ? parsed.origStart : undefined,
             origEnd: typeof parsed.origEnd === 'string' ? parsed.origEnd : undefined,
+            grabDate: typeof parsed.grabDate === 'string' ? parsed.grabDate : undefined,
             allDaySource:
               typeof parsed.allDaySource === 'boolean' ? parsed.allDaySource : undefined,
             isRecurring:
@@ -618,8 +624,8 @@ export function CalendarView() {
 
   const handleDayColumnDragOver = (e: React.DragEvent<HTMLDivElement>, date: string) => {
     if (
-      draggingCalendarItem?.allDaySource ||
-      (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem)
+      (!isInternalCalendarDragTypes(e.dataTransfer?.types) && !draggingCalendarItem) ||
+      (draggingCalendarItem && !isTimedColumnDropAllowed(draggingCalendarItem))
     ) {
       setDropPreview((prev) => (prev ? null : prev));
       return;
@@ -663,14 +669,11 @@ export function CalendarView() {
     );
     const drag = parseDragPayload(e);
     endDragCleanup();
-    if (!drag || drag.allDaySource) return;
-
-    const durMin = Math.max(15, drag.durationMinutes || 60);
-    const endMin = Math.min(24 * 60 - 1, Math.max(startSlot * 15 + 15, startSlot * 15 + durMin));
-    const nextStart = minutesToTime(startSlot * 15);
-    const nextEnd = endMin >= 24 * 60 - 1 ? '23:59' : minutesToTime(endMin);
-
-    if (drag.origDate === date && drag.origStart === nextStart) return;
+    if (!drag) return;
+    const plan = resolveTimedColumnDrop(drag, date, startSlot);
+    if (plan.action !== 'move') return;
+    const nextStart = plan.startTime;
+    const nextEnd = plan.endTime;
 
     if (drag.kind === 'event' && drag.isRecurring) {
       if (
@@ -687,8 +690,8 @@ export function CalendarView() {
         'event.move',
         {
           id: drag.id,
-          startDate: date,
-          endDate: date,
+          startDate: plan.startDate,
+          endDate: plan.endDate,
           startTime: nextStart,
           endTime: nextEnd,
           allDay: false,
@@ -696,8 +699,8 @@ export function CalendarView() {
         {
           baseVersion: drag.version,
           toastMessage: conflictTitle
-            ? `日程已调整至 ${date} ${nextStart}–${nextEnd}（与「${conflictTitle}」重叠）`
-            : `日程已调整至 ${date} ${nextStart}–${nextEnd}`,
+            ? `日程已调整至 ${plan.startDate} ${nextStart}–${nextEnd}（与「${conflictTitle}」重叠）`
+            : `日程已调整至 ${plan.startDate} ${nextStart}–${nextEnd}`,
         }
       );
     } else {
@@ -705,15 +708,15 @@ export function CalendarView() {
         'task.schedule_block',
         {
           id: drag.id,
-          scheduledDate: date,
+          scheduledDate: plan.startDate,
           scheduledStart: nextStart,
           scheduledEnd: nextEnd,
         },
         {
           baseVersion: drag.version,
           toastMessage: conflictTitle
-            ? `已排期至 ${date} ${nextStart}–${nextEnd}（与「${conflictTitle}」重叠）`
-            : `已排期至 ${date} ${nextStart}–${nextEnd}`,
+            ? `已排期至 ${plan.startDate} ${nextStart}–${nextEnd}（与「${conflictTitle}」重叠）`
+            : `已排期至 ${plan.startDate} ${nextStart}–${nextEnd}`,
         }
       );
     }
@@ -753,7 +756,7 @@ export function CalendarView() {
       );
       await fetchRange();
     } else if (payload.kind === 'event') {
-      if (targetHour !== undefined && payload.allDaySource) return;
+      if (targetHour !== undefined && !isTimedColumnDropAllowed(payload)) return;
       const dropDates =
         targetHour === undefined
           ? resolveEventDropDates(payload, targetDate)
@@ -827,21 +830,39 @@ export function CalendarView() {
       ) {
         return;
       }
-      await runAction(
-        'event.update',
-        {
-          id: payload.id,
-          startDate: dropDates.startDate,
-          endDate: dropDates.endDate,
-          allDay: true,
-          startTime: '',
-          endTime: '',
-        },
-        {
-          baseVersion: payload.version,
-          toastMessage: `日程已调整为 ${dropDates.startDate} 全天`,
-        }
-      );
+      const preserveTimedSpan = payload.allDaySource === false && isCrossDayEventPayload(payload);
+      if (preserveTimedSpan) {
+        // Week all-day row also shows timed multi-day events anchored here; date moves must keep
+        // their all_day=false state and original start/end times instead of converting to all-day.
+        await runAction(
+          'event.move',
+          {
+            id: payload.id,
+            startDate: dropDates.startDate,
+            endDate: dropDates.endDate,
+          },
+          {
+            baseVersion: payload.version,
+            toastMessage: `日程已调整至 ${dropDates.startDate}`,
+          }
+        );
+      } else {
+        await runAction(
+          'event.update',
+          {
+            id: payload.id,
+            startDate: dropDates.startDate,
+            endDate: dropDates.endDate,
+            allDay: true,
+            startTime: '',
+            endTime: '',
+          },
+          {
+            baseVersion: payload.version,
+            toastMessage: `日程已调整为 ${dropDates.startDate} 全天`,
+          }
+        );
+      }
       await fetchRange();
     }
   };
@@ -872,6 +893,7 @@ export function CalendarView() {
 
   const toggleTaskBlockDone = async (e: React.MouseEvent, item: CalendarItem) => {
     e.stopPropagation();
+    if (!canToggleCalendarTaskDone(item)) return;
     const taskRow = taskById.get(item.masterId);
     await runAction(
       'task.toggle_done',
@@ -1372,11 +1394,17 @@ export function CalendarView() {
                                   kind: 'event',
                                   id: it.masterId,
                                   version: it.version,
-                                  durationMinutes: 60,
+                                  durationMinutes: calendarEventDurationMinutes(
+                                    it.startTime,
+                                    it.endTime,
+                                    60
+                                  ),
                                   origDate: it.startDate,
                                   origEndDate: it.endDate || it.startDate,
-                                  origStart: '',
-                                  allDaySource: true,
+                                  origStart: it.startTime || '',
+                                  origEnd: it.endTime || '',
+                                  grabDate: d.ymd,
+                                  allDaySource: it.allDay || !it.startTime,
                                   isRecurring: Boolean(it.rrule || it.isRecurringInstance),
                                 });
                               }}
@@ -1570,10 +1598,18 @@ export function CalendarView() {
                                   kind: it.kind === 'task_block' ? 'task_block' : 'event',
                                   id: it.masterId,
                                   version: it.version,
-                                  durationMinutes: pos.isAllDayTask ? 60 : pos.spanSlots * 15,
+                                  durationMinutes: pos.isAllDayTask
+                                    ? 60
+                                    : calendarEventDurationMinutes(
+                                        it.startTime,
+                                        it.endTime,
+                                        pos.spanSlots * 15
+                                      ),
                                   origDate: it.startDate,
                                   origEndDate: it.endDate || it.startDate,
-                                  origStart: it.startTime,
+                                  origStart: it.startTime || '',
+                                  origEnd: it.endTime || '',
+                                  grabDate: it.startDate,
                                   allDaySource: false,
                                   isRecurring:
                                     it.kind === 'event' &&
@@ -1612,6 +1648,7 @@ export function CalendarView() {
                                       type="button"
                                       className={`cal-mini-check${isDone ? ' checked' : ''}`}
                                       aria-label={`勾选任务 ${it.title}`}
+                                      disabled={!canToggleCalendarTaskDone(it)}
                                       onClick={(e) => void toggleTaskBlockDone(e, it)}
                                     >
                                       {isDone ? '✓' : ''}
