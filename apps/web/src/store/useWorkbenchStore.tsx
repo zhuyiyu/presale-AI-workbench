@@ -441,6 +441,13 @@ export function anyTrackedQuoteSourceChanged(tracked: QuoteSourceMetaMap, contex
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
+export function shouldAutoCloseAssistantOnViewportChange(
+  wasCompact: boolean,
+  isCompact: boolean
+): boolean {
+  return !wasCompact && isCompact;
+}
+
 function isUserCurrentlyEditing(reviewEditMode: boolean): boolean {
   if (reviewEditMode) return true;
   if (typeof document === 'undefined') return false;
@@ -767,14 +774,20 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Keep the assistant docked on desktop/tablet (>= 1001px) and force-close the
-  // fixed drawer scrim whenever the viewport crosses into <= 1000px.
+  // fixed drawer scrim only when crossing from desktop (> 1000px) into <= 1000px,
+  // so mobile height-only resizes (e.g. soft keyboard open) never unmount the drawer.
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mql = window.matchMedia('(max-width: 1000px)');
+    let wasCompact = mql.matches;
+    if (wasCompact) setAssistantOpen(false);
     const handleViewportChange = () => {
-      if (mql.matches) setAssistantOpen(false);
+      const isCompact = mql.matches;
+      if (shouldAutoCloseAssistantOnViewportChange(wasCompact, isCompact)) {
+        setAssistantOpen(false);
+      }
+      wasCompact = isCompact;
     };
-    handleViewportChange();
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', handleViewportChange);
     } else {
