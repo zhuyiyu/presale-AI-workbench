@@ -1151,6 +1151,12 @@ async function runSuiteA() {
       });
       try {
         await waitForHealth(`http://127.0.0.1:${stPort}`);
+        const firstUse = await fetch(`http://127.0.0.1:${stPort}/api/auth/bootstrap`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'standalone_e2e_owner', via: 'manual' }),
+        });
+        check(firstUse.status === 201, `空库首次手动建号返回 201`);
         const boot1 = await fetch(`http://127.0.0.1:${stPort}/api/auth/standalone-bootstrap`, {
           method: 'POST',
           headers: { 'x-workbench-standalone': secret },

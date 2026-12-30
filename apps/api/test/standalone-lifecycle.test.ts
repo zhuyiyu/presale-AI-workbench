@@ -488,6 +488,12 @@ test('B2: active SSE stream receives clean EOF before forceTimer during shutdown
       child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`exited ${code}\n${stderr}`)); });
       check();
     });
+    const firstUse = await fetch(`http://127.0.0.1:${port}/api/auth/bootstrap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'sse_owner', password: 'SYNTH-PASS-SSE-778899', confirmPassword: 'SYNTH-PASS-SSE-778899', via: 'manual' }),
+    });
+    assert.equal(firstUse.status, 201);
     const bootRes = await fetch(`http://127.0.0.1:${port}/api/auth/standalone-bootstrap`, {
       method: 'POST',
       headers: { [STANDALONE_HEADER]: webSecret },

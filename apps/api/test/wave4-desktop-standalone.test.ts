@@ -46,11 +46,12 @@ async function postAction(
 test('Wave4 WP4.2: standalone desktop passwordless handshake (valid/invalid secret + non-loopback host)', async () => {
   const db = openDatabase(':memory:', { initSchema: true });
   const secret = 'wave4-standalone-handshake-secret';
+  const ownerPass = 'SYNTH-HANDSHAKE-PASS-7788';
   try {
     const { app } = createApiApp({
       db,
-      bindHost: '127.0.0.1',
       standaloneDesktop: true,
+      bindHost: '127.0.0.1',
       standaloneHandshakeSecret: secret,
     });
 
@@ -72,16 +73,36 @@ test('Wave4 WP4.2: standalone desktop passwordless handshake (valid/invalid secr
     });
     assert.equal(wrongSecret.status, 401);
 
-    // Valid handshake auto-authenticates on /api/auth/me
+    // Valid handshake must NOT auto-provision an owner on an empty first-use DB
+    const emptyMe = await app.request('http://127.0.0.1:18097/api/auth/me', {
+      headers: { [STANDALONE_HEADER]: secret },
+    });
+    assert.equal(emptyMe.status, 401);
+    const emptyBootstrap = await app.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
+      method: 'POST',
+      headers: { [STANDALONE_HEADER]: secret },
+    });
+    assert.equal(emptyBootstrap.status, 409);
+    assert.equal(((await emptyBootstrap.json()) as { code: string }).code, 'standalone_owner_uninitialized');
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n, 0);
+
+    // Approved manual first-use creates the owner, then passwordless handshake auto-authenticates it
+    const firstUse = await app.request('http://127.0.0.1:18097/api/auth/bootstrap', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'desktop_owner', password: ownerPass, confirmPassword: ownerPass, via: 'manual' }),
+    });
+    assert.equal(firstUse.status, 201);
     const meOk = await app.request('http://127.0.0.1:18097/api/auth/me', {
       headers: { [STANDALONE_HEADER]: secret },
     });
     assert.equal(meOk.status, 200);
     const meBody = (await meOk.json()) as {
       ok: boolean;
-      actor: { role: string; authType: string };
+      actor: { username: string; role: string; authType: string };
     };
     assert.equal(meBody.ok, true);
+    assert.equal(meBody.actor.username, 'desktop_owner');
     assert.equal(meBody.actor.role, 'super_admin');
     assert.equal(meBody.actor.authType, 'standalone');
 
@@ -885,22 +906,36 @@ test('B3: standalone owner binding, fail-closed lock, session clear, host defaul
       standaloneControlSecret: controlSecret,
     });
 
-    // Fresh standalone DB bootstrap creates bound super_admin with hostMemory/hostDocs=false, limits=true
-    const boot1 = await app.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
+    // Fresh desktop DB boot route refuses implicit auto-provision; approved first-use manual creates bound owner
+    const firstHandshakeBoot = await app.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
       method: 'POST',
       headers: { [STANDALONE_HEADER]: secret },
     });
-    assert.equal(boot1.status, 200);
-    const b1Cookie = (boot1.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-    const b1Body = (await boot1.json()) as {
+    assert.equal(firstHandshakeBoot.status, 409);
+    assert.equal(((await firstHandshakeBoot.json()) as { code: string }).code, 'standalone_owner_uninitialized');
+    const manual = await app.request('http://127.0.0.1:18097/api/auth/bootstrap', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'desktop_owner', displayName: '本地机主', via: 'manual' }),
+    });
+    assert.equal(manual.status, 201);
+    const manualBody = (await manual.json()) as {
       ok: boolean;
       csrfToken: string;
       user: { id: string; aiPolicy: { hostMemory: boolean; hostDocs: boolean }; aiLimits?: { hostMemory: boolean; hostDocs: boolean } };
     };
-    assert.equal(b1Body.user.aiPolicy.hostMemory, false);
-    assert.equal(b1Body.user.aiPolicy.hostDocs, false);
-    assert.equal(b1Body.user.aiLimits?.hostMemory, true);
-    assert.equal(b1Body.user.aiLimits?.hostDocs, true);
+    assert.equal(manualBody.ok, true);
+    assert.equal(manualBody.user.aiPolicy.hostMemory, false);
+    assert.equal(manualBody.user.aiPolicy.hostDocs, false);
+    assert.equal(manualBody.user.aiLimits?.hostMemory, true);
+    assert.equal(manualBody.user.aiLimits?.hostDocs, true);
+    assert.equal(
+      (db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n,
+      1
+    );
+    const b1Cookie = (manual.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    assert.match(b1Cookie, /wb_session=/);
+    assert.equal(manualBody.csrfToken.length > 0, true);
 
     // Repeating /standalone-bootstrap with valid本人 cookie reuses existing session
     const bootReuse = await app.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
@@ -908,8 +943,10 @@ test('B3: standalone owner binding, fail-closed lock, session clear, host defaul
       headers: { [STANDALONE_HEADER]: secret, cookie: b1Cookie },
     });
     assert.equal(bootReuse.status, 200);
-    const bReuse = (await bootReuse.json()) as { csrfToken: string };
-    assert.equal(bReuse.csrfToken, b1Body.csrfToken);
+    const bReuse = (await bootReuse.json()) as { csrfToken: string; reused?: boolean };
+    assert.equal(bReuse.csrfToken, manualBody.csrfToken);
+    assert.equal(bReuse.reused, true);
+    const b1Body = manualBody;
 
     // Generic user.settings.update blocks standalone_lock and protected owner binding keys
     for (const [k, v] of [['standalone_lock', { enabled: true }], ['__standalone_owner_binding', { ownerUserId: 'evil' }]] as const) {

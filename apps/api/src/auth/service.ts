@@ -224,9 +224,10 @@ export function clearAllSessions(db: DatabaseSync): number {
 }
 
 /**
- * Ensures at least one super_admin exists on empty DB startup:
- * - Standalone Desktop mode (WB_STANDALONE_DESKTOP=1): creates local default super_admin
- *   and pins its ID in the protected owner binding key.
+ * Ensures at least one super_admin exists on startup:
+ * - Standalone Desktop mode (WB_STANDALONE_DESKTOP=1): empty databases must be initialized through
+ *   the first-use endpoints (manual or agent-setup); this helper only backfills a legacy non-empty
+ *   database that already has users but no active super_admin, and pins the local owner binding.
  * - Cloud/Docker mode: reads WB_INIT_ADMIN_USER / WB_INIT_ADMIN_PASSWORD_FILE,
  *   or generates a strong random password and writes dataDir/init-admin.txt (chmod 0600).
  */
@@ -248,6 +249,12 @@ export function ensureInitialSuperAdmin(
     }
     if (resolved.status === 'error') {
       throw new DomainError(500, 'standalone_owner_error', '本地机主绑定状态异常，请使用本地恢复流程修复');
+    }
+    const existingUsers = Number(
+      (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number } | undefined)?.n ?? 0
+    );
+    if (existingUsers === 0) {
+      throw new DomainError(409, 'standalone_owner_uninitialized', '尚未创建本地机主，请先完成首次初始化');
     }
     const anyAdmin = db
       .prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1")

@@ -4,12 +4,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import { createApiApp } from '../src/app.js';
 import { startServer } from '../src/index.js';
 import { openDatabase } from '../src/db/client.js';
-import { createUser, createUserApiToken, revokeUserApiToken } from '../src/auth/service.js';
+import { createUser, createUserApiToken, ensureInitialSuperAdmin, revokeUserApiToken } from '../src/auth/service.js';
 import { runDailyLearningTick, runNewsQueueTick } from '../src/jobs/scheduler.js';
 import type { RelayBridge } from '../src/ai/relay-bridge.js';
 import type { AuthEnv } from '../src/auth/middleware.js';
@@ -482,4 +483,301 @@ test('startup creates missing nested data dir as 0700 with 0600 deployer code, a
       } finally { if (started) await started.shutdown(); }
     });
   } finally { rmSync(legacyDir, { recursive: true, force: true }); }
+});
+
+const RELEASE_WEB_SECRET = 'release-web-secret-qa';
+const RELEASE_CONTROL_SECRET = 'release-control-secret-qa';
+const RELEASE_RELAY_TOKEN = 'release-relay-token-qa';
+const releaseEnv = (dbPath: string): Record<string, string | undefined> => ({
+  WB_EDITION: 'personal',
+  WB_HOST: '127.0.0.1',
+  WB_PORT: '0',
+  WB_DB_PATH: dbPath,
+  WB_STATIC_DIR: fileURLToPath(new URL('../../web/dist', import.meta.url)),
+  WB_STANDALONE_DESKTOP: '1',
+  WB_STANDALONE_SECRET: RELEASE_WEB_SECRET,
+  WB_STANDALONE_CONTROL_SECRET: RELEASE_CONTROL_SECRET,
+  WB_RELAY_AGENT_TOKEN: RELEASE_RELAY_TOKEN,
+  WB_NEWS_DELIVERY: 'disabled',
+  WB_SKILLS_DIR: fileURLToPath(new URL('../../../skills/agent-workbench', import.meta.url)),
+  WB_DEPLOYER_CODE: undefined,
+  WB_DEPLOYER_CODE_FILE: undefined,
+  WB_INIT_ADMIN_USER: undefined,
+  WB_INIT_ADMIN_PASSWORD_FILE: undefined,
+  WB_INIT_ADMIN_PASSWORD: undefined,
+});
+async function startReleaseLikeServer() {
+  process.env.WB_STANDALONE_SECRET = RELEASE_WEB_SECRET;
+  process.env.WB_STANDALONE_CONTROL_SECRET = RELEASE_CONTROL_SECRET;
+  process.env.WB_RELAY_AGENT_TOKEN = RELEASE_RELAY_TOKEN;
+  const started = startServer();
+  await new Promise<void>((resolve) => started.server.once('listening', () => resolve()));
+  return started;
+}
+async function postRaw(base: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let json: Record<string, any> = {};
+  try { json = text ? (JSON.parse(text) as Record<string, any>) : {}; } catch { /* non-JSON response */ }
+  return { res, text, json };
+}
+const handshakeHeaders = (): Record<string, string> => ({ 'x-workbench-standalone': RELEASE_WEB_SECRET });
+
+test('release desktop runtime: widget/me handshakes leave empty DB uninitialized; manual first-use, restart, login and duplicate 409', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-release-manual-'));
+  const dbPath = join(dir, 'data', 'workbench-v3.sqlite');
+  const manualPass = 'SYNTH-RELEASE-MANUAL-7788';
+  try {
+    await withEnv(releaseEnv(dbPath), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startReleaseLikeServer();
+        assert.equal(countUsers(started.db), 0);
+        let base = `http://127.0.0.1:${started.port}`;
+        const status0 = await api(base, '/api/auth/bootstrap-status');
+        assert.deepEqual(
+          { needsBootstrap: status0.body.needsBootstrap, state: status0.body.state, mode: status0.body.mode, deployer: status0.body.deployerVerificationRequired, users: countUsers(started.db) },
+          { needsBootstrap: true, state: 'needs_bootstrap', mode: 'standalone', deployer: false, users: 0 }
+        );
+
+        // Widget window boots before first-use: it must not auto-create the hidden random admin.
+        const emptyWidget = await postRaw(base, '/api/auth/standalone-bootstrap', undefined, handshakeHeaders());
+        assert.equal(emptyWidget.res.status, 409);
+        assert.equal(emptyWidget.json.code, 'standalone_owner_uninitialized');
+        const emptyMe = await fetch(`${base}/api/auth/me`, { headers: handshakeHeaders() });
+        assert.equal(emptyMe.status, 401);
+        assert.equal(countUsers(started.db), 0);
+        assert.equal(
+          (started.db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n,
+          0
+        );
+
+        const manual = await postRaw(base, '/api/auth/bootstrap', {
+          username: 'release_manual_owner',
+          displayName: '正式包手动机主',
+          password: manualPass,
+          confirmPassword: manualPass,
+          moduleSwitches: { calendar: true, news: false, learning: false, apps: true },
+          via: 'manual',
+        });
+        assert.equal(manual.res.status, 201);
+        assert.equal(manual.text.includes(manualPass), false);
+        assert.equal(manual.json.user.username, 'release_manual_owner');
+        assert.equal(manual.json.user.role, 'super_admin');
+        const manualCookie = extractCookie(manual.res.headers.get('set-cookie'));
+        const taskCreate = await postRaw(base, '/api/actions/task.create', { payload: { title: '正式包手动机主已有任务' } }, { cookie: manualCookie, 'x-csrf-token': manual.json.csrfToken });
+        assert.equal(taskCreate.res.status, 200);
+        assert.equal(countUsers(started.db), 1);
+        const status1 = await api(base, '/api/auth/bootstrap-status');
+        assert.deepEqual(
+          { needsBootstrap: status1.body.needsBootstrap, state: status1.body.state, users: countUsers(started.db) },
+          { needsBootstrap: false, state: 'initialized', users: 1 }
+        );
+        assert.equal((started.db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n, 1);
+
+        const widgetAfter = await postRaw(base, '/api/auth/standalone-bootstrap', undefined, handshakeHeaders());
+        assert.equal(widgetAfter.res.status, 200);
+        assert.equal(widgetAfter.json.user.username, 'release_manual_owner');
+        const meAfter = await (await fetch(`${base}/api/auth/me`, { headers: handshakeHeaders() })).json() as { actor: { username: string; authType: string } };
+        assert.equal(meAfter.actor.username, 'release_manual_owner');
+        assert.equal(meAfter.actor.authType, 'standalone');
+
+        const dupManual = await postRaw(base, '/api/auth/bootstrap', { username: 'other_owner', password: 'SYNTH-RELEASE-DUP-7788', confirmPassword: 'SYNTH-RELEASE-DUP-7788', via: 'manual' });
+        assert.equal(dupManual.res.status, 409);
+        assert.equal(dupManual.json.code, 'already_initialized');
+        const dupAgent = await postRaw(base, '/api/auth/bootstrap/agent-setup', { username: 'other_agent', generatePassword: true });
+        assert.equal(dupAgent.res.status, 409);
+        assert.equal(dupAgent.json.code, 'already_initialized');
+        assert.equal(countUsers(started.db), 1);
+
+        await started.shutdown();
+        started = null;
+        started = await startReleaseLikeServer();
+        base = `http://127.0.0.1:${started.port}`;
+        assert.equal(countUsers(started.db), 1);
+        const restartStatus = await api(base, '/api/auth/bootstrap-status');
+        assert.deepEqual(
+          { needsBootstrap: restartStatus.body.needsBootstrap, state: restartStatus.body.state, users: countUsers(started.db) },
+          { needsBootstrap: false, state: 'initialized', users: 1 }
+        );
+        const restartDupManual = await postRaw(base, '/api/auth/bootstrap', { username: 'other_owner_2', password: 'SYNTH-RELEASE-DUP-7789', confirmPassword: 'SYNTH-RELEASE-DUP-7789', via: 'manual' });
+        assert.equal(restartDupManual.res.status, 409);
+        assert.equal(restartDupManual.json.code, 'already_initialized');
+        const restartDupAgent = await postRaw(base, '/api/auth/bootstrap/agent-setup', { username: 'other_agent_2', generatePassword: true });
+        assert.equal(restartDupAgent.res.status, 409);
+        assert.equal(restartDupAgent.json.code, 'already_initialized');
+
+        const login = await postRaw(base, '/api/auth/login', { username: 'release_manual_owner', password: manualPass });
+        assert.equal(login.res.status, 200);
+        const loginCookie = extractCookie(login.res.headers.get('set-cookie'));
+        const tasks = await (await fetch(`${base}/api/tasks`, { headers: { cookie: loginCookie } })).json() as { tasks: Array<{ title: string }> };
+        assert.equal(tasks.tasks.some((t) => t.title === '正式包手动机主已有任务'), true);
+        const restartMe = await fetch(`${base}/api/auth/me`, { headers: handshakeHeaders() });
+        assert.equal(restartMe.status, 200);
+        assert.equal(((await restartMe.json()) as { actor: { username: string } }).actor.username, 'release_manual_owner');
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('release desktop runtime: agent-setup first-use, restart, login with one-time initial initialPassword and duplicate 409', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-release-agent-'));
+  const dbPath = join(dir, 'data', 'workbench-v3.sqlite');
+  try {
+    await withEnv(releaseEnv(dbPath), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startReleaseLikeServer();
+        let base = `http://127.0.0.1:${started.port}`;
+        assert.equal(countUsers(started.db), 0);
+        const emptyWidget = await postRaw(base, '/api/auth/standalone-bootstrap', undefined, handshakeHeaders());
+        assert.equal(emptyWidget.res.status, 409);
+        assert.equal(countUsers(started.db), 0);
+
+        const agent = await postRaw(base, '/api/auth/bootstrap/agent-setup', {
+          username: 'release_agent_owner',
+          displayName: '正式包助手机主',
+          generatePassword: true,
+          preferences: { enableNews: false, enableLearning: false },
+          moduleSwitches: { calendar: true, news: false, learning: false, apps: true },
+        });
+        assert.equal(agent.res.status, 201);
+        assert.equal(agent.json.createdBy, 'agent');
+        assert.equal(typeof agent.json.initialPassword, 'string');
+        assert.ok(agent.json.initialPassword.length >= 16);
+        assert.equal(agent.json.passwordGenerated, true);
+        assert.equal(agent.json.user.moduleFlags.news, false);
+        assert.equal(agent.json.user.moduleFlags.learning, false);
+        const agentCookie = extractCookie(agent.res.headers.get('set-cookie'));
+        const taskCreate = await postRaw(base, '/api/actions/task.create', { payload: { title: '正式包助手机主已有任务' } }, { cookie: agentCookie, 'x-csrf-token': agent.json.csrfToken });
+        assert.equal(taskCreate.res.status, 200);
+        assert.equal(countUsers(started.db), 1);
+        assert.equal((started.db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n, 1);
+
+        const status1 = await api(base, '/api/auth/bootstrap-status');
+        assert.equal(status1.body.needsBootstrap, false);
+        assert.equal(status1.body.state, 'initialized');
+        const dupAgent = await postRaw(base, '/api/auth/bootstrap/agent-setup', { username: 'agent_2', generatePassword: true });
+        assert.equal(dupAgent.res.status, 409);
+        assert.equal(dupAgent.json.code, 'already_initialized');
+        const dupManual = await postRaw(base, '/api/auth/bootstrap', { username: 'manual_2', password: 'SYNTH-RELEASE-MANUAL-7790', confirmPassword: 'SYNTH-RELEASE-MANUAL-7790', via: 'manual' });
+        assert.equal(dupManual.res.status, 409);
+        assert.equal(dupManual.json.code, 'already_initialized');
+
+        await started.shutdown();
+        started = null;
+        started = await startReleaseLikeServer();
+        base = `http://127.0.0.1:${started.port}`;
+        assert.equal(countUsers(started.db), 1);
+        const login = await postRaw(base, '/api/auth/login', { username: 'release_agent_owner', password: agent.json.initialPassword });
+        assert.equal(login.res.status, 200);
+        const loginCookie = extractCookie(login.res.headers.get('set-cookie'));
+        const tasks = await (await fetch(`${base}/api/tasks`, { headers: { cookie: loginCookie } })).json() as { tasks: Array<{ title: string }> };
+        assert.equal(tasks.tasks.some((t) => t.title === '正式包助手机主已有任务'), true);
+        const dupAfterRestart = await postRaw(base, '/api/auth/bootstrap/agent-setup', { username: 'agent_3', generatePassword: true });
+        assert.equal(dupAfterRestart.res.status, 409);
+        assert.equal(dupAfterRestart.json.code, 'already_initialized');
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('release desktop runtime: existing/preconfigured DBs preserve users, tasks and login; ensureInitialSuperAdmin refuses empty desktop DB', { timeout: 30_000 }, async () => {
+  // Direct helper still refuses implicit empty desktop provisioning (all request paths share this guard).
+  const emptyDb = openDatabase(':memory:', { initSchema: true });
+  try {
+    assert.throws(
+      () => ensureInitialSuperAdmin(emptyDb, { standaloneDesktop: true, env: {} }),
+      (err: unknown) => (err as { status?: number; code?: string }).status === 409 && (err as { code?: string }).code === 'standalone_owner_uninitialized'
+    );
+    assert.equal(countUsers(emptyDb), 0);
+  } finally { emptyDb.close(); }
+
+  // Existing preconfigured owner database: bind on startup, keep data/login/duplicate 409.
+  const dir = mkdtempSync(join(tmpdir(), 'wb040-release-existing-'));
+  const dbPath = join(dir, 'data', 'workbench-v3.sqlite');
+  try {
+    const seed = openDatabase(dbPath, { initSchema: true });
+    const legacyOwner = createUser(seed, { username: 'legacy_owner', displayName: '旧库机主', password: 'SYNTH-RELEASE-LEGACY-7788', role: 'super_admin' });
+    seed.prepare(`INSERT INTO tasks (id, owner_id, title, status, created_at, updated_at) VALUES ('tsk_release_existing_1', ?, '旧库已有任务', 'todo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).run(legacyOwner.id);
+    seed.close();
+    await withEnv(releaseEnv(dbPath), async () => {
+      let started: ReturnType<typeof startServer> | null = null;
+      try {
+        started = await startReleaseLikeServer();
+        const base = `http://127.0.0.1:${started.port}`;
+        assert.equal(countUsers(started.db), 1);
+        const status = await api(base, '/api/auth/bootstrap-status');
+        assert.equal(status.body.needsBootstrap, false);
+        assert.equal(status.body.state, 'initialized');
+        const me = await fetch(`${base}/api/auth/me`, { headers: handshakeHeaders() });
+        assert.equal(me.status, 200);
+        assert.equal(((await me.json()) as { actor: { username: string } }).actor.username, 'legacy_owner');
+        const dup = await postRaw(base, '/api/auth/bootstrap', { username: 'attacker', password: 'SYNTH-RELEASE-DUP-7791', confirmPassword: 'SYNTH-RELEASE-DUP-7791' });
+        assert.equal(dup.res.status, 409);
+        assert.equal(dup.json.code, 'already_initialized');
+        const login = await postRaw(base, '/api/auth/login', { username: 'legacy_owner', password: 'SYNTH-RELEASE-LEGACY-7788' });
+        assert.equal(login.res.status, 200);
+        const cookie = extractCookie(login.res.headers.get('set-cookie'));
+        const tasks = await (await fetch(`${base}/api/tasks`, { headers: { cookie } })).json() as { tasks: Array<{ id: string }> };
+        assert.equal(tasks.tasks.some((t) => t.id === 'tsk_release_existing_1'), true);
+        assert.equal(countUsers(started.db), 1);
+        await started.shutdown();
+        started = null;
+      } finally {
+        if (started) await started.shutdown();
+      }
+    });
+
+    // Legacy non-empty DB with only member users: startup backfills bound admin without dropping existing user/data.
+    const legacyDir = mkdtempSync(join(tmpdir(), 'wb040-release-legacy-users-'));
+    const legacyDbPath = join(legacyDir, 'data', 'workbench-v3.sqlite');
+    try {
+      const legacySeed = openDatabase(legacyDbPath, { initSchema: true });
+      const member = createUser(legacySeed, { username: 'legacy_member', displayName: '旧库成员', password: 'SYNTH-RELEASE-MEMBER-7788', role: 'member' });
+      legacySeed.prepare(`INSERT INTO tasks (id, owner_id, title, status, created_at, updated_at) VALUES ('tsk_release_member_1', ?, '旧库成员任务', 'todo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).run(member.id);
+      legacySeed.close();
+      await withEnv(releaseEnv(legacyDbPath), async () => {
+        let started: ReturnType<typeof startServer> | null = null;
+        try {
+          started = await startReleaseLikeServer();
+          assert.equal(countUsers(started.db), 2);
+          assert.equal((started.db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE setting_key = '__standalone_owner_binding'").get() as { n: number }).n, 1);
+          const base = `http://127.0.0.1:${started.port}`;
+          const me = await fetch(`${base}/api/auth/me`, { headers: handshakeHeaders() });
+          assert.equal(me.status, 200);
+          const memberLogin = await postRaw(base, '/api/auth/login', { username: 'legacy_member', password: 'SYNTH-RELEASE-MEMBER-7788' });
+          assert.equal(memberLogin.res.status, 200);
+          const memberCookie = extractCookie(memberLogin.res.headers.get('set-cookie'));
+          const tasks = await (await fetch(`${base}/api/tasks`, { headers: { cookie: memberCookie } })).json() as { tasks: Array<{ id: string }> };
+          assert.equal(tasks.tasks.some((t) => t.id === 'tsk_release_member_1'), true);
+          const dup = await postRaw(base, '/api/auth/bootstrap', { username: 'new_owner', password: 'SYNTH-RELEASE-DUP-7792', confirmPassword: 'SYNTH-RELEASE-DUP-7792' });
+          assert.equal(dup.res.status, 409);
+          assert.equal(dup.json.code, 'already_initialized');
+          await started.shutdown();
+          started = null;
+        } finally {
+          if (started) await started.shutdown();
+        }
+      });
+    } finally { rmSync(legacyDir, { recursive: true, force: true }); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

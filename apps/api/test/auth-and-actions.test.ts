@@ -261,7 +261,22 @@ test('A1 Dual Auth: Web Cookie + CSRF, Scoped Tokens, Iron Rule 17 CLI Gate, and
   });
   assert.equal(noHandshake.status, 403);
 
-  // Valid handshake -> creates local super_admin and issues session cookie
+  // Valid handshake must NOT auto-create a local super_admin on an empty first-use DB
+  const emptyBootstrap = await standaloneApp.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
+    method: 'POST',
+    headers: { 'x-workbench-standalone': 'desktop-secret-xyz' },
+  });
+  assert.equal(emptyBootstrap.status, 409);
+  assert.equal(((await emptyBootstrap.json()) as { code: string }).code, 'standalone_owner_uninitialized');
+  assert.equal((dbStandalone.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n, 0);
+
+  // Approved manual first-use creates owner; valid handshake then issues session cookie
+  const firstUse = await standaloneApp.request('http://127.0.0.1:18097/api/auth/bootstrap', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'desktop_owner', password: 'SYNTH-PASS-DESKTOP-7', confirmPassword: 'SYNTH-PASS-DESKTOP-7', via: 'manual' }),
+  });
+  assert.equal(firstUse.status, 201);
   const okBootstrap = await standaloneApp.request('http://127.0.0.1:18097/api/auth/standalone-bootstrap', {
     method: 'POST',
     headers: { 'x-workbench-standalone': 'desktop-secret-xyz' },
