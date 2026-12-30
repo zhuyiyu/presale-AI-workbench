@@ -135,8 +135,14 @@
 .onboarding-feedback.is-wait { color: var(--signal-amber); background: var(--signal-amber-soft); border: 1px solid var(--signal-amber-border); }
 .onboarding-feedback.is-error { color: var(--signal-red); background: var(--signal-red-soft); border: 1px solid var(--signal-red-border); }
 .onboarding-feedback-title { margin: 0; font-weight: 600; color: inherit; }
+.onboarding-ready-flow {
+  margin: 2px 0 0; padding: 8px 10px; border-radius: var(--radius-md);
+  background: var(--surface-card); border: 1px solid var(--signal-green-border);
+  font-size: 12.5px; font-weight: 600; line-height: 1.55; color: var(--ink-primary);
+}
 .onboarding-feedback-next { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ink-secondary); }
 .onboarding-feedback-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.onboarding-shell .onboarding-btn-go-login { margin-top: 2px; }
 .onboarding-shell .onboarding-btn-retry {
   border: 1px solid var(--border-strong); background: var(--surface-card); color: var(--ink-primary); font-weight: 600;
 }

@@ -6,7 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BootstrapStatusResponse } from '@workbench/shared';
 import {
-  buildAgentSetupPrompt, copyTextToClipboard, evaluateAgentSetupCheckError, evaluateAgentSetupStatus,
+  AGENT_SETUP_READY_GUIDE, buildAgentSetupPrompt, copyTextToClipboard, evaluateAgentSetupCheckError, evaluateAgentSetupStatus,
   FIRST_LAUNCH_TEST_QUESTION, resolveOnboardingLayerStatuses,
 } from '../src/lib/onboarding-flow';
 import { FirstUseOnboarding } from '../src/components/FirstUseOnboarding';
@@ -23,7 +23,7 @@ test('AGENT-UI prompt builder embeds origin, endpoint, params, bootstrap and exa
   for (const token of [
     'deployerCode', 'generatePassword', 'preferences', 'enableNews', 'enableLearning', 'SYNTH-DEP-CODE', REPORT_SENTENCE,
     '账号状态', '命令行状态', '右栏对话通道（云端）', FIRST_LAUNCH_TEST_QUESTION, 'agent-worker', 'directWrite', 'propose',
-    '409 already_initialized', '聊天日志、截图或验收证据',
+    '409 already_initialized', '聊天日志、截图或验收证据', '个人或生产 API 密钥发进聊天或日志',
   ]) {
     assert.ok(cloudPrompt.includes(token), `cloud prompt missing ${token}`);
   }
@@ -31,7 +31,7 @@ test('AGENT-UI prompt builder embeds origin, endpoint, params, bootstrap and exa
   assert.ok(standalonePrompt.includes('http://127.0.0.1:8787/api/auth/bootstrap/agent-setup'));
   for (const token of [
     '单机', 'generatePassword', REPORT_SENTENCE, '右栏对话通道（单机）', '/api/settings/local-agent/test',
-    FIRST_LAUNCH_TEST_QUESTION, '系统选择器批准程序', 'directWrite', '聊天日志、截图或验收证据',
+    FIRST_LAUNCH_TEST_QUESTION, '系统选择器批准程序', 'directWrite', '聊天日志、截图或验收证据', '个人或生产 API 密钥发进聊天或日志',
   ]) assert.ok(standalonePrompt.includes(token), `standalone prompt missing ${token}`);
   assert.equal(standalonePrompt.includes('在此填入部署者验证码'), false);
 });
@@ -130,4 +130,47 @@ test('AGENT-UI FirstUseOnboarding renders clean two-choice layout, zero third as
   assert.equal(componentSrc.includes('views-core.css'), false);
   assert.equal(existsSync(resolve(SRC, 'styles/onboarding.css')), true);
   assert.ok(readFileSync(resolve(SRC, 'styles/onboarding.css'), 'utf8').length > 300);
+});
+
+test('AGENT-UI ready check stays on success guidance with 3 layers and explicit 前往登录 button', () => {
+  const readyCheck = evaluateAgentSetupStatus({ needsBootstrap: false, state: 'initialized' });
+  const readyHtml = renderToStaticMarkup(
+    React.createElement(FirstUseOnboarding, {
+      status: standaloneStatus,
+      onCompleted: () => {},
+      onGoLogin: () => {},
+      initialAgentCheck: readyCheck,
+    })
+  );
+  for (const token of [
+    'data-agent-ready="true"',
+    'data-agent-kind="ready"',
+    'data-agent-ready-guide="true"',
+    AGENT_SETUP_READY_GUIDE,
+    '① 账号已创建',
+    '② 用助手回报的账号密码登录',
+    '③ 登录后在右侧助手栏完成连接并做一次测试问答',
+    'data-action="agent-go-login"',
+    '前往登录',
+    'data-onboarding-layers="true"',
+    '机主账号',
+    '已就绪',
+    '命令行（Skill / CLI）',
+    '右栏对话通道',
+  ]) {
+    assert.ok(readyHtml.includes(token), `readyHtml missing ${token}`);
+  }
+  assert.equal(readyHtml.includes('style='), false, 'ready guidance must not use inline styles');
+
+  const componentSrc = readFileSync(resolve(SRC, 'components/FirstUseOnboarding.tsx'), 'utf8');
+  assert.equal(
+    /if\s*\(\s*result\.ready\s*\)\s*onGoLogin\s*\(/.test(componentSrc),
+    false,
+    'handleCheckAgentSetup must not auto-jump to login on ready'
+  );
+  assert.match(
+    componentSrc,
+    /data-action="agent-go-login"[^>]*onClick=\{onGoLogin\}/,
+    'explicit 前往登录 button must trigger onGoLogin'
+  );
 });

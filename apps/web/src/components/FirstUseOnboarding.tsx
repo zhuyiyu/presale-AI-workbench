@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import type { BootstrapStatusResponse } from '@workbench/shared';
 import { BrandLogoIcon } from './Icons';
 import {
-  applyAssistPreview, applyDeployerVerified, buildAgentSetupPrompt, buildAssistPreviewPayload, buildOwnerPayload,
+  AGENT_SETUP_READY_GUIDE, applyAssistPreview, applyDeployerVerified, buildAgentSetupPrompt, buildAssistPreviewPayload, buildOwnerPayload,
   cancelAssistToChoose, cancelBootstrapTicket, confirmAssistToPassword, copyTextToClipboard, createOnboardingFlowState,
   createSingleFlightGuard, evaluateAgentSetupCheckError, evaluateAgentSetupStatus, fetchBootstrapStatus, formatBootstrapError, isAlreadyInitializedError,
   previewAssistBootstrap, resetOnboardingToStart, resolveBootstrapEntry, resolveOnboardingLayerStatuses, startAssistFromChoose, startManualFromChoose,
@@ -19,9 +19,10 @@ export interface FirstUseOnboardingProps {
   status: BootstrapStatusResponse;
   onCompleted: (result: { csrfToken?: string }) => Promise<void> | void;
   onGoLogin: () => void;
+  initialAgentCheck?: AgentSetupCheckResult | null;
 }
 
-export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseOnboardingProps) {
+export function FirstUseOnboarding({ status, onCompleted, onGoLogin, initialAgentCheck = null }: FirstUseOnboardingProps) {
   const entry = resolveBootstrapEntry(status);
   const [flow, setFlow] = useState<OnboardingFlowState>(() => createOnboardingFlowState(status));
   const [error, setError] = useState('');
@@ -29,7 +30,7 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
   const [alreadyInitialized, setAlreadyInitialized] = useState(false);
   const [completedMask, setCompletedMask] = useState('');
   const [copied, setCopied] = useState(false);
-  const [agentCheck, setAgentCheck] = useState<AgentSetupCheckResult | null>(null);
+  const [agentCheck, setAgentCheck] = useState<AgentSetupCheckResult | null>(initialAgentCheck);
   const guardRef = useRef(createSingleFlightGuard());
   const pendingCsrfRef = useRef<string | undefined>(undefined);
   const setManual = (patch: Partial<OwnerFormValues>) => setFlow((prev) => ({ ...prev, manual: { ...prev.manual, ...patch } }));
@@ -110,11 +111,11 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
       const latest = await fetchBootstrapStatus();
       const result = evaluateAgentSetupStatus(latest, { hasDeployerCode: Boolean(flow.deployerCode.trim() || flow.bootstrapTicket) });
       setAgentCheck(result);
-      if (result.ready) onGoLogin();
     } catch (err) {
       setAgentCheck(evaluateAgentSetupCheckError(err));
     }
   });
+  const agentReady = agentCheck?.ready === true;
   const agentSetupCard = (
     <section className="onboarding-agent-hero" aria-labelledby="agent-setup-title">
       <div className="onboarding-hero-top">
@@ -126,9 +127,9 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
         <p className="onboarding-muted">复制发给你的助手完成首次建号；能自动联调时继续验证右栏真实问答，需机主授权或后台不支持时按提示分步处理。</p>
       </div>
       <ol className="onboarding-steps" aria-label="配置步骤">
-        <li className={`onboarding-step${copied ? '' : ' is-active'}`}><span className="onboarding-step-num">1</span>复制提示词</li>
-        <li className={`onboarding-step${copied ? ' is-active' : ''}`}><span className="onboarding-step-num">2</span>发给助手执行</li>
-        <li className="onboarding-step"><span className="onboarding-step-num">3</span>回来登录并按需联调</li>
+        <li className={`onboarding-step${!copied && !agentReady ? ' is-active' : ''}`}><span className="onboarding-step-num">1</span>复制提示词</li>
+        <li className={`onboarding-step${copied && !agentReady ? ' is-active' : ''}`}><span className="onboarding-step-num">2</span>发给助手执行</li>
+        <li className={`onboarding-step${agentReady ? ' is-active' : ''}`}><span className="onboarding-step-num">3</span>回来登录并按需联调</li>
       </ol>
       <ul className="onboarding-layers" aria-label="三层状态区分" data-onboarding-layers="true">
         {onboardingLayers.map((layer) => (
@@ -174,8 +175,17 @@ export function FirstUseOnboarding({ status, onCompleted, onGoLogin }: FirstUseO
       {agentCheck ? (
         <div className={`onboarding-feedback ${agentCheck.ready ? 'is-ok' : agentCheck.kind === 'error' ? 'is-error' : 'is-wait'}`} role="status" data-agent-ready={agentCheck.ready ? 'true' : 'false'} data-agent-kind={agentCheck.kind}>
           <p className="onboarding-feedback-title">{agentCheck.message}</p>
+          {agentCheck.ready ? (
+            <p className="onboarding-ready-flow" data-agent-ready-guide="true">{AGENT_SETUP_READY_GUIDE}</p>
+          ) : null}
           {agentCheck.nextStep ? <p className="onboarding-feedback-next">{agentCheck.nextStep}</p> : null}
-          {!agentCheck.ready && (agentCheck.canRetry || (agentCheck.canFallbackManual && flow.step === 'choose')) ? (
+          {agentCheck.ready ? (
+            <div className="onboarding-feedback-actions">
+              <button type="button" className="login-btn onboarding-btn-accent onboarding-btn-go-login" data-action="agent-go-login" disabled={busy} onClick={onGoLogin}>
+                前往登录
+              </button>
+            </div>
+          ) : (agentCheck.canRetry || (agentCheck.canFallbackManual && flow.step === 'choose')) ? (
             <div className="onboarding-feedback-actions">
               {agentCheck.canRetry ? (
                 <button type="button" className="btn btn-sm onboarding-btn-retry" data-action="agent-retry-check" disabled={busy} onClick={handleCheckAgentSetup}>

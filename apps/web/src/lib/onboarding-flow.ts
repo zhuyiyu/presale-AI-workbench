@@ -25,6 +25,9 @@ export function resolveOnboardingOrigin(explicitOrigin?: string): string {
 }
 export const FIRST_LAUNCH_TEST_QUESTION = '今天有哪些重点任务或待跟进事项？';
 
+export const AGENT_SETUP_READY_GUIDE =
+  '① 账号已创建 → ② 用助手回报的账号密码登录 → ③ 登录后在右侧助手栏完成连接并做一次测试问答';
+
 export type OnboardingLayerTone = 'ok' | 'pending' | 'muted';
 
 export interface OnboardingLayerStatus {
@@ -117,10 +120,10 @@ export function buildAgentSetupPrompt(input: { origin?: string; mode: BootstrapM
       ];
   const sidebarGuidance = input.mode === 'cloud'
     ? [
-        '- 右栏对话通道（云端）：若服务端已部署并在线（GET /api/settings/ai 返回 online: true），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若当前后台助手不支持或未在线（agent-worker 未启动），请如实说明右栏未连接并提示机主稍后重试检测，切勿模拟成功。',
+        '- 右栏对话通道（云端）：若服务端已部署并在线（GET /api/settings/ai 返回 online: true），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若当前后台助手不支持或未在线（agent-worker 未启动），请如实说明右栏未连接并提示机主稍后重试检测，切勿模拟成功。连接右栏助手时切勿把个人或生产 API 密钥发进聊天或日志。',
       ]
     : [
-        '- 右栏对话通道（单机）：若当前环境可自动完成本机兼容网关配置并通过连接测试（POST /api/settings/local-agent/test），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若使用本机 CLI（Claude Code / Codex / OpenCode），需由机主本人在「设置 → 连接本机 Agent」通过系统选择器批准程序后测试，遇此情况请说明下一步并等待机主授权后再继续。',
+        '- 右栏对话通道（单机）：若当前环境可自动完成本机兼容网关配置并通过连接测试（POST /api/settings/local-agent/test），机主登录后请继续在右栏发送一句真实测试问答（如「' + FIRST_LAUNCH_TEST_QUESTION + '」）核验回复；若使用本机 CLI（Claude Code / Codex / OpenCode），需由机主本人在「设置 → 连接本机 Agent」通过系统选择器批准程序后测试，遇此情况请说明下一步并等待机主授权后再继续。连接右栏助手时切勿把个人或生产 API 密钥发进聊天或日志。',
       ];
   return [
     '请帮我在个人工作台完成首次初始化，通过接口一次创建机主账号并完成基础偏好配置。',
