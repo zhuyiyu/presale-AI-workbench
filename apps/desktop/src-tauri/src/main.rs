@@ -6,6 +6,8 @@ mod desktop_prefs;
 mod sidecar;
 
 use std::collections::HashMap;
+#[cfg(not(feature = "standalone-sidecar"))]
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,9 @@ impl Drop for SingleInstanceGuard {
         }
     }
 }
+
+#[cfg(target_os = "windows")]
+struct SingleInstanceState(Mutex<Option<SingleInstanceGuard>>);
 
 #[cfg(target_os = "windows")]
 fn to_wide(s: &str) -> Vec<u16> {
@@ -204,6 +209,12 @@ struct TrustedOriginsState {
     last_sidecar_origin: Mutex<Option<String>>,
     #[cfg(not(feature = "standalone-sidecar"))]
     paired_cloud_origin: Mutex<Option<String>>,
+    #[cfg(not(feature = "standalone-sidecar"))]
+    granted_cloud_origins: Mutex<HashSet<String>>,
+    #[cfg(not(feature = "standalone-sidecar"))]
+    revoked_cloud_origins: Mutex<HashSet<String>>,
+    #[cfg(not(feature = "standalone-sidecar"))]
+    main_shell_url: Mutex<Option<String>>,
 }
 
 #[cfg(feature = "standalone-sidecar")]
@@ -241,6 +252,301 @@ fn register_sidecar_capability(app: &AppHandle, port: u16) -> Result<(), String>
         .map_err(|e| format!("Failed to register sidecar capability: {e}"))
 }
 
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+const CLOUD_PAIRING_CHANGED_EVENT: &str = "wb://pairing-changed";
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+static CLOUD_CAP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+const CLOUD_REMOTE_ALLOW_PERMISSIONS: [&str; 3] = [
+    "allow-cloud-thin-remote",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+];
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+const CLOUD_REMOTE_DENY_PERMISSIONS: [&str; 3] = [
+    "deny-cloud-thin-remote",
+    "core:event:deny-listen",
+    "core:event:deny-unlisten",
+];
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn add_cloud_remote_capability(
+    app: &AppHandle,
+    prefix: &str,
+    origin: &str,
+    permissions: &[&str],
+) -> Result<(), String> {
+    let gen = CLOUD_CAP_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut builder = tauri::ipc::CapabilityBuilder::new(format!("{prefix}-{gen}"))
+        .local(false)
+        .remote(origin.to_string())
+        .windows(["main"]);
+    for perm in permissions {
+        builder = builder.permission(*perm);
+    }
+    app.add_capability(builder)
+        .map_err(|e| format!("Failed to register cloud capability: {e}"))
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn is_cloud_origin_revoked(app: &AppHandle, origin: &str) -> bool {
+    app.try_state::<TrustedOriginsState>()
+        .and_then(|state| {
+            state
+                .revoked_cloud_origins
+                .lock()
+                .ok()
+                .map(|guard| guard.contains(origin))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn ensure_cloud_origin_capability(app: &AppHandle, origin: &str) -> Result<bool, String> {
+    let state = app
+        .try_state::<TrustedOriginsState>()
+        .ok_or("Trusted origin state unavailable")?;
+    if is_cloud_origin_revoked(app, origin) {
+        return Ok(false);
+    }
+    {
+        let granted = state
+            .granted_cloud_origins
+            .lock()
+            .map_err(|_| "Cloud origin state lock poisoned")?;
+        if granted.contains(origin) {
+            return Ok(true);
+        }
+    }
+    add_cloud_remote_capability(
+        app,
+        "cloud-thin-remote",
+        origin,
+        &CLOUD_REMOTE_ALLOW_PERMISSIONS,
+    )?;
+    let mut granted = state
+        .granted_cloud_origins
+        .lock()
+        .map_err(|_| "Cloud origin state lock poisoned")?;
+    granted.insert(origin.to_string());
+    Ok(true)
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn revoke_cloud_origin_capability(app: &AppHandle, origin: &str) -> Result<(), String> {
+    let state = app
+        .try_state::<TrustedOriginsState>()
+        .ok_or("Trusted origin state unavailable")?;
+    if is_cloud_origin_revoked(app, origin) {
+        return Ok(());
+    }
+    add_cloud_remote_capability(
+        app,
+        "cloud-thin-revoked",
+        origin,
+        &CLOUD_REMOTE_DENY_PERMISSIONS,
+    )?;
+    {
+        let mut revoked = state
+            .revoked_cloud_origins
+            .lock()
+            .map_err(|_| "Cloud origin state lock poisoned")?;
+        revoked.insert(origin.to_string());
+    }
+    if let Ok(mut granted) = state.granted_cloud_origins.lock() {
+        granted.remove(origin);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn set_paired_cloud_origin(app: &AppHandle, origin: Option<String>) {
+    if let Some(state) = app.try_state::<TrustedOriginsState>() {
+        if let Ok(mut guard) = state.paired_cloud_origin.lock() {
+            *guard = origin;
+        }
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn current_paired_cloud_origin(app: &AppHandle) -> Option<String> {
+    app.try_state::<TrustedOriginsState>()
+        .and_then(|state| {
+            state
+                .paired_cloud_origin
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+        })
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn emit_widget_pairing_changed(app: &AppHandle) {
+    if let Err(e) = app.emit_to("widget", CLOUD_PAIRING_CHANGED_EVENT, ()) {
+        eprintln!("[workbench-desktop] failed to emit pairing change event: {e}");
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn navigate_main_to_url(app: &AppHandle, url: &Url) -> Result<(), String> {
+    let Some(main) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    main.navigate(url.clone()).map_err(|e| e.to_string())
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn navigate_main_to_origin(app: &AppHandle, origin: &str) -> Result<(), String> {
+    let url = Url::parse(&format!("{origin}/")).map_err(|e| e.to_string())?;
+    navigate_main_to_url(app, &url)
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn main_shell_url(app: &AppHandle) -> Option<Url> {
+    app.try_state::<TrustedOriginsState>()
+        .and_then(|state| {
+            state
+                .main_shell_url
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+        })
+        .and_then(|raw| Url::parse(&raw).ok())
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn read_pairing_raw() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        match pairing_entry()?.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("读取系统凭据库失败: {e}")),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("当前平台不支持系统凭据库".to_string())
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn write_pairing_raw(raw: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        pairing_entry()?
+            .set_password(raw)
+            .map_err(|e| format!("写入系统凭据库失败: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = raw;
+        Err("当前平台不支持系统凭据库".to_string())
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn delete_pairing_raw() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        match pairing_entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("清除系统凭据库失败: {e}")),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("当前平台不支持系统凭据库".to_string())
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn restore_pairing_raw(previous: &Option<String>) -> Result<(), String> {
+    match previous {
+        Some(raw) => write_pairing_raw(raw),
+        None => delete_pairing_raw(),
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn restore_prefs_url(app: &AppHandle, url: Option<String>) -> Result<(), String> {
+    app.try_state::<DesktopPrefsState>()
+        .ok_or("桌面偏好状态未初始化")?
+        .update(|p| p.paired_server_url = url)?;
+    Ok(())
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn rollback_error(primary: String, prefs: Result<(), String>, cred: Result<(), String>) -> String {
+    match (prefs, cred) {
+        (Ok(()), Ok(())) => primary,
+        (prefs_res, cred_res) => {
+            let mut parts = vec![primary];
+            if let Err(e) = prefs_res {
+                parts.push(format!("回滚偏好失败: {e}"));
+            }
+            if let Err(e) = cred_res {
+                parts.push(format!("回滚凭据失败: {e}"));
+            }
+            parts.join("；")
+        }
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn restart_cloud_app(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(state) = app.try_state::<SingleInstanceState>() {
+            if let Ok(mut guard) = state.0.lock() {
+                guard.take();
+            }
+        }
+        tauri::process::restart(&app.env());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("当前平台不支持自动重启".to_string())
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn restore_cloud_pairing_on_startup(app: &AppHandle) {
+    let Some(prefs_state) = app.try_state::<DesktopPrefsState>() else {
+        return;
+    };
+    let prefs = prefs_state.snapshot();
+    let Some(paired_url) = prefs.paired_server_url.as_deref() else {
+        return;
+    };
+    let raw = match read_pairing_raw() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[workbench-desktop] cloud pairing read failed on startup: {e}");
+            return;
+        }
+    };
+    let (binding, origin) =
+        match desktop_prefs::validate_cloud_pairing(Some(paired_url), raw.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[workbench-desktop] cloud pairing invalid on startup: {e}");
+                return;
+            }
+        };
+    if let Err(e) = ensure_cloud_origin_capability(app, &origin) {
+        eprintln!("[workbench-desktop] cloud capability restore failed: {e}");
+        return;
+    }
+    set_paired_cloud_origin(app, Some(origin.clone()));
+    let target = Url::parse(&format!("{}/", binding.server_url.trim_end_matches('/')))
+        .unwrap_or_else(|_| Url::parse(&format!("{origin}/")).expect("valid cloud origin URL"));
+    if let Err(e) = navigate_main_to_url(app, &target) {
+        eprintln!("[workbench-desktop] cloud main navigation failed on startup: {e}");
+    }
+}
+
 #[cfg(feature = "standalone-sidecar")]
 struct SidecarState {
     handle: Mutex<Option<sidecar::SidecarHandle>>,
@@ -257,6 +563,7 @@ impl Default for SidecarState {
     }
 }
 
+#[cfg(feature = "standalone-sidecar")]
 fn url_origin(url: &Url) -> Option<String> {
     let scheme = url.scheme();
     let host = url.host_str()?;
@@ -596,14 +903,55 @@ fn clear_local_agent_program(app: AppHandle, window: WebviewWindow, driver_id: S
 const PAIRING_CRED_SERVICE: &str = "com.personalworkbench.desktop.pairing";
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 const PAIRING_CRED_ACCOUNT: &str = "cloud-thin-pairing";
+#[cfg(not(feature = "standalone-sidecar"))]
+fn canonical_url_origin(url: &Url) -> Option<String> {
+    let origin = url.origin().ascii_serialization();
+    if origin == "null" {
+        None
+    } else {
+        Some(origin)
+    }
+}
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 fn ensure_shell_caller(window: &WebviewWindow) -> Result<(), String> {
     let ok = (window.label() == "main" || window.label() == "widget") && window.url().ok().map(|u| is_shell_origin(&u)).unwrap_or(false);
     if ok { Ok(()) } else { Err("仅桌面壳页面可访问配对凭据".to_string()) }
 }
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn is_trusted_cloud_caller(app: &AppHandle, window: &WebviewWindow) -> bool {
+    let label = window.label();
+    if label != "main" && label != "widget" {
+        return false;
+    }
+    let Ok(url) = window.url() else {
+        return false;
+    };
+    if is_shell_origin(&url) {
+        return true;
+    }
+    let Some(origin) = canonical_url_origin(&url) else {
+        return false;
+    };
+    current_paired_cloud_origin(app).as_deref() == Some(origin.as_str())
+}
+fn ensure_trusted_cloud_caller(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+    {
+        if !is_trusted_cloud_caller(app, window) {
+            return Err("Untrusted caller origin".to_string());
+        }
+    }
+    #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
+    { let _ = (app, window); }
+    Ok(())
+}
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar"), target_os = "windows"))]
 fn pairing_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(PAIRING_CRED_SERVICE, PAIRING_CRED_ACCOUNT).map_err(|e| format!("初始化系统凭据库失败: {e}"))
+}
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn persisted_cloud_origin(address: Option<&str>, raw: Option<&str>) -> Option<String> {
+    desktop_prefs::validate_cloud_pairing(address, raw).ok().map(|(_, origin)| origin)
 }
 
 #[tauri::command]
@@ -613,18 +961,63 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
         let app = window.app_handle().clone();
         ensure_shell_caller(&window)?;
         let (trimmed_url, trimmed_token) = (server_url.trim(), token.trim());
-        if desktop_prefs::cloud_widget_action(Some(trimmed_url), Some(trimmed_token), true) == WidgetAction::Pair {
-            return Err("配对地址或绑定凭据无效".to_string());
+        let (binding, target_origin) =
+            desktop_prefs::validate_cloud_pairing(Some(trimmed_url), Some(trimmed_token))?;
+        let prefs_state = app
+            .try_state::<DesktopPrefsState>()
+            .ok_or("桌面偏好状态未初始化")?;
+        let previous = prefs_state.snapshot();
+        let previous_url = previous.paired_server_url.clone();
+        let previous_raw = read_pairing_raw()?;
+        let previous_origin = current_paired_cloud_origin(&app)
+            .or_else(|| persisted_cloud_origin(previous_url.as_deref(), previous_raw.as_deref()));
+
+        if let Err(e) = write_pairing_raw(trimmed_token) {
+            return Err(e);
         }
-        let result: Result<(), String> = {
-            #[cfg(target_os = "windows")] { pairing_entry()?.set_password(trimmed_token).map_err(|e| format!("写入系统凭据库失败: {e}")) }
-            #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
+        let saved = match prefs_state.update(|p| p.paired_server_url = Some(binding.server_url.clone())) {
+            Ok(saved) => saved,
+            Err(e) => {
+                let rollback = restore_pairing_raw(&previous_raw);
+                return Err(rollback_error(e, Ok(()), rollback));
+            }
         };
-        result?;
-        let saved = app.try_state::<DesktopPrefsState>().ok_or("桌面偏好状态未初始化")?
-            .update(|p| p.paired_server_url = Some(trimmed_url.to_string()));
-        apply_widget_window_visibility(&app, saved.as_ref().is_ok_and(|p| p.widget_visible));
-        saved?;
+        if is_cloud_origin_revoked(&app, &target_origin) {
+            return match restart_cloud_app(&app) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let rb_prefs = restore_prefs_url(&app, previous_url);
+                    let rb_cred = restore_pairing_raw(&previous_raw);
+                    Err(rollback_error(e, rb_prefs, rb_cred))
+                }
+            };
+        }
+        if let Err(e) = ensure_cloud_origin_capability(&app, &target_origin) {
+            let rb_prefs = restore_prefs_url(&app, previous_url);
+            let rb_cred = restore_pairing_raw(&previous_raw);
+            return Err(rollback_error(e, rb_prefs, rb_cred));
+        }
+        if let Some(old_origin) = previous_origin.as_deref() {
+            if old_origin != target_origin {
+                if let Err(e) = revoke_cloud_origin_capability(&app, old_origin) {
+                    let deny_new = revoke_cloud_origin_capability(&app, &target_origin);
+                    let rb_prefs = restore_prefs_url(&app, previous_url);
+                    let rb_cred = restore_pairing_raw(&previous_raw);
+                    let mut primary = e;
+                    if let Err(deny_err) = deny_new {
+                        primary = format!("{primary}；撤销新来源失败: {deny_err}");
+                    }
+                    return Err(rollback_error(primary, rb_prefs, rb_cred));
+                }
+            }
+        }
+        set_paired_cloud_origin(&app, Some(target_origin.clone()));
+        apply_widget_window_visibility(&app, saved.widget_visible);
+        if window.label() == "widget" {
+            if let Err(e) = navigate_main_to_origin(&app, &target_origin) {
+                eprintln!("[workbench-desktop] failed to navigate main after pairing: {e}");
+            }
+        }
         Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
@@ -636,9 +1029,7 @@ fn load_pairing_token(window: WebviewWindow) -> Result<Option<String>, String> {
     #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     {
         ensure_shell_caller(&window)?;
-        #[cfg(target_os = "windows")]
-        { match pairing_entry()?.get_password() { Ok(v) => Ok(Some(v)), Err(keyring::Error::NoEntry) => Ok(None), Err(e) => Err(format!("读取系统凭据库失败: {e}")) } }
-        #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
+        read_pairing_raw()
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
     { let _ = window; Err("仅云端轻壳模式支持配对凭据库".to_string()) }
@@ -650,14 +1041,39 @@ fn clear_pairing_token(window: WebviewWindow) -> Result<(), String> {
     {
         let app = window.app_handle().clone();
         ensure_shell_caller(&window)?;
-        let result: Result<(), String> = {
-            #[cfg(target_os = "windows")]
-            { match pairing_entry()?.delete_credential() { Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), Err(e) => Err(format!("清除系统凭据库失败: {e}")) } }
-            #[cfg(not(target_os = "windows"))] { Err("当前平台不支持系统凭据库".to_string()) }
-        };
-        result?;
+        let prefs_state = app
+            .try_state::<DesktopPrefsState>()
+            .ok_or("桌面偏好状态未初始化")?;
+        let previous = prefs_state.snapshot();
+        let previous_url = previous.paired_server_url.clone();
+        let previous_raw = read_pairing_raw()?;
+        let previous_origin = current_paired_cloud_origin(&app)
+            .or_else(|| persisted_cloud_origin(previous_url.as_deref(), previous_raw.as_deref()));
+
+        if let Err(e) = delete_pairing_raw() {
+            return Err(e);
+        }
+        if let Err(e) = prefs_state.update(|p| p.paired_server_url = None) {
+            let rollback = restore_pairing_raw(&previous_raw);
+            return Err(rollback_error(e, Ok(()), rollback));
+        }
+        if let Some(origin) = previous_origin.as_deref() {
+            if let Err(e) = revoke_cloud_origin_capability(&app, origin) {
+                let rb_prefs = restore_prefs_url(&app, previous_url);
+                let rb_cred = restore_pairing_raw(&previous_raw);
+                return Err(rollback_error(e, rb_prefs, rb_cred));
+            }
+        }
+        set_paired_cloud_origin(&app, None);
         apply_widget_window_visibility(&app, false);
-        app.try_state::<DesktopPrefsState>().ok_or("桌面偏好状态未初始化")?.update(|p| p.paired_server_url = None)?;
+        if window.label() == "main" {
+            emit_widget_pairing_changed(&app);
+        }
+        if let Some(shell_url) = main_shell_url(&app) {
+            if let Err(e) = navigate_main_to_url(&app, &shell_url) {
+                eprintln!("[workbench-desktop] failed to navigate main to shell after unpair: {e}");
+            }
+        }
         Ok(())
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
@@ -665,7 +1081,20 @@ fn clear_pairing_token(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_main_window(app: AppHandle, server_url: Option<String>) -> Result<(), String> {
+fn open_main_window(app: AppHandle, window: WebviewWindow, server_url: Option<String>) -> Result<(), String> {
+    #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+    ensure_shell_caller(&window)?;
+    #[cfg(not(all(feature = "cloud-thin", not(feature = "standalone-sidecar"))))]
+    let _ = &window;
+    let result = open_main_window_impl(&app, server_url);
+    #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+    if result.is_ok() && window.label() == "main" {
+        emit_widget_pairing_changed(&app);
+    }
+    result
+}
+
+fn open_main_window_impl(app: &AppHandle, server_url: Option<String>) -> Result<(), String> {
     let Some(win) = app.get_webview_window("main") else {
         return Ok(());
     };
@@ -684,37 +1113,34 @@ fn open_main_window(app: AppHandle, server_url: Option<String>) -> Result<(), St
         }
     }
 
-    #[cfg(not(feature = "standalone-sidecar"))]
+    #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     if let Some(raw) = server_url {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let url = Url::parse(trimmed).map_err(|e| format!("Invalid server URL: {e}"))?;
-            let scheme = url.scheme();
-            if scheme != "http" && scheme != "https" {
-                return Err(format!("Unsupported server URL scheme: {scheme}"));
+            let target_origin = desktop_prefs::cloud_pairing_origin(trimmed)?;
+            let prefs = app
+                .try_state::<DesktopPrefsState>()
+                .ok_or("桌面偏好状态未初始化")?
+                .snapshot();
+            let raw_cred = read_pairing_raw()?;
+            let (_, paired_origin) = desktop_prefs::validate_cloud_pairing(
+                prefs.paired_server_url.as_deref(),
+                raw_cred.as_deref(),
+            )
+            .map_err(|_| "Server URL does not match paired origin".to_string())?;
+            if paired_origin != target_origin {
+                return Err("Server URL does not match paired origin".to_string());
             }
-            let target_origin =
-                url_origin(&url).ok_or_else(|| "Server URL missing valid origin".to_string())?;
-            if let Some(origins) = app.try_state::<TrustedOriginsState>() {
-                let mut guard = origins
-                    .paired_cloud_origin
-                    .lock()
-                    .map_err(|_| "Trusted origin lock poisoned".to_string())?;
-                match guard.as_deref() {
-                    Some(existing) if existing == target_origin => {}
-                    Some(_) => {
-                        return Err("Server URL does not match paired origin".to_string());
-                    }
-                    None => {
-                        let is_loopback =
-                            matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
-                        if scheme != "https" && !is_loopback {
-                            return Err("Remote pairing requires https origin".to_string());
-                        }
-                        *guard = Some(target_origin);
-                    }
+            if !ensure_cloud_origin_capability(app, &target_origin)? {
+                return Err("Pairing origin permission was revoked; restart required".to_string());
+            }
+            if let Some(previous_origin) = current_paired_cloud_origin(app) {
+                if previous_origin != target_origin {
+                    revoke_cloud_origin_capability(app, &previous_origin)?;
                 }
             }
+            set_paired_cloud_origin(app, Some(target_origin));
             win.navigate(url).map_err(|e| e.to_string())?;
         }
     }
@@ -758,7 +1184,8 @@ fn send_notification_internal(app: &AppHandle, title: &str, body: &str) -> Resul
 }
 
 #[tauri::command]
-fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+fn send_desktop_notification(app: AppHandle, window: WebviewWindow, title: String, body: String) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     send_notification_internal(&app, &title, &body)
 }
 
@@ -767,10 +1194,12 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
 #[tauri::command]
 fn send_shutdown_reminder(
     app: AppHandle,
+    window: WebviewWindow,
     title: Option<String>,
     body: Option<String>,
     focus_main: Option<bool>,
 ) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let title = title
         .as_deref()
         .map(str::trim)
@@ -839,7 +1268,8 @@ fn widget_action(_app: &AppHandle, visible: bool) -> WidgetAction {
 }
 
 #[tauri::command]
-fn set_widget_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+fn set_widget_visible(app: AppHandle, window: WebviewWindow, visible: bool) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let state = app
         .try_state::<DesktopPrefsState>()
         .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
@@ -850,7 +1280,8 @@ fn set_widget_visible(app: AppHandle, visible: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_widget_visible(app: AppHandle) -> Result<bool, String> {
+fn get_widget_visible(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let state = app
         .try_state::<DesktopPrefsState>()
         .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
@@ -858,7 +1289,8 @@ fn get_widget_visible(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn set_close_behavior(app: AppHandle, behavior: String) -> Result<(), String> {
+fn set_close_behavior(app: AppHandle, window: WebviewWindow, behavior: String) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let normalized = normalize_close_behavior(&behavior).to_string();
     let state = app
         .try_state::<DesktopPrefsState>()
@@ -868,7 +1300,8 @@ fn set_close_behavior(app: AppHandle, behavior: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_close_behavior(app: AppHandle) -> Result<String, String> {
+fn get_close_behavior(app: AppHandle, window: WebviewWindow) -> Result<String, String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let state = app
         .try_state::<DesktopPrefsState>()
         .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
@@ -876,7 +1309,8 @@ fn get_close_behavior(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn get_desktop_prefs(app: AppHandle) -> Result<DesktopPrefs, String> {
+fn get_desktop_prefs(app: AppHandle, window: WebviewWindow) -> Result<DesktopPrefs, String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let state = app
         .try_state::<DesktopPrefsState>()
         .ok_or_else(|| "桌面偏好状态未初始化".to_string())?;
@@ -884,7 +1318,8 @@ fn get_desktop_prefs(app: AppHandle) -> Result<DesktopPrefs, String> {
 }
 
 #[tauri::command]
-fn confirm_desktop_close(app: AppHandle, action: String, remember: bool) -> Result<(), String> {
+fn confirm_desktop_close(app: AppHandle, window: WebviewWindow, action: String, remember: bool) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let parsed = parse_confirm_close_action(&action)
         .ok_or_else(|| format!("Unsupported desktop close action: {action}"))?;
     if remember {
@@ -909,7 +1344,8 @@ fn confirm_desktop_close(app: AppHandle, action: String, remember: bool) -> Resu
 }
 
 #[tauri::command]
-fn set_widget_pinned(app: AppHandle, pinned: bool) -> Result<(), String> {
+fn set_widget_pinned(app: AppHandle, window: WebviewWindow, pinned: bool) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     if let Some(win) = app.get_webview_window("widget") {
         desktop_embed::set_widget_pin_state(&win, pinned)?;
     }
@@ -917,7 +1353,8 @@ fn set_widget_pinned(app: AppHandle, pinned: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn start_widget_drag(app: AppHandle) -> Result<(), String> {
+fn start_widget_drag(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     if let Some(win) = app.get_webview_window("widget") {
         win.start_dragging().map_err(|e| e.to_string())?;
     }
@@ -925,7 +1362,8 @@ fn start_widget_drag(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_widget_collapsed(app: AppHandle, collapsed: bool) -> Result<(), String> {
+fn set_widget_collapsed(app: AppHandle, window: WebviewWindow, collapsed: bool) -> Result<(), String> {
+    ensure_trusted_cloud_caller(&app, &window)?;
     let Some(win) = app.get_webview_window("widget") else {
         return Ok(());
     };
@@ -973,7 +1411,12 @@ fn is_trusted_mic_origin(app: &AppHandle, url: &Url) -> bool {
     if is_shell_origin(url) {
         return true;
     }
+    #[cfg(feature = "standalone-sidecar")]
     let Some(origin) = url_origin(url) else {
+        return false;
+    };
+    #[cfg(not(feature = "standalone-sidecar"))]
+    let Some(origin) = canonical_url_origin(url) else {
         return false;
     };
     let Some(origins) = app.try_state::<TrustedOriginsState>() else {
@@ -1028,10 +1471,10 @@ fn trigger_quick_voice_capture(app: &AppHandle) {
 
 fn main() {
     #[cfg(target_os = "windows")]
-    let _single_instance = match acquire_single_instance_or_wake() {
-        Some(guard) => guard,
+    let single_instance_state = SingleInstanceState(Mutex::new(match acquire_single_instance_or_wake() {
+        Some(guard) => Some(guard),
         None => return,
-    };
+    }));
 
     tauri::Builder::default()
         .on_permission_request(|webview, kind| match kind {
@@ -1067,7 +1510,9 @@ fn main() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(target_os = "windows")]
+            app.manage(single_instance_state);
             app.manage(NotificationDedupeState::default());
             app.manage(TrustedOriginsState::default());
             let prefs_dir = app
@@ -1080,6 +1525,20 @@ fn main() {
 
             #[cfg(target_os = "windows")]
             ensure_windows_aumid_registered(app.handle());
+
+            #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+            {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    if let Ok(url) = main_win.url() {
+                        if let Some(state) = app.try_state::<TrustedOriginsState>() {
+                            if let Ok(mut guard) = state.main_shell_url.lock() {
+                                *guard = Some(url.to_string());
+                            }
+                        }
+                    }
+                }
+                restore_cloud_pairing_on_startup(app.handle());
+            }
 
             // 1. Standalone mode: boot embedded Node 22 Sidecar before showing windows
             #[cfg(feature = "standalone-sidecar")]
@@ -1207,7 +1666,7 @@ fn main() {
             tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_main" => {
-                        let _ = open_main_window(app.clone(), None);
+                        let _ = open_main_window_impl(app, None);
                     }
                     "quick_voice_capture" => {
                         trigger_quick_voice_capture(app);
@@ -1277,4 +1736,68 @@ fn main() {
                 shutdown_sidecar_once(app);
             }
         });
+}
+
+#[cfg(all(test, feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+mod cloud_capability_tests {
+    use std::collections::BTreeMap;
+    use tauri::ipc::{CapabilityBuilder, Origin, RuntimeAuthority};
+    use tauri::utils::acl::manifest::Manifest;
+    use tauri::utils::acl::resolved::Resolved;
+    use tauri::utils::acl::{Commands, Permission};
+    const COMMANDS: [&str; 5] = [
+        "send_desktop_notification",
+        "send_shutdown_reminder",
+        "set_widget_visible",
+        "set_close_behavior",
+        "confirm_desktop_close",
+    ];
+    fn test_authority() -> RuntimeAuthority {
+        let mut manifest = Manifest::default();
+        for (id, deny) in [("allow-cloud-thin-remote", false), ("deny-cloud-thin-remote", true)] {
+            let list = COMMANDS.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            manifest.permissions.insert(id.into(), Permission {
+                identifier: id.into(),
+                commands: if deny { Commands { allow: Vec::new(), deny: list } } else { Commands { allow: list, deny: Vec::new() } },
+                ..Default::default()
+            });
+        }
+        let mut acl = BTreeMap::new();
+        acl.insert("__app-acl__".into(), manifest);
+        RuntimeAuthority::new(acl, Resolved::default())
+    }
+    fn remote(url: &str) -> Origin {
+        Origin::Remote { url: url.parse().expect("valid remote URL") }
+    }
+    fn cap(id: &str, origin: &str, permission: &str) -> CapabilityBuilder {
+        CapabilityBuilder::new(id).local(false).remote(origin.to_string()).windows(["main"]).permission(permission)
+    }
+    #[test]
+    fn cloud_remote_capability_is_exact_origin_window_and_revocable() {
+        let mut authority = test_authority();
+        let origin = "http://127.0.0.1:18098";
+        authority.add_capability(cap("cloud-allow-test", origin, "allow-cloud-thin-remote")).expect("allow capability");
+        let exact = remote("http://127.0.0.1:18098/today?tab=1");
+        assert!(authority.resolve_access("send_shutdown_reminder", "main", "main", &exact).is_some());
+        assert!(authority.resolve_access("send_shutdown_reminder", "main", "main", &remote("http://127.0.0.1:18099/today")).is_none());
+        assert!(authority.resolve_access("send_shutdown_reminder", "widget", "widget", &exact).is_none());
+        assert!(authority.resolve_access("save_pairing_token", "main", "main", &exact).is_none());
+        authority.add_capability(cap("cloud-deny-test", origin, "deny-cloud-thin-remote")).expect("deny capability");
+        for command in COMMANDS {
+            assert!(authority.resolve_access(command, "main", "main", &exact).is_none(), "revoked origin still allowed {command}");
+        }
+    }
+    #[test]
+    fn cloud_remote_address_switch_and_unpair_revoke_only_old_origin() {
+        let mut authority = test_authority();
+        let (a, b) = ("http://127.0.0.1:18098", "https://cloud.example.com");
+        authority.add_capability(cap("allow-a", a, "allow-cloud-thin-remote")).unwrap();
+        authority.add_capability(cap("allow-b", b, "allow-cloud-thin-remote")).unwrap();
+        authority.add_capability(cap("deny-a", a, "deny-cloud-thin-remote")).unwrap();
+        let cmd = "send_shutdown_reminder";
+        assert!(authority.resolve_access(cmd, "main", "main", &remote(a)).is_none());
+        assert!(authority.resolve_access(cmd, "main", "main", &remote("https://cloud.example.com/today")).is_some());
+        authority.add_capability(cap("deny-b", b, "deny-cloud-thin-remote")).unwrap();
+        assert!(authority.resolve_access(cmd, "main", "main", &remote(b)).is_none());
+    }
 }

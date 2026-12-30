@@ -13,7 +13,7 @@ standalone-sidecar = ["tauri/dynamic-acl"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = ["tray-icon"] }
+tauri = { version = "2.13", features = ["tray-icon", "dynamic-acl"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

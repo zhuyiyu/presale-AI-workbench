@@ -23,3 +23,25 @@ commands.allow = [
   "set_widget_collapsed",
   "start_widget_drag",
 ]
+
+[[permission]]
+identifier = "allow-cloud-thin-remote"
+description = "Allows only the paired cloud workbench main window to invoke the required desktop shell commands."
+commands.allow = [
+  "send_desktop_notification",
+  "send_shutdown_reminder",
+  "set_widget_visible",
+  "set_close_behavior",
+  "confirm_desktop_close",
+]
+
+[[permission]]
+identifier = "deny-cloud-thin-remote"
+description = "Revokes the paired cloud workbench remote capability for the exact previous origin."
+commands.deny = [
+  "send_desktop_notification",
+  "send_shutdown_reminder",
+  "set_widget_visible",
+  "set_close_behavior",
+  "confirm_desktop_close",
+]

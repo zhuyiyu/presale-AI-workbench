@@ -18,7 +18,7 @@ import {
   sendDesktopNotification,
   type DesktopMode,
 } from '../lib/desktop';
-import { openMainWorkbenchTarget } from '../lib/desktop-ipc';
+import { openMainWorkbenchTarget, DESKTOP_PAIRING_CHANGED_EVENT } from '../lib/desktop-ipc';
 import { DEFAULT_VOICE_STATUS } from '../store/useWorkbenchStore';
 import {
   bumpWidgetPairingVersion,
@@ -294,6 +294,46 @@ export function WidgetView() {
     },
     [buildClearMatcher, invalidateWidgetAuth]
   );
+
+  // Cloud-thin: reload pairing state when the main window pairs, switches address, or unpairs.
+  useEffect(() => {
+    if (!desktopShell || desktopMode !== 'cloud-thin') return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenTauriEvent(DESKTOP_PAIRING_CHANGED_EVENT, () => {
+      void loadWidgetConnectionAsync({ useCredentialStore: true }).then((persisted) => {
+        if (!active) return;
+        identityGenRef.current += 1;
+        widgetAbortRef.current.abort();
+        widgetAbortRef.current = new AbortController();
+        resetIdentityView();
+        confirmedSnapshotRef.current = null;
+        inFlightOpsRef.current.clear();
+        setQuickInput('');
+        setConn({ serverUrl: persisted.serverUrl, token: persisted.token });
+        if (persisted.error) setStatusNotice(persisted.error);
+        const connected =
+          Boolean(persisted.serverUrl && persisted.token) && !persisted.conflict;
+        if (connected) {
+          setShowConnectForm(false);
+          setAuthRequired(false);
+        } else if (persisted.conflict) {
+          setShowConnectForm(true);
+          setAuthRequired(false);
+        } else {
+          setShowConnectForm(false);
+          setAuthRequired(true);
+        }
+      });
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [desktopMode, desktopShell, resetIdentityView]);
 
   // Isolate any legacy unowned snapshot/queue records immediately on mount & listen for cross-window logout.
   useEffect(() => {

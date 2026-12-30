@@ -20,6 +20,7 @@ export const DESKTOP_CLOSE_REQUEST_EVENT = 'desktop-close-requested';
 export const DESKTOP_CLOSE_REQUEST_DOM_EVENT = 'wb:desktop-close-requested';
 export const DESKTOP_SHUTDOWN_REMINDER_EVENT = 'desktop-shutdown-reminder';
 export const DESKTOP_SHUTDOWN_REMINDER_DOM_EVENT = 'wb:desktop-shutdown-reminder';
+export const DESKTOP_PAIRING_CHANGED_EVENT = 'wb://pairing-changed';
 
 const resolveInvoke = (fn?: TauriInvokeFn) =>
   fn ?? (isTauriDesktop() ? window.__TAURI__?.core?.invoke : undefined);

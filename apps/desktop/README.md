@@ -21,6 +21,7 @@
 
 - 不打包也不启动本地 API/SQLite sidecar，直接连接已部署的 0.4.0 云服务（Docker Compose 或源码服务）。
 - **凭据与模型密钥**：配对令牌通过 Rust `keyring`（`windows-native`）写入 **Windows 凭据管理器**（服务名 `com.personalworkbench.desktop.pairing`，账户 `cloud-thin-pairing`），读写清理由 `save_pairing_token` / `load_pairing_token` / `clear_pairing_token` 提供且仅限桌面窗口来源调用。模型密钥不在轻客户端保管，由连接端本地 Agent 环境或云端外部 worker 侧各自持有。
+- **配对来源权限与同步**：主窗导航到配对云端 origin 前，Rust 依据 `desktop-prefs.json` 的 `pairedServerUrl` 与凭据库 v1 绑定令牌校验精确 `scheme://host[:port]` origin，只为 `main` 窗口动态注册 `allow-cloud-thin-remote`（仅 `send_desktop_notification` / `send_shutdown_reminder` / `set_widget_visible` / `set_close_behavior` / `confirm_desktop_close` 与事件监听/取消监听，remote 模式不含通配符），不向 `widget` 或未绑定来源放权；命令执行前还会校验调用窗口来源。更换地址或解除配对时对旧 origin 追加同范围 `deny-cloud-thin-remote` 拒绝能力（Tauri 2.13 无移除能力 API，拒绝项优先于允许项），保存/清除失败会回滚凭据与偏好；重新配对曾被撤销的同一 origin 会安全重启进程重建 ACL。启动时按持久化配对恢复权限并导航主窗；配对变更通过 `wb://pairing-changed` 通知悬浮窗重新读取凭据库并刷新连接状态。
 - **断网离线缓存与 FIFO 队列**：前端 `apps/web/src/lib/offline/sync-queue.ts` 支持离线缓存与 `task.toggle_done`、`task.create`、`event.create`、`capture.create` 队列回放（携带 `idempotencyKey`、`baseVersion`、`expectedActorUserId`）；联网后按 FIFO 回放，遇 401 暂停待重新认证，遇 409/业务 4xx 标为 `needs_attention` 由人工核对，绝不把冲突谎报为已合并。
 
 ### 2. 纯单机离线版（`standalone-sidecar`）

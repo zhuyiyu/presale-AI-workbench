@@ -86,13 +86,18 @@ pub enum WidgetAction {
 }
 
 #[cfg(any(test, not(feature = "standalone-sidecar")))]
-pub fn cloud_widget_action(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudPairingBinding {
+    pub server_url: String,
+    pub token: String,
+}
+
+/// Parses and validates the v1 credential envelope bound to a paired cloud URL.
+#[cfg(any(test, not(feature = "standalone-sidecar")))]
+pub fn parse_cloud_pairing_binding(
     address: Option<&str>,
     raw: Option<&str>,
-    visible: bool,
-) -> WidgetAction {
-    // Match the v1 credential envelope in offline/sync-queue.ts. A saved URL alone
-    // cannot distinguish an active pairing from a failed preferences cleanup.
+) -> Option<CloudPairingBinding> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Binding {
@@ -100,17 +105,75 @@ pub fn cloud_widget_action(
         server_url: String,
         token: String,
     }
-    let Some(binding) = raw.and_then(|s| serde_json::from_str::<Binding>(s).ok()) else {
-        return WidgetAction::Pair;
-    };
+    let binding = raw.and_then(|s| serde_json::from_str::<Binding>(s).ok())?;
     let url = address.unwrap_or_default().trim().trim_end_matches('/');
     if binding.v != 1
         || binding.token.trim().is_empty()
         || binding.token.chars().any(char::is_control)
         || binding.server_url.trim().trim_end_matches('/') != url
-        || !url::Url::parse(url)
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
     {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(CloudPairingBinding {
+        server_url: url.to_string(),
+        token: binding.token,
+    })
+}
+
+/// Returns the canonical scheme://host[:port] origin used for runtime ACL matching.
+/// Non-loopback http origins are rejected to match the existing open_main_window boundary.
+#[cfg(any(test, not(feature = "standalone-sidecar")))]
+pub fn cloud_pairing_origin(server_url: &str) -> Result<String, String> {
+    let parsed =
+        url::Url::parse(server_url.trim()).map_err(|e| format!("Invalid server URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Unsupported server URL scheme: {}",
+            parsed.scheme()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "Server URL missing valid origin".to_string())?;
+    let is_loopback = matches!(host, "127.0.0.1" | "localhost");
+    if parsed.scheme() != "https" && !is_loopback {
+        return Err("Remote pairing requires https origin".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Server URL must not contain credentials".to_string());
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" {
+        return Err("Server URL missing valid origin".to_string());
+    }
+    Ok(origin)
+}
+
+#[cfg(any(test, not(feature = "standalone-sidecar")))]
+pub fn validate_cloud_pairing(
+    address: Option<&str>,
+    raw: Option<&str>,
+) -> Result<(CloudPairingBinding, String), String> {
+    let binding = parse_cloud_pairing_binding(address, raw)
+        .ok_or_else(|| "配对地址或绑定凭据无效".to_string())?;
+    let origin = cloud_pairing_origin(&binding.server_url)?;
+    Ok((binding, origin))
+}
+
+#[cfg(any(test, not(feature = "standalone-sidecar")))]
+pub fn cloud_widget_action(
+    address: Option<&str>,
+    raw: Option<&str>,
+    visible: bool,
+) -> WidgetAction {
+    // Match the v1 credential envelope in offline/sync-queue.ts. A saved URL alone
+    // cannot distinguish an active pairing from a failed preferences cleanup.
+    if validate_cloud_pairing(address, raw).is_err() {
         WidgetAction::Pair
     } else if visible {
         WidgetAction::Show
@@ -333,6 +396,95 @@ mod tests {
         let normalized = DesktopPrefsState::load_from_dir(&tmp.0).snapshot();
         assert!(!normalized.widget_visible);
         assert_eq!(normalized.close_behavior, "ask");
+    }
+
+    #[test]
+    fn cloud_pairing_validation_requires_exact_binding_and_safe_origin() {
+        let bound = r#"{"v":1,"serverUrl":"https://example.com/","token":"test"}"#;
+        let (binding, origin) =
+            validate_cloud_pairing(Some("https://example.com"), Some(bound)).unwrap();
+        assert_eq!(binding.server_url, "https://example.com");
+        assert_eq!(origin, "https://example.com");
+        assert!(validate_cloud_pairing(Some("https://other.example.com"), Some(bound)).is_err());
+        assert_eq!(
+            cloud_pairing_origin("https://example.com:443/path").unwrap(),
+            "https://example.com"
+        );
+        let http_remote = r#"{"v":1,"serverUrl":"http://example.com","token":"test"}"#;
+        assert!(validate_cloud_pairing(Some("http://example.com"), Some(http_remote)).is_err());
+        let loopback = r#"{"v":1,"serverUrl":"http://127.0.0.1:18098","token":"test"}"#;
+        assert_eq!(
+            validate_cloud_pairing(Some("http://127.0.0.1:18098/"), Some(loopback))
+                .unwrap()
+                .1,
+            "http://127.0.0.1:18098"
+        );
+        let localhost = r#"{"v":1,"serverUrl":"http://localhost:18098","token":"test"}"#;
+        assert_eq!(
+            validate_cloud_pairing(Some("http://localhost:18098"), Some(localhost))
+                .unwrap()
+                .1,
+            "http://localhost:18098"
+        );
+        let cred_url = r#"{"v":1,"serverUrl":"https://user@example.com","token":"test"}"#;
+        assert!(validate_cloud_pairing(Some("https://user@example.com"), Some(cred_url)).is_err());
+        assert_eq!(
+            cloud_pairing_origin("https://[::1]:18098/path").unwrap(),
+            "https://[::1]:18098"
+        );
+    }
+
+    #[test]
+    fn cloud_remote_acl_allow_and_deny_commands_match_exactly() {
+        fn commands_for(toml: &str, identifier: &str) -> Vec<String> {
+            let marker = format!("identifier = \"{identifier}\"");
+            let start = toml.find(&marker).expect("missing permission") + marker.len();
+            let rest = &toml[start..];
+            let commands_start =
+                rest.find("commands.").expect("missing commands") + "commands.".len();
+            let rest = &rest[commands_start..];
+            let rest = &rest[rest.find('=').expect("missing assignment") + 1..];
+            let open = rest.find('[').expect("missing command list");
+            let close = rest[open..].find(']').expect("unterminated command list") + open;
+            rest[open + 1..close]
+                .split(',')
+                .map(|s| s.trim().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+        let acl = include_str!("../permissions/desktop-commands.toml");
+        let allow = commands_for(acl, "allow-cloud-thin-remote");
+        let deny = commands_for(acl, "deny-cloud-thin-remote");
+        assert_eq!(allow, deny);
+        assert_eq!(
+            allow,
+            vec![
+                "send_desktop_notification",
+                "send_shutdown_reminder",
+                "set_widget_visible",
+                "set_close_behavior",
+                "confirm_desktop_close",
+            ]
+        );
+        for forbidden in [
+            "save_pairing_token",
+            "load_pairing_token",
+            "clear_pairing_token",
+            "open_main_window",
+            "pick_local_agent_program",
+            "clear_local_agent_program",
+            "restart_sidecar",
+        ] {
+            assert!(
+                !allow.iter().any(|c| c == forbidden),
+                "forbidden remote command: {forbidden}"
+            );
+        }
+        let source = include_str!("main.rs");
+        assert!(source.contains("const CLOUD_REMOTE_ALLOW_PERMISSIONS"));
+        assert!(source.contains("const CLOUD_REMOTE_DENY_PERMISSIONS"));
+        assert!(source.contains(".remote(origin.to_string())"));
+        assert!(!source.contains("http://127.0.0.1:*"));
     }
 
     #[test]
