@@ -362,8 +362,24 @@ export async function pickLocalAgentProgram(driverId: string, invokeFn?: TauriIn
 
 export const clearLocalAgentProgram = (driverId: string, invokeFn?: TauriInvokeFn) =>
   invokeVoid('clear_local_agent_program', { driverId }, '仅单机桌面版支持移除本机程序', '移除本机程序失败，请重试', invokeFn);
-export const savePairingToken = (serverUrl: string, token: string, invokeFn?: TauriInvokeFn) =>
-  invokeVoid('save_pairing_token', { serverUrl, token }, '系统凭据库通道不可用', '凭据库写入失败', invokeFn);
+export type PairingTokenSaveOutcome = { ok: true; restartRequired?: true } | { ok: false; error: string };
+
+export async function savePairingToken(
+  serverUrl: string,
+  token: string,
+  invokeFn?: TauriInvokeFn
+): Promise<PairingTokenSaveOutcome> {
+  const inv = getInvoke(invokeFn);
+  if (typeof inv !== 'function') return { ok: false, error: '系统凭据库通道不可用' };
+  try {
+    const restartRequired = await inv<unknown>('save_pairing_token', { serverUrl, token });
+    return restartRequired === true ? { ok: true, restartRequired: true } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: errText(err, '凭据库写入失败') };
+  }
+}
+export const restartPairingSession = (invokeFn?: TauriInvokeFn) =>
+  invokeVoid('restart_for_pairing', undefined, '系统重启通道不可用', '重启失败', invokeFn);
 export const clearPairingToken = (invokeFn?: TauriInvokeFn) =>
   invokeVoid('clear_pairing_token', undefined, '系统凭据库通道不可用', '凭据库清除失败', invokeFn);
 

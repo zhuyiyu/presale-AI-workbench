@@ -497,12 +497,36 @@ fn rollback_error(primary: String, prefs: Result<(), String>, cred: Result<(), S
 fn restart_cloud_app(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        let env = app.env();
+        let path = tauri::process::current_binary(&env)
+            .map_err(|e| format!("获取程序路径失败，未重启: {e}"))?;
+        let args: Vec<std::ffi::OsString> = env.args_os.iter().skip(1).cloned().collect();
+        // Release the single-instance mutex before spawning so the child can acquire it.
         if let Some(state) = app.try_state::<SingleInstanceState>() {
             if let Ok(mut guard) = state.0.lock() {
                 guard.take();
             }
         }
-        tauri::process::restart(&app.env());
+        match std::process::Command::new(&path).args(&args).spawn() {
+            Ok(_) => {
+                app.exit(0);
+                Ok(())
+            }
+            Err(e) => {
+                let reacquired = acquire_single_instance_or_wake();
+                let restored = reacquired.is_some();
+                if let (Some(g), Some(state)) = (reacquired, app.try_state::<SingleInstanceState>()) {
+                    if let Ok(mut guard) = state.0.lock() {
+                        *guard = Some(g);
+                    }
+                }
+                if restored {
+                    Err(format!("重启启动新进程失败，当前实例继续运行: {e}"))
+                } else {
+                    Err(format!("重启启动新进程失败且单实例锁未能恢复: {e}"))
+                }
+            }
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -512,39 +536,119 @@ fn restart_cloud_app(app: &AppHandle) -> Result<(), String> {
 }
 
 #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
-fn restore_cloud_pairing_on_startup(app: &AppHandle) {
-    let Some(prefs_state) = app.try_state::<DesktopPrefsState>() else {
-        return;
-    };
-    let prefs = prefs_state.snapshot();
-    let Some(paired_url) = prefs.paired_server_url.as_deref() else {
-        return;
-    };
-    let raw = match read_pairing_raw() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("[workbench-desktop] cloud pairing read failed on startup: {e}");
-            return;
-        }
-    };
-    let (binding, origin) =
-        match desktop_prefs::validate_cloud_pairing(Some(paired_url), raw.as_deref()) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[workbench-desktop] cloud pairing invalid on startup: {e}");
-                return;
+#[derive(Debug, PartialEq, Eq)]
+enum CloudStartupPlan {
+    Unpaired,
+    Restore { server_url: String, origin: String },
+    Reset { reason: String },
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn plan_cloud_startup_restore(
+    paired_url: Option<&str>,
+    cred_read: &Result<Option<String>, String>,
+) -> CloudStartupPlan {
+    if paired_url.is_none() {
+        return CloudStartupPlan::Unpaired;
+    }
+    match cred_read {
+        Ok(raw) => match desktop_prefs::validate_cloud_pairing(paired_url, raw.as_deref()) {
+            Ok((binding, origin)) => CloudStartupPlan::Restore {
+                server_url: binding.server_url,
+                origin,
+            },
+            Err(e) => CloudStartupPlan::Reset {
+                reason: format!("启动配对校验失败: {e}"),
+            },
+        },
+        Err(e) => CloudStartupPlan::Reset {
+            reason: format!("启动凭据读取失败: {e}"),
+        },
+    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn run_cloud_startup_restore<G, N, R>(
+    plan: CloudStartupPlan,
+    mut grant: G,
+    mut navigate: N,
+    mut reset: R,
+) -> Result<(), String>
+where
+    G: FnMut(&str, &str) -> Result<(), String>,
+    N: FnMut(&str) -> Result<(), String>,
+    R: FnMut(&str) -> Result<(), String>,
+{
+    match plan {
+        CloudStartupPlan::Unpaired => Ok(()),
+        CloudStartupPlan::Reset { reason } => reset(&reason),
+        CloudStartupPlan::Restore {
+            server_url,
+            origin,
+        } => {
+            let attempt = grant(&server_url, &origin).and_then(|_| navigate(&origin));
+            match attempt {
+                Ok(()) => Ok(()),
+                Err(e) => reset(&format!("启动恢复未完成: {e}")),
             }
-        };
-    if let Err(e) = ensure_cloud_origin_capability(app, &origin) {
-        eprintln!("[workbench-desktop] cloud capability restore failed: {e}");
-        return;
+        }
     }
-    set_paired_cloud_origin(app, Some(origin.clone()));
-    let target = Url::parse(&format!("{}/", binding.server_url.trim_end_matches('/')))
-        .unwrap_or_else(|_| Url::parse(&format!("{origin}/")).expect("valid cloud origin URL"));
-    if let Err(e) = navigate_main_to_url(app, &target) {
-        eprintln!("[workbench-desktop] cloud main navigation failed on startup: {e}");
-    }
+}
+
+#[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+fn restore_cloud_pairing_on_startup(app: &AppHandle) -> Result<(), String> {
+    let prefs_state = app
+        .try_state::<DesktopPrefsState>()
+        .ok_or("桌面偏好状态未初始化")?;
+    let prefs = prefs_state.snapshot();
+    let plan = plan_cloud_startup_restore(prefs.paired_server_url.as_deref(), &read_pairing_raw());
+    run_cloud_startup_restore(
+        plan,
+        |_, origin| {
+            if !ensure_cloud_origin_capability(app, origin)? {
+                return Err("配对来源权限已被拒绝，无法在当前进程恢复".to_string());
+            }
+            set_paired_cloud_origin(app, Some(origin.to_string()));
+            Ok(())
+        },
+        |origin| navigate_main_to_origin(app, origin),
+        |reason| {
+            eprintln!("[workbench-desktop] cloud startup pairing recovery reset: {reason}");
+            // Revoke any capability granted during this attempt before returning to shell.
+            let origin = prefs
+                .paired_server_url
+                .as_deref()
+                .and_then(|u| desktop_prefs::cloud_pairing_origin(u).ok());
+            let mut errors: Vec<String> = Vec::new();
+            if let Some(o) = origin.as_deref() {
+                if let Err(e) = revoke_cloud_origin_capability(app, o) {
+                    errors.push(format!("撤销恢复来源权限失败: {e}"));
+                }
+            }
+            set_paired_cloud_origin(app, None);
+            if let Err(e) = restore_prefs_url(app, None) {
+                errors.push(format!("清空配对偏好失败: {e}"));
+            }
+            if let Err(e) = delete_pairing_raw() {
+                errors.push(format!("清理配对凭据失败: {e}"));
+            }
+            if let Some(shell_url) = main_shell_url(app) {
+                if let Err(e) = navigate_main_to_url(app, &shell_url) {
+                    errors.push(format!("主窗返回配对引导失败: {e}"));
+                }
+            }
+            apply_widget_window_visibility(app, prefs.widget_visible);
+            emit_widget_pairing_changed(app);
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "启动配对恢复失败（{reason}），且一致性清理未完成：{}",
+                    errors.join("；")
+                ))
+            }
+        },
+    )
 }
 
 #[cfg(feature = "standalone-sidecar")]
@@ -955,7 +1059,7 @@ fn persisted_cloud_origin(address: Option<&str>, raw: Option<&str>) -> Option<St
 }
 
 #[tauri::command]
-fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) -> Result<(), String> {
+fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) -> Result<bool, String> {
     #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
     {
         let app = window.app_handle().clone();
@@ -983,14 +1087,10 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
             }
         };
         if is_cloud_origin_revoked(&app, &target_origin) {
-            return match restart_cloud_app(&app) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let rb_prefs = restore_prefs_url(&app, previous_url);
-                    let rb_cred = restore_pairing_raw(&previous_raw);
-                    Err(rollback_error(e, rb_prefs, rb_cred))
-                }
-            };
+            // Keyring and prefs are persisted, but this origin stays denied in the current
+            // process and navigation/capabilities stay unchanged. The frontend persists
+            // localStorage address + pairing version first, then calls restart_for_pairing.
+            return Ok(true);
         }
         if let Err(e) = ensure_cloud_origin_capability(&app, &target_origin) {
             let rb_prefs = restore_prefs_url(&app, previous_url);
@@ -1018,10 +1118,29 @@ fn save_pairing_token(window: WebviewWindow, server_url: String, token: String) 
                 eprintln!("[workbench-desktop] failed to navigate main after pairing: {e}");
             }
         }
-        Ok(())
+        Ok(false)
     }
     #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
     { let _ = (window, server_url, token); Err("仅云端轻壳模式支持配对凭据库".to_string()) }
+}
+
+#[tauri::command]
+fn restart_for_pairing(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(all(feature = "cloud-thin", not(feature = "standalone-sidecar")))]
+    {
+        ensure_shell_caller(&window)?;
+        let app = window.app_handle().clone();
+        let prefs = app
+            .try_state::<DesktopPrefsState>()
+            .ok_or("桌面偏好状态未初始化")?
+            .snapshot();
+        let raw = read_pairing_raw()?;
+        desktop_prefs::validate_cloud_pairing(prefs.paired_server_url.as_deref(), raw.as_deref())
+            .map_err(|e| format!("配对凭据与地址未一致持久化，拒绝重启: {e}"))?;
+        restart_cloud_app(&app)
+    }
+    #[cfg(any(feature = "standalone-sidecar", not(feature = "cloud-thin")))]
+    { let _ = window; Err("仅云端轻壳模式支持配对重启".to_string()) }
 }
 
 #[tauri::command]
@@ -1537,7 +1656,7 @@ fn main() {
                         }
                     }
                 }
-                restore_cloud_pairing_on_startup(app.handle());
+                restore_cloud_pairing_on_startup(app.handle())?;
             }
 
             // 1. Standalone mode: boot embedded Node 22 Sidecar before showing windows
@@ -1711,6 +1830,7 @@ fn main() {
             pick_local_agent_program,
             clear_local_agent_program,
             save_pairing_token,
+            restart_for_pairing,
             load_pairing_token,
             clear_pairing_token,
             open_main_window,
@@ -1740,6 +1860,7 @@ fn main() {
 
 #[cfg(all(test, feature = "cloud-thin", not(feature = "standalone-sidecar")))]
 mod cloud_capability_tests {
+    use super::{plan_cloud_startup_restore, run_cloud_startup_restore, CloudStartupPlan};
     use std::collections::BTreeMap;
     use tauri::ipc::{CapabilityBuilder, Origin, RuntimeAuthority};
     use tauri::utils::acl::manifest::Manifest;
@@ -1799,5 +1920,116 @@ mod cloud_capability_tests {
         assert!(authority.resolve_access(cmd, "main", "main", &remote("https://cloud.example.com/today")).is_some());
         authority.add_capability(cap("deny-b", b, "deny-cloud-thin-remote")).unwrap();
         assert!(authority.resolve_access(cmd, "main", "main", &remote(b)).is_none());
+    }
+
+    #[test]
+    fn cloud_startup_restore_restores_valid_and_leaves_unpaired_untouched() {
+        run_cloud_startup_restore(
+            plan_cloud_startup_restore(None, &Ok(None)),
+            |_, _| unreachable!(),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        )
+        .expect("unpaired startup needs no recovery");
+
+        let raw = r#"{"v":1,"serverUrl":"https://example.com/","token":"test"}"#;
+        let plan = plan_cloud_startup_restore(Some("https://example.com"), &Ok(Some(raw.into())));
+        let (granted, navigated) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        run_cloud_startup_restore(
+            plan,
+            |url, origin| {
+                assert_eq!(url, "https://example.com");
+                assert_eq!(origin, "https://example.com");
+                granted.set(true);
+                Ok(())
+            },
+            |origin| {
+                assert_eq!(origin, "https://example.com");
+                navigated.set(true);
+                Ok(())
+            },
+            |_| unreachable!("healthy pairing must not reset"),
+        )
+        .expect("valid pairing restores");
+        assert!(granted.get() && navigated.get());
+    }
+
+    #[test]
+    fn cloud_startup_restore_failure_resets_or_aborts_half_pairing() {
+        let raw_a = r#"{"v":1,"serverUrl":"https://example.com","token":"wba_a"}"#;
+        let raw_b = r#"{"v":1,"serverUrl":"https://other.example.com","token":"wba_b"}"#;
+        let broken_inputs = [
+            Err("keyring locked".to_string()),
+            Ok(None),
+            Ok(Some("not-json".into())),
+            Ok(Some(raw_b.into())),
+        ];
+        for cred in broken_inputs {
+            let plan = plan_cloud_startup_restore(Some("https://example.com"), &cred);
+            assert!(matches!(plan, CloudStartupPlan::Reset { .. }));
+            let mut resets = 0;
+            run_cloud_startup_restore(plan, |_, _| unreachable!(), |_| unreachable!(), |reason| {
+                assert!(!reason.is_empty());
+                resets += 1;
+                Ok(())
+            })
+            .expect("clean reset reaches pairing guide");
+            assert_eq!(resets, 1);
+
+            let plan = plan_cloud_startup_restore(Some("https://example.com"), &cred);
+            let err = run_cloud_startup_restore(plan, |_, _| unreachable!(), |_| unreachable!(), |_| {
+                Err("清理配对凭据失败".to_string())
+            })
+            .expect_err("cleanup failure must abort startup instead of running half-paired");
+            assert!(err.contains("清理配对凭据失败"));
+        }
+
+        for fail_step in ["grant", "navigate"] {
+            let plan = plan_cloud_startup_restore(Some("https://example.com"), &Ok(Some(raw_a.into())));
+            assert!(matches!(plan, CloudStartupPlan::Restore { .. }));
+            let mut reset_reason = None;
+            run_cloud_startup_restore(
+                plan,
+                |_, _| if fail_step == "grant" { Err("capability denied".into()) } else { Ok(()) },
+                |_| if fail_step == "navigate" { Err("navigation failed".into()) } else { Ok(()) },
+                |reason| {
+                    reset_reason = Some(reason.to_string());
+                    Ok(())
+                },
+            )
+            .expect("grant/navigate failure resets cleanly to pairing guide");
+            assert!(reset_reason.unwrap().contains(if fail_step == "grant" { "capability denied" } else { "navigation failed" }));
+
+            let plan = plan_cloud_startup_restore(Some("https://example.com"), &Ok(Some(raw_a.into())));
+            assert!(run_cloud_startup_restore(
+                plan,
+                |_, _| if fail_step == "grant" { Err("capability denied".into()) } else { Ok(()) },
+                |_| if fail_step == "navigate" { Err("navigation failed".into()) } else { Ok(()) },
+                |_| Err("rollback prefs failed".into()),
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_deferred_restart_keeps_revoked_origin_denied_until_restart() {
+        // Simulate A -> unpair (A denied) -> re-pair A deferred: current process must not grant A
+        // until the new process builds a fresh authority after localStorage + version persisted.
+        let mut authority = test_authority();
+        let origin = "https://example.com";
+        authority.add_capability(cap("allow-a", origin, "allow-cloud-thin-remote")).unwrap();
+        authority.add_capability(cap("deny-a", origin, "deny-cloud-thin-remote")).unwrap();
+        let exact = remote("https://example.com/today");
+        for command in COMMANDS {
+            assert!(authority.resolve_access(command, "main", "main", &exact).is_none());
+        }
+        // Deferred save_pairing_token performs no grant and keeps deny in force; only a fresh
+        // process authority (post-restart startup restore) grants A cleanly again.
+        let mut fresh_authority = test_authority();
+        fresh_authority.add_capability(cap("allow-a-boot", origin, "allow-cloud-thin-remote")).unwrap();
+        assert!(fresh_authority.resolve_access("confirm_desktop_close", "main", "main", &exact).is_some());
+        assert!(fresh_authority.resolve_access("restart_for_pairing", "main", "main", &exact).is_none());
+        assert!(fresh_authority.resolve_access("save_pairing_token", "main", "main", &exact).is_none());
+        assert!(authority.resolve_access("confirm_desktop_close", "main", "main", &exact).is_none());
     }
 }

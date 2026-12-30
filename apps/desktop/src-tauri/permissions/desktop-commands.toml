@@ -8,6 +8,7 @@ commands.allow = [
   "pick_local_agent_program",
   "clear_local_agent_program",
   "save_pairing_token",
+  "restart_for_pairing",
   "load_pairing_token",
   "clear_pairing_token",
   "open_main_window",

@@ -2,6 +2,7 @@ import type { CalendarItem, TaskItem } from '../types';
 import {
   clearPairingToken as defaultClearPairingToken,
   loadPairingToken as defaultLoadPairingToken,
+  restartPairingSession as defaultRestartPairingSession,
   savePairingToken as defaultSavePairingToken,
 } from '../desktop';
 
@@ -294,9 +295,10 @@ export function quarantineLegacyUnownedRecords(): {
 }
 
 export interface PairingCredentialBackend {
-  savePairingToken: (serverUrl: string, token: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  savePairingToken: (serverUrl: string, token: string) => Promise<{ ok: true; restartRequired?: boolean } | { ok: false; error: string }>;
   loadPairingToken: () => Promise<{ ok: true; token: string | null } | { ok: false; error: string }>;
   clearPairingToken: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  restartPairingSession?: () => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void; }
 export interface WidgetConnectionStorageOptions { useCredentialStore?: boolean; credentialStore?: PairingCredentialBackend; storage?: StorageLike; shouldCommit?: () => boolean; }
@@ -305,6 +307,7 @@ const DEFAULT_CRED_BACKEND: PairingCredentialBackend = {
   savePairingToken: (u, t) => defaultSavePairingToken(u, t),
   loadPairingToken: () => defaultLoadPairingToken(),
   clearPairingToken: () => defaultClearPairingToken(),
+  restartPairingSession: () => defaultRestartPairingSession(),
 };
 
 const normalizeUrl = (u: string) => u.trim().replace(/\/+$/, '');
@@ -363,6 +366,13 @@ function saveWidgetConnectionTo(cfg: WidgetConnectionConfig, storage: StorageLik
   return { ok: true, version: bumped.version };
 }
 
+function restoreLocalConnectionSnapshot(storage: StorageLike, prevRaw: string | null, prevVersion: string | null): boolean {
+  let ok = true;
+  try { if (prevRaw === null) storage.removeItem(CONN_KEY); else storage.setItem(CONN_KEY, prevRaw); } catch { ok = false; }
+  try { if (prevVersion === null) storage.removeItem(WIDGET_PAIRING_VERSION_KEY); else storage.setItem(WIDGET_PAIRING_VERSION_KEY, prevVersion); } catch { ok = false; }
+  return ok;
+}
+
 export function loadWidgetConnection(): WidgetConnectionConfig { return readStoredConnectionFrom(localStorage); }
 
 function cleanupLegacyToken(
@@ -419,8 +429,10 @@ export async function saveWidgetConnectionAsync(
   if (!options?.useCredentialStore) return saveWidgetConnectionTo(cfg, storage);
   const backend = options.credentialStore ?? DEFAULT_CRED_BACKEND;
   let prevRaw: string | null = null;
+  let prevVersionRaw: string | null = null;
   try {
     prevRaw = storage.getItem(CONN_KEY);
+    prevVersionRaw = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
   } catch {
     return { ok: false, version: '', error: '连接配置读取失败' };
   }
@@ -432,17 +444,31 @@ export async function saveWidgetConnectionAsync(
   const token = cfg.token.trim();
   const credRes = token ? await backend.savePairingToken(serverUrl, encodeBoundToken(serverUrl, token)) : await backend.clearPairingToken();
   if (!credRes.ok) return { ok: false, version: '', error: credRes.error };
+  const rollbackToPrevious = async (primaryError: string, localAlreadyRolledBack: boolean) => {
+    const localRestored = localAlreadyRolledBack || restoreLocalConnectionSnapshot(storage, prevRaw, prevVersionRaw);
+    const prevBound = prevCred.token ? parseBoundToken(prevCred.token) : null;
+    const restoreUrl = prevBound ? prevBound.serverUrl : prevUrl;
+    const restoreRes = prevCred.token
+      ? await backend.savePairingToken(restoreUrl, encodeBoundToken(restoreUrl, prevBound ? prevBound.token : prevCred.token))
+      : await backend.clearPairingToken();
+    if (!restoreRes.ok || !localRestored) {
+      return { ok: false, version: '', pairingUnavailable: true, error: '配对不可用，请重新配对' };
+    }
+    return { ok: false, version: '', error: primaryError };
+  };
   const localRes = saveWidgetConnectionTo({ serverUrl, token: '' }, storage, true);
-  if (localRes.ok) return { ok: true, version: localRes.version };
-  const prevBound = prevCred.token ? parseBoundToken(prevCred.token) : null;
-  const restoreUrl = prevBound ? prevBound.serverUrl : prevUrl;
-  const restoreRes = prevCred.token
-    ? await backend.savePairingToken(restoreUrl, encodeBoundToken(restoreUrl, prevBound ? prevBound.token : prevCred.token))
-    : await backend.clearPairingToken();
-  if (!restoreRes.ok || !localRes.localRolledBack) {
-    return { ok: false, version: '', pairingUnavailable: true, error: '配对不可用，请重新配对' };
+  if (!localRes.ok) {
+    return rollbackToPrevious(localRes.error || '连接配置保存失败，请重试', Boolean(localRes.localRolledBack));
   }
-  return { ok: false, version: '', error: localRes.error || '连接配置保存失败，请重试' };
+  if ('restartRequired' in credRes && credRes.restartRequired === true) {
+    // Deferred restart: localStorage address and pairing version are already persisted above.
+    const restartRes = backend.restartPairingSession
+      ? await backend.restartPairingSession()
+      : { ok: false as const, error: '重启通道不可用' };
+    if (restartRes.ok) return { ok: true, version: localRes.version };
+    return rollbackToPrevious(`${restartRes.error || '重启失败'}（已恢复原配对）`, false);
+  }
+  return { ok: true, version: localRes.version };
 }
 
 export async function saveWidgetConnectionLocked(

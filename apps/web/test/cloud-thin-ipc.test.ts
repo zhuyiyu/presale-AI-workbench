@@ -34,9 +34,28 @@ test('cloud-thin pairing change event syncs widget and keeps remote ACL minimal/
     assert.ok(allow.includes(`"${command}"`), `allow missing ${command}`);
     assert.ok(deny.includes(`"${command}"`), `deny missing ${command}`);
   }
-  for (const forbidden of ['save_pairing_token', 'load_pairing_token', 'clear_pairing_token', 'open_main_window', 'pick_local_agent_program', 'clear_local_agent_program', 'restart_sidecar']) {
+  for (const forbidden of ['save_pairing_token', 'load_pairing_token', 'clear_pairing_token', 'restart_for_pairing', 'open_main_window', 'pick_local_agent_program', 'clear_local_agent_program', 'restart_sidecar']) {
     assert.ok(!allow.includes(`"${forbidden}"`), `remote capability must not allow ${forbidden}`);
+    assert.ok(!deny.includes(`"${forbidden}"`), `remote deny capability must not list ${forbidden}`);
   }
+  assert.ok(block('allow-desktop-commands').includes('"restart_for_pairing"'), 'local shell permission must allow restart_for_pairing');
+
+  const saveRust = rust.slice(rust.indexOf('fn save_pairing_token'), rust.indexOf('fn load_pairing_token'));
+  const deferred = saveRust.slice(saveRust.indexOf('if is_cloud_origin_revoked(&app, &target_origin)'), saveRust.indexOf('if let Err(e) = ensure_cloud_origin_capability'));
+  assert.ok(deferred.includes('return Ok(true);'), 'revoked origin must defer restart with Ok(true)');
+  assert.ok(!deferred.includes('restart_cloud_app'), 'save_pairing_token must not restart before frontend persists');
+  const restartFn = rust.slice(rust.indexOf('fn restart_for_pairing'), rust.indexOf('fn load_pairing_token'));
+  for (const token of ['ensure_shell_caller(&window)?', 'validate_cloud_pairing', 'restart_cloud_app(&app)']) {
+    assert.ok(restartFn.includes(token), `restart_for_pairing missing ${token}`);
+  }
+  assert.ok(rust.includes('restore_cloud_pairing_on_startup(app.handle())?;'), 'startup restore failure must propagate');
+  assert.ok(rust.includes('restart_for_pairing,'), 'restart_for_pairing must be registered in invoke_handler');
+
+  const queue = read('apps/web/src/lib/offline/sync-queue.ts');
+  const saveAsync = queue.slice(queue.indexOf('export async function saveWidgetConnectionAsync('), queue.indexOf('export async function saveWidgetConnectionLocked('));
+  const writeAt = saveAsync.indexOf("saveWidgetConnectionTo({ serverUrl, token: '' }, storage, true)");
+  const restartAt = saveAsync.indexOf('backend.restartPairingSession()');
+  assert.ok(writeAt > 0 && restartAt > writeAt, 'localStorage address and pairing version must persist before restart');
 });
 
 test('cloud-thin EOD reminder remains single-owner and never steals focus', () => {

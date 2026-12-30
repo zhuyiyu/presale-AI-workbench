@@ -470,6 +470,7 @@ mod tests {
             "save_pairing_token",
             "load_pairing_token",
             "clear_pairing_token",
+            "restart_for_pairing",
             "open_main_window",
             "pick_local_agent_program",
             "clear_local_agent_program",

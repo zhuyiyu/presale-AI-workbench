@@ -6,6 +6,7 @@ import {
   loadPairingToken,
   pickLocalAgentProgram,
   resolveDesktopModeInfo,
+  restartPairingSession,
   runLocalAgentProgramAction,
   savePairingToken,
 } from '../src/lib/desktop';
@@ -266,6 +267,295 @@ test('bound credential with mismatched serverUrl returns conflict', async () => 
   assert.equal(res.serverUrl, '');
   assert.equal(res.token, '');
   assert.equal(res.error, '配对信息不一致，请重新配对');
+});
+
+test('savePairingToken surfaces restartRequired and restartPairingSession invokes restart_for_pairing', async () => {
+  assert.deepEqual(await savePairingToken('https://a.example.com', 'wba_t', async () => true), { ok: true, restartRequired: true });
+  assert.deepEqual(await savePairingToken('https://a.example.com', 'wba_t', async () => false), { ok: true });
+  assert.deepEqual(await restartPairingSession(async (cmd, args) => {
+    assert.equal(cmd, 'restart_for_pairing');
+    assert.equal(args, undefined);
+    return null;
+  }), { ok: true });
+  assert.equal((await restartPairingSession(async () => { throw new Error('spawn denied'); })).ok, false);
+});
+
+interface RestartSnapshot {
+  localUrl: unknown;
+  version: string | null;
+  revoked: string[];
+  granted: string[];
+}
+
+function cloudShellSim(storage: ReturnType<typeof memStorage>) {
+  let keyring: string | null = null;
+  let prefsUrl: string | null = null;
+  let trustedOrigin: string | null = null;
+  let granted = new Set<string>();
+  let revoked = new Set<string>();
+  const restartSnapshots: RestartSnapshot[] = [];
+  const sim = {
+    backend: null as unknown as PairingCredentialBackend,
+    restartSnapshots,
+    failRestart: null as string | null,
+    keyringReadError: null as string | null,
+    bootCount: 0,
+    get keyring() { return keyring; },
+    get prefsUrl() { return prefsUrl; },
+    get trustedOrigin() { return trustedOrigin; },
+    get granted() { return granted; },
+    get revoked() { return revoked; },
+    setPersisted(prefs: string | null, raw: string | null) { prefsUrl = prefs; keyring = raw; },
+    simulateStartupRestore() { boot(); },
+  };
+  const originOf = (u: string) => new URL(u).origin;
+  const revoke = (origin: string) => { granted.delete(origin); revoked.add(origin); };
+  const grant = (origin: string) => {
+    if (revoked.has(origin)) return false;
+    granted.add(origin);
+    return true;
+  };
+  const boot = () => {
+    sim.bootCount += 1;
+    granted = new Set();
+    revoked = new Set();
+    trustedOrigin = null;
+    if (prefsUrl !== null) {
+      let valid = false;
+      if (!sim.keyringReadError) {
+        try {
+          const bound = keyring ? JSON.parse(keyring) : null;
+          valid = Boolean(bound && bound.v === 1 && bound.serverUrl === prefsUrl && bound.token);
+        } catch { valid = false; }
+      }
+      if (!valid) {
+        // Startup failure reset: deny origin, clear prefs + keyring, clear trusted origin, shell guide.
+        revoke(originOf(prefsUrl));
+        prefsUrl = null;
+        keyring = null;
+        trustedOrigin = null;
+        return;
+      }
+      const origin = originOf(prefsUrl);
+      if (grant(origin)) trustedOrigin = origin;
+    }
+  };
+  sim.backend = {
+    async savePairingToken(u, t) {
+      keyring = t;
+      prefsUrl = u;
+      const targetOrigin = originOf(u);
+      if (revoked.has(targetOrigin)) return { ok: true, restartRequired: true };
+      if (!grant(targetOrigin)) return { ok: false, error: 'grant failed' };
+      if (trustedOrigin && trustedOrigin !== targetOrigin) revoke(trustedOrigin);
+      trustedOrigin = targetOrigin;
+      return { ok: true };
+    },
+    async loadPairingToken() {
+      if (sim.keyringReadError) return { ok: false, error: sim.keyringReadError };
+      return { ok: true, token: keyring };
+    },
+    async clearPairingToken() {
+      const prev = trustedOrigin;
+      keyring = null;
+      prefsUrl = null;
+      if (prev) revoke(prev);
+      trustedOrigin = null;
+      return { ok: true };
+    },
+    async restartPairingSession() {
+      restartSnapshots.push({
+        localUrl: connEntry(storage)?.serverUrl ?? null,
+        version: storage.getItem(WIDGET_PAIRING_VERSION_KEY),
+        revoked: [...revoked],
+        granted: [...granted],
+      });
+      if (sim.failRestart) return { ok: false, error: sim.failRestart };
+      boot();
+      return { ok: true };
+    },
+  };
+  return sim;
+}
+
+test('A→解绑→A defers restart until localStorage address and version persist, keeping A denied before restart', async () => {
+  const A = 'https://a.example.com';
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+  assert.equal(sim.restartSnapshots.length, 0);
+
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: '', token: '' }, opts)).ok, true);
+  assert.ok(sim.revoked.has(A));
+  assert.equal(sim.granted.has(A), false);
+  assert.equal(sim.trustedOrigin, null);
+  assert.equal(sim.restartSnapshots.length, 0);
+
+  const versionBefore = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+  const rePair = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, opts);
+  assert.equal(rePair.ok, true, rePair.error);
+  assert.equal(sim.restartSnapshots.length, 1, 'exactly one deferred restart');
+  const snap = sim.restartSnapshots[0]!;
+  assert.equal(snap.localUrl, A, 'localStorage serverUrl must be persisted before restart');
+  assert.ok(snap.version && snap.version !== versionBefore, 'pairing version must be bumped before restart');
+  assert.ok(snap.revoked.includes(A) && !snap.granted.includes(A), 'A stays revoked/denied in old process before restart');
+  assert.equal(sim.bootCount, 1);
+  assert.equal(sim.trustedOrigin, A);
+  assert.ok(sim.granted.has(A) && !sim.revoked.has(A));
+  assert.equal(sim.keyring !== null && JSON.parse(sim.keyring).serverUrl, A);
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: sim.backend, storage });
+  assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token, conflict: loaded.conflict, error: loaded.error }, { serverUrl: A, token: 'wba_a2', conflict: undefined, error: undefined });
+  for (const value of storage.data.values()) assert.equal(value.includes('wba_a2'), false);
+});
+
+test('A→B→A keeps B runtime untouched until restart, then grants only A after restart', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts)).ok, true);
+  assert.equal((await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, opts)).ok, true);
+  assert.equal(sim.restartSnapshots.length, 0);
+  assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+  assert.equal(sim.trustedOrigin, B);
+
+  const versionBefore = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+  const backToA = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, opts);
+  assert.equal(backToA.ok, true, backToA.error);
+  assert.equal(sim.restartSnapshots.length, 1);
+  const snap = sim.restartSnapshots[0]!;
+  assert.equal(snap.localUrl, A);
+  assert.ok(snap.version && snap.version !== versionBefore);
+  assert.ok(snap.revoked.includes(A) && !snap.granted.includes(A), 'revoked A never re-granted in current process');
+  assert.ok(snap.granted.includes(B), 'previous active origin B is not disturbed before restart');
+  assert.ok(sim.granted.has(A) && !sim.granted.has(B) && !sim.revoked.has(B), 'fresh boot grants only current pairing A');
+  assert.equal(sim.trustedOrigin, A);
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: sim.backend, storage });
+  assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token, conflict: loaded.conflict }, { serverUrl: A, token: 'wba_a2', conflict: undefined });
+});
+
+test('deferred restart failure rolls back localStorage version/address and keyring/prefs to previous pairing', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+
+  // A→解绑→A restart failure restores unpaired state (keyring/prefs cleared, exact localStorage snapshot).
+  {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts);
+    await saveWidgetConnectionAsync({ serverUrl: '', token: '' }, opts);
+    const prevVersion = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+    sim.failRestart = '重启启动新进程失败';
+    const failed = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, opts);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.pairingUnavailable, undefined);
+    assert.ok(failed.error?.includes('重启启动新进程失败') && failed.error?.includes('已恢复原配对'), failed.error);
+    assert.equal(sim.keyring, null);
+    assert.equal(sim.prefsUrl, null);
+    assert.equal(storage.getItem(WIDGET_PAIRING_VERSION_KEY), prevVersion);
+    assert.deepEqual(connEntry(storage), { serverUrl: '' });
+    assert.ok(sim.revoked.has(A) && !sim.granted.has(A));
+    const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: sim.backend, storage });
+    assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token, conflict: loaded.conflict }, { serverUrl: '', token: '', conflict: undefined });
+  }
+
+  // A→B→A restart failure restores B in localStorage, version, keyring, prefs, and runtime capability.
+  {
+    const storage = memStorage();
+    const sim = cloudShellSim(storage);
+    const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+    await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts);
+    await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, opts);
+    const prevVersion = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+    sim.failRestart = '重启启动新进程失败';
+    const failed = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, opts);
+    assert.equal(failed.ok, false);
+    assert.ok(failed.error?.includes('已恢复原配对'));
+    assert.equal(storage.getItem(WIDGET_PAIRING_VERSION_KEY), prevVersion);
+    assert.equal(sim.prefsUrl, B);
+    assert.equal(sim.trustedOrigin, B);
+    assert.ok(sim.granted.has(B) && sim.revoked.has(A) && !sim.granted.has(A));
+    assert.equal(sim.bootCount, 0);
+    const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: sim.backend, storage });
+    assert.deepEqual({ serverUrl: loaded.serverUrl, token: loaded.token, conflict: loaded.conflict }, { serverUrl: B, token: 'wba_b1', conflict: undefined });
+
+    // Rollback failure surfaces explicit pairingUnavailable instead of silent half-state.
+    const failRollback: PairingCredentialBackend = {
+      ...sim.backend,
+      async savePairingToken(u, t) {
+        if (u === B) return { ok: false, error: '凭据恢复失败' };
+        return sim.backend.savePairingToken(u, t);
+      },
+    };
+    sim.failRestart = '重启启动新进程失败';
+    const broken = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, { ...opts, credentialStore: failRollback });
+    assert.equal(broken.ok, false);
+    assert.equal(broken.pairingUnavailable, true);
+  }
+});
+
+test('deferred restart requires restartPairingSession bridge and handles localStorage failure before restart', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts);
+  await saveWidgetConnectionAsync({ serverUrl: B, token: 'wba_b1' }, opts);
+  const { restartPairingSession: _omit, ...withoutBridge } = sim.backend;
+  const noBridge = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a2' }, { ...opts, credentialStore: withoutBridge });
+  assert.equal(noBridge.ok, false);
+  assert.equal(sim.restartSnapshots.length, 0, 'never restarts without persisting bridge');
+  assert.equal(sim.prefsUrl, B, 'credential store rolled back to B when restart bridge missing');
+  const loaded = await loadWidgetConnectionAsync({ useCredentialStore: true, credentialStore: sim.backend, storage });
+  assert.equal(loaded.serverUrl, B);
+
+  // LocalStorage write failure before restart: never calls restart and restores credentials.
+  const failLocal = failSetStorage(storage, (k) => k !== WIDGET_PAIRING_VERSION_KEY);
+  const writeFailed = await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a3' }, { ...opts, storage: failLocal });
+  assert.equal(writeFailed.ok, false);
+  assert.equal(sim.restartSnapshots.length, 0, 'never restarts when localStorage persistence failed');
+  assert.equal(sim.prefsUrl, B);
+});
+
+test('startup restore failure resets to consistent unpaired guide state with clean keyring and prefs', async () => {
+  const A = 'https://a.example.com';
+  const B = 'https://b.example.com';
+  const storage = memStorage();
+  const sim = cloudShellSim(storage);
+  const opts = { useCredentialStore: true, credentialStore: sim.backend, storage };
+  await saveWidgetConnectionAsync({ serverUrl: A, token: 'wba_a1' }, opts);
+  const staleVersion = storage.getItem(WIDGET_PAIRING_VERSION_KEY);
+
+  const brokenCases: Array<{ name: string; keyring: string | null; error?: string }> = [
+    { name: 'missing keyring entry', keyring: null },
+    { name: 'keyring read error', keyring: null, error: 'keyring locked' },
+    { name: 'mismatched binding', keyring: JSON.stringify({ v: 1, serverUrl: B, token: 'wba_b1' }) },
+    { name: 'malformed credential', keyring: 'not-json' },
+  ];
+  for (const broken of brokenCases) {
+    storage.setItem(WIDGET_PAIRING_VERSION_KEY, staleVersion ?? 'pv_old');
+    sim.bootCount = 0;
+    sim.keyringReadError = broken.error ?? null;
+    sim.setPersisted(A, broken.keyring);
+    sim.simulateStartupRestore();
+    assert.equal(sim.prefsUrl, null, `${broken.name}: prefs cleared`);
+    assert.equal(sim.keyring, null, `${broken.name}: keyring cleared`);
+    assert.equal(sim.trustedOrigin, null, `${broken.name}: trusted origin cleared`);
+    assert.equal(sim.granted.has(A), false, `${broken.name}: no restored grant`);
+    assert.ok(sim.revoked.has(A), `${broken.name}: broken origin denied for session`);
+    // Main is back on shell; stale localStorage URL must evaluate as unpaired guide, never connected/conflict.
+    sim.keyringReadError = null;
+    const loaded = await loadWidgetConnectionAsync(opts);
+    assert.equal(loaded.token, '', `${broken.name}: no token`);
+    assert.equal(loaded.conflict, undefined, `${broken.name}: no stale mismatch conflict`);
+    const pairingRequired = !loaded.serverUrl || !loaded.token || Boolean(loaded.conflict);
+    assert.equal(pairingRequired, true, `${broken.name}: App enters pairing guide`);
+  }
+  sim.keyringReadError = null;
 });
 
 test('normal bound save and reload returns exact serverUrl and token', async () => {
