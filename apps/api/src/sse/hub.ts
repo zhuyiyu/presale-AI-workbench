@@ -8,6 +8,8 @@ export interface SseMutationEvent {
   projectId?: string | null;
   actorId: string;
   timestamp: string;
+  settingKey?: string;
+  updatedAt?: string;
 }
 
 export interface SsePatrolEvent {
@@ -75,6 +77,14 @@ export interface SseAiJobCancelledEvent {
   timestamp: string;
 }
 
+export interface SseAiChannelStatusEvent {
+  type: 'ai.channel_status';
+  source: 'local' | 'remote';
+  online: boolean;
+  reason: string;
+  timestamp: string;
+}
+
 export type SseEvent =
   | SseMutationEvent
   | SsePatrolEvent
@@ -82,7 +92,8 @@ export type SseEvent =
   | SseAiJobProgressEvent
   | SseAiJobDoneEvent
   | SseAiJobFailedEvent
-  | SseAiJobCancelledEvent;
+  | SseAiJobCancelledEvent
+  | SseAiChannelStatusEvent;
 
 export type SseListener = (event: SseEvent) => void;
 
@@ -92,6 +103,23 @@ export type SseListener = (event: SseEvent) => void;
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type SseSubscribeListener = (event: any) => void;
+
+/**
+ * Enriches settings mutations with their explicit settingKey (derived from the canonical
+ * `${userId}:${settingKey}` entityId) so all SSE clients can classify AI-setting refreshes
+ * without leaking or guessing payload contents.
+ */
+function normalizeSseBroadcastEvent(event: SseEvent): SseEvent {
+  if (event.type !== 'mutation' || event.settingKey !== undefined) return event;
+  if (event.actionName !== 'user.settings.update') return event;
+  const separator = event.entityId.indexOf(':');
+  if (separator <= 0 || separator >= event.entityId.length - 1) return event;
+  return {
+    ...event,
+    settingKey: event.entityId.slice(separator + 1),
+    updatedAt: event.updatedAt ?? event.timestamp,
+  };
+}
 
 /**
  * In-memory SSE fan-out hub with strict per-user audience routing.
@@ -151,6 +179,7 @@ export class SseHub {
   }
 
   broadcastToUsers(recipientUserIds: Iterable<string>, event: SseEvent): number {
+    const normalizedEvent = normalizeSseBroadcastEvent(event);
     const uniqueUsers = new Set(recipientUserIds);
     let delivered = 0;
     for (const userId of uniqueUsers) {
@@ -158,7 +187,7 @@ export class SseHub {
       if (!bucket) continue;
       for (const listener of bucket) {
         try {
-          listener(event);
+          listener(normalizedEvent);
           delivered += 1;
         } catch {
           // Isolate broken listener so other subscribers still receive events

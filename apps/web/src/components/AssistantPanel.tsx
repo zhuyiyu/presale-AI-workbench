@@ -1118,6 +1118,9 @@ export function AssistantPanel() {
       settledJobsRef.current.mark(jobId);
       if (quoteJobTrackerRef.current.isInvalidated(jobId)) return;
       if (finishingJobsRef.current.has(jobId)) return;
+      // A successful right-sidebar reply proves the channel is usable; re-read authoritative status
+      // so the header never stays stuck on offline/unverified after a real answer.
+      void readbackAiChannel({ affectedSource: 'active' });
       if (scopeId !== effectiveScopeRef.current) {
         void refreshSlicesCoordinated(['inbox']);
         return;
@@ -1226,7 +1229,7 @@ export function AssistantPanel() {
         }
       }
     },
-    [actor?.userId, refreshSlice, refreshSlicesCoordinated, releaseQuoteSourceMeta, showToast]
+    [actor?.userId, readbackAiChannel, refreshSlice, refreshSlicesCoordinated, releaseQuoteSourceMeta, showToast]
   );
 
   const runFailureChannelReadback = useCallback(

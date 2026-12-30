@@ -224,6 +224,27 @@ export function createApiApp(options: CreateApiAppOptions): ApiAppInstance {
   if (typeof relayBridge.setLocalFallback === 'function') {
     relayBridge.setLocalFallback(localAgentBridge);
   }
+  const broadcastAiChannelStatus = (notice: {
+    ownerUserId: string | null;
+    source: 'local' | 'remote';
+    online: boolean;
+    reason: string;
+  }) => {
+    if (!notice.ownerUserId || !notice.online) return;
+    sseHub.broadcastToUsers([notice.ownerUserId], {
+      type: 'ai.channel_status',
+      source: notice.source,
+      online: true,
+      reason: notice.reason,
+      timestamp: new Date().toISOString(),
+    });
+  };
+  if (typeof relayBridge.setChannelStatusListener === 'function') {
+    relayBridge.setChannelStatusListener(broadcastAiChannelStatus);
+  }
+  if (typeof localAgentBridge.setChannelStatusListener === 'function') {
+    localAgentBridge.setChannelStatusListener(broadcastAiChannelStatus);
+  }
 
   // Assemble active extensions: enterprise edition auto-enables enterprise-rbac;
   // personal edition uses the no-op baseline plus any explicitly injected extensions.

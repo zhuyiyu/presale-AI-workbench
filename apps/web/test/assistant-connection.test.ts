@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  ASSISTANT_CHANNEL_POLL_INTERVAL_MS,
   ASSISTANT_TEST_QUESTION,
   createAiChannelGuard,
   DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT,
+  isAiChannelStatusEvent,
   mergeAssistantChannelSnapshot,
   resolveAssistantConnectionPresentation,
   resolveAssistantHistoryRecheckAction,
@@ -13,8 +15,10 @@ import {
   resolveAssistantRecheckResolution,
   resolveLocalAgentTestResolution,
   resolveSseConnectEffects,
+  shouldPollAssistantChannel,
   type AssistantChannelSnapshot,
 } from '../src/lib/assistant-connection';
+import { classifyActionSlices } from '../src/store/mutation-effects';
 
 const SETTINGS_VIEW_PATH = fileURLToPath(new URL('../src/views/SettingsView.tsx', import.meta.url));
 const ASSISTANT_PANEL_PATH = fileURLToPath(new URL('../src/components/AssistantPanel.tsx', import.meta.url));
@@ -358,7 +362,7 @@ test('AssistantPanel verify/recheck discard stale results and only toast when ve
 });
 
 test('reconnect refreshes channel status and historical chat still exposes a recheck entry', () => {
-  assert.deepEqual(resolveSseConnectEffects(false), { refreshAiChannel: false, notifyJobRecovery: false });
+  assert.deepEqual(resolveSseConnectEffects(false), { refreshAiChannel: true, notifyJobRecovery: false });
   assert.deepEqual(resolveSseConnectEffects(true), { refreshAiChannel: true, notifyJobRecovery: true });
   const storeSrc = readFileSync(STORE_PATH, 'utf8');
   const onConnected = storeSrc.slice(
@@ -413,4 +417,61 @@ test('reconnect refreshes channel status and historical chat still exposes a rec
   assert.ok(panelSrc.includes('resolveAssistantHistoryRecheckAction'));
   assert.ok(panelSrc.includes('data-history-recheck-entry="true"'));
   assert.ok(panelSrc.includes('const hasChatMessages = messages.length > 0 || failedDrafts.length > 0;'));
+});
+
+test('first connect, low-frequency polling, channel-status SSE, and success readback keep assistant status fresh', () => {
+  assert.equal(ASSISTANT_CHANNEL_POLL_INTERVAL_MS, 20_000);
+  assert.equal(shouldPollAssistantChannel(DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT), true);
+  assert.equal(shouldPollAssistantChannel({ online: false, unconfirmed: true }), true);
+  assert.equal(shouldPollAssistantChannel({ online: false, unconfirmed: false }, { hidden: true }), false);
+  assert.equal(shouldPollAssistantChannel({ online: true, unconfirmed: false }), false);
+  assert.equal(shouldPollAssistantChannel({ online: true, unconfirmed: true }), true);
+  assert.equal(isAiChannelStatusEvent({ type: 'ai.channel_status', online: true }), true);
+  assert.equal(isAiChannelStatusEvent({ type: 'ai.channel_status', online: false }), false);
+  assert.equal(isAiChannelStatusEvent({ type: 'mutation', online: true }), false);
+
+  const storeSrc = readFileSync(STORE_PATH, 'utf8');
+  const onConnected = storeSrc.slice(
+    storeSrc.indexOf('const onConnected = () => {'),
+    storeSrc.indexOf('const onPing =')
+  );
+  assert.ok(onConnected.includes('resolveSseConnectEffects(isReconnect)'));
+  assert.ok(onConnected.includes("readbackAiChannel({ affectedSource: 'active' })"));
+
+  const pollingStart = storeSrc.indexOf('const assistantChannelNeedsPoll = shouldPollAssistantChannel(aiChannel);');
+  assert.ok(pollingStart > -1, 'store should gate polling by authoritative channel status');
+  const pollingSlice = storeSrc.slice(
+    pollingStart,
+    storeSrc.indexOf('const refreshAll = useCallback(', pollingStart)
+  );
+  assert.ok(pollingSlice.includes('ASSISTANT_CHANNEL_POLL_INTERVAL_MS'));
+  assert.ok(pollingSlice.includes('document.hidden'));
+  assert.ok(pollingSlice.includes("document.addEventListener('visibilitychange'"));
+  assert.ok(pollingSlice.includes("window.addEventListener('focus'"));
+  assert.ok(pollingSlice.includes('readbackAiChannel({ affectedSource: \'active\''));
+
+  assert.ok(storeSrc.includes("es.addEventListener('ai.channel_status', onAiChannelStatus)"));
+  assert.ok(storeSrc.includes('isAiChannelStatusEvent(parsed)'));
+  assert.ok(storeSrc.includes('settingKey: derivedSettingKey'));
+  assert.ok(classifyActionSlices('user.settings.update', { settingKey: 'local_agent_config' }).includes('aiStatus'));
+  assert.ok(classifyActionSlices('user.settings.update', { settingKey: 'aiSlots' }).includes('aiStatus'));
+  assert.ok(classifyActionSlices('user.settings.update', { settingKey: 'model' }).includes('aiStatus'));
+
+  const settingsSrc = readFileSync(SETTINGS_VIEW_PATH, 'utf8');
+  const slotStart = settingsSrc.indexOf('const handleTestSlot = async');
+  assert.ok(slotStart > -1);
+  const slotSlice = settingsSrc.slice(
+    slotStart,
+    settingsSrc.indexOf('const handleRefreshStatus = async', slotStart)
+  );
+  assert.ok(slotSlice.indexOf('readbackAiChannel({') > slotSlice.indexOf("'/api/settings/ai/test'"));
+
+  const panelSrc = readFileSync(ASSISTANT_PANEL_PATH, 'utf8');
+  const doneStart = panelSrc.indexOf('const applyJobDone = useCallback(');
+  assert.ok(doneStart > -1);
+  const doneSlice = panelSrc.slice(
+    doneStart,
+    panelSrc.indexOf('const runFailureChannelReadback = useCallback(', doneStart)
+  );
+  assert.ok(doneSlice.includes('readbackAiChannel({ affectedSource: \'active\' })'));
 });

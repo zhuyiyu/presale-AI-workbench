@@ -2088,6 +2088,9 @@ export function SettingsView() {
           ...r,
           [slot]: { ok: true, text: latencyText ? `响应正常（${latencyText}）` : '响应正常' },
         }));
+        // Model connectivity test succeeded against the real channel; refresh authoritative status
+        // immediately so the assistant header cannot remain stale offline/unverified.
+        void readbackAiChannel({ affectedSource: 'active' });
       }
     } catch (err) {
       setTestResult((r) => ({

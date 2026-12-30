@@ -497,6 +497,13 @@ export interface LocalFallbackProvider {
   drain?(timeoutMs?: number): Promise<{ pending: number; drained: boolean; errors?: string[] }>;
 }
 
+export interface RelayChannelStatusNotice {
+  ownerUserId: string | null;
+  source: 'remote';
+  online: boolean;
+  reason: string;
+}
+
 export interface RelayBridgeOptions {
   onlineWindowMs?: number;
   defaultTimeoutMs?: number;
@@ -580,6 +587,7 @@ export class RelayBridge {
   private catalog: RelayCatalog = { defaultModel: '', models: [], updatedAt: '' };
   private connectedAgent: RelayConnectedAgent | null = null;
   private localFallback: LocalFallbackProvider | null = null;
+  private channelStatusListener: ((notice: RelayChannelStatusNotice) => void) | null = null;
   private readonly tasks = new Map<string, QueuedRelayTask>();
   private readonly localCancelMap = new Map<string, { userId: string; abort: (reason?: Error) => void }>();
   private readonly localPendingExecutions = new Set<Promise<void>>();
@@ -628,6 +636,24 @@ export class RelayBridge {
 
   setLocalFallback(provider: LocalFallbackProvider | null): void {
     this.localFallback = provider;
+  }
+
+  setChannelStatusListener(listener: ((notice: RelayChannelStatusNotice) => void) | null): void {
+    this.channelStatusListener = listener;
+  }
+
+  private notifyRemoteChannelOnline(reason: 'catalog' | 'take' | 'heartbeat'): void {
+    if (!this.channelStatusListener) return;
+    try {
+      this.channelStatusListener({
+        ownerUserId: this.resolveOwnerUserId(),
+        source: 'remote',
+        online: true,
+        reason,
+      });
+    } catch {
+      // Observer failures must never break relay channel operations.
+    }
   }
 
   private releaseWaitersForInstance(instanceId: string | null): void {
@@ -1281,6 +1307,9 @@ export class RelayBridge {
       models,
       updatedAt: new Date(this.now()).toISOString(),
     };
+    if (!wasRemoteOnline && this.isRemoteOnline()) {
+      this.notifyRemoteChannelOnline('catalog');
+    }
     if (!wasRemoteOnline || this.localCancelMap.size > 0) {
       this.notifyRouteInvalidation('远端个人 Agent 已上线，本机执行已取消');
     }
@@ -1794,6 +1823,9 @@ export class RelayBridge {
 
     const wasRemoteOnline = this.isRemoteOnline();
     this.lastAgentTakeAt = this.now();
+    if (!wasRemoteOnline && this.isRemoteOnline()) {
+      this.notifyRemoteChannelOnline('take');
+    }
     if (!wasRemoteOnline || this.localCancelMap.size > 0) {
       this.notifyRouteInvalidation('远端个人 Agent 已上线，本机执行已取消');
     }
@@ -1905,9 +1937,13 @@ export class RelayBridge {
         });
         return { ok: true, cancel: true };
       }
+      const wasRemoteOnline = this.isRemoteOnline();
       task.lastActivityAt = now;
       this.lastAgentTakeAt = now;
       this.armHeartbeatWatchdog(task);
+      if (!wasRemoteOnline && this.isRemoteOnline()) {
+        this.notifyRemoteChannelOnline('heartbeat');
+      }
       const stage = normalizeRelayStage(input.stage);
       const detail = (
         sanitizeHint(typeof input.detail === 'string' ? input.detail : '') ?? ''

@@ -627,6 +627,17 @@ function defaultNameForMode(mode: LocalAgentMode): string {
   }
 }
 
+function sanitizeApprovedCliDisplayName(
+  driverId: CliAgentMode,
+  rawDisplayName: string,
+  executablePath: string
+): string {
+  const cleanName = rawDisplayName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
+  return !cleanName || /[\\/]/.test(cleanName) || cleanName.includes(executablePath)
+    ? defaultNameForMode(driverId)
+    : cleanName;
+}
+
 function driverLabelForMode(mode: LocalAgentMode): string {
   switch (mode) {
     case 'openai_compat':
@@ -1407,6 +1418,16 @@ function killChildProcessTree(
   });
 }
 
+const APP_SETTINGS_CLI_APPROVALS_KEY = 'local_agent_cli_approvals';
+const APP_SETTINGS_VERIFICATION_KEY = 'local_agent_verification_state';
+
+export interface LocalAgentChannelStatusNotice {
+  ownerUserId: string | null;
+  source: 'local';
+  online: boolean;
+  reason: string;
+}
+
 export class LocalAgentBridge {
   private readonly db: DatabaseSync;
   private readonly policy: LocalAgentDeploymentPolicy;
@@ -1418,6 +1439,7 @@ export class LocalAgentBridge {
   private readonly pendingExecutions = new Set<Promise<void>>();
   private readonly activeControllers = new Set<AbortController>();
   private readonly approvedCliDrivers = new Map<CliAgentMode, { executablePath: string; displayName: string; args?: string[] }>();
+  private channelStatusListener: ((notice: LocalAgentChannelStatusNotice) => void) | null = null;
 
   constructor(
     db: DatabaseSync,
@@ -1427,6 +1449,8 @@ export class LocalAgentBridge {
     this.db = db;
     this.policy = policy;
     this.outboundPolicyOverride = outboundPolicyOverride;
+    this.ensureAppSettingsTable();
+    this.loadPersistentState();
     if (
       policy.allowCli === true &&
       policy.testCliExecution &&
@@ -1434,34 +1458,42 @@ export class LocalAgentBridge {
       policy.mode !== 'disabled'
     ) {
       for (const driverId of CLI_AGENT_MODES) {
-        this.approveCliDriver({
-          driverId,
-          executablePath: policy.testCliExecution.command,
-          displayName: defaultNameForMode(driverId),
-          args: policy.testCliExecution.args,
-        });
+        this.approveCliDriver(
+          {
+            driverId,
+            executablePath: policy.testCliExecution.command,
+            displayName: defaultNameForMode(driverId),
+            args: policy.testCliExecution.args,
+          },
+          false
+        );
       }
     }
   }
 
-  approveCliDriver(input: { driverId: CliAgentMode; executablePath: string; displayName: string; args?: string[] }): void {
-    const cleanName = input.displayName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
-    const safeDisplayName =
-      !cleanName || /[\\/]/.test(cleanName) || cleanName.includes(input.executablePath)
-        ? defaultNameForMode(input.driverId)
-        : cleanName;
+  approveCliDriver(
+    input: { driverId: CliAgentMode; executablePath: string; displayName: string; args?: string[] },
+    persist = true
+  ): void {
+    const safeDisplayName = sanitizeApprovedCliDisplayName(
+      input.driverId,
+      input.displayName,
+      input.executablePath
+    );
     this.approvedCliDrivers.set(input.driverId, {
       executablePath: input.executablePath,
       displayName: safeDisplayName,
       args: input.args,
     });
-    this.clearAllVerifications();
+    this.clearAllVerifications(persist);
+    if (persist) this.persistApprovedCliDrivers();
   }
 
   clearApprovedCliDriver(driverId?: CliAgentMode): void {
     if (driverId) this.approvedCliDrivers.delete(driverId);
     else this.approvedCliDrivers.clear();
     this.clearAllVerifications();
+    this.persistApprovedCliDrivers();
   }
 
   listApprovedCliDrivers(): Array<{ driverId: CliAgentMode; displayName: string }> {
@@ -1558,8 +1590,12 @@ export class LocalAgentBridge {
     if (configured && decision.ownerUserId && fingerprint) {
       const entry = this.verifiedByUser.get(decision.ownerUserId);
       if (entry) {
-        if (entry.fingerprint !== fingerprint || Date.now() - entry.verifiedAt > 15 * 60_000) {
+        const expired =
+          !this.usesStandalonePersistence() &&
+          Date.now() - entry.verifiedAt > 15 * 60_000;
+        if (entry.fingerprint !== fingerprint || expired) {
           this.verifiedByUser.delete(decision.ownerUserId);
+          this.persistVerificationState();
         } else {
           verified = true;
         }
@@ -1595,10 +1631,12 @@ export class LocalAgentBridge {
     if (!entry) return false;
     if (entry.fingerprint !== computeLocalConfigFingerprint(cfg)) {
       this.verifiedByUser.delete(decision.ownerUserId);
+      this.persistVerificationState();
       return false;
     }
-    if (Date.now() - entry.verifiedAt > windowMs) {
+    if (!this.usesStandalonePersistence() && Date.now() - entry.verifiedAt > windowMs) {
       this.verifiedByUser.delete(decision.ownerUserId);
+      this.persistVerificationState();
       return false;
     }
     return true;
@@ -1611,22 +1649,161 @@ export class LocalAgentBridge {
       fingerprint: computeLocalConfigFingerprint(cfg),
       verifiedAt: Date.now(),
     });
+    this.persistVerificationState();
   }
 
   clearVerification(userId?: string): void {
     if (!userId) {
       this.globalVerificationEpoch += 1;
       this.verifiedByUser.clear();
+      this.persistVerificationState();
       return;
     }
     const key = userId.trim();
     this.verificationEpochByUser.set(key, (this.verificationEpochByUser.get(key) ?? 0) + 1);
     this.verifiedByUser.delete(key);
+    this.persistVerificationState();
   }
 
-  clearAllVerifications(): void {
+  clearAllVerifications(persist = true): void {
     this.globalVerificationEpoch += 1;
     this.verifiedByUser.clear();
+    if (persist) this.persistVerificationState();
+  }
+
+  setChannelStatusListener(listener: ((notice: LocalAgentChannelStatusNotice) => void) | null): void {
+    this.channelStatusListener = listener;
+  }
+
+  private notifyChannelOnline(ownerUserId: string | null, reason: string): void {
+    if (!this.channelStatusListener) return;
+    try {
+      this.channelStatusListener({
+        ownerUserId,
+        source: 'local',
+        online: true,
+        reason,
+      });
+    } catch {
+      // Observer failures must never break local agent operations.
+    }
+  }
+
+  private usesStandalonePersistence(): boolean {
+    return this.policy.mode === 'standalone' || this.policy.mode === 'test';
+  }
+
+  private ensureAppSettingsTable(): void {
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      )`
+    );
+  }
+
+  private readAppSettingsValue(key: string): unknown {
+    if (!this.usesStandalonePersistence()) return null;
+    this.ensureAppSettingsTable();
+    const row = this.db
+      .prepare('SELECT value_json FROM app_settings WHERE setting_key = ?')
+      .get(key) as { value_json: string } | undefined;
+    return row ? safeJsonParse<unknown>(row.value_json, null) : null;
+  }
+
+  private writeAppSettingsValue(key: string, value: unknown | null): void {
+    if (!this.usesStandalonePersistence()) return;
+    this.ensureAppSettingsTable();
+    if (value === null) {
+      this.db.prepare('DELETE FROM app_settings WHERE setting_key = ?').run(key);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (setting_key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(setting_key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(key, JSON.stringify(value), nowIso());
+  }
+
+  private loadPersistentState(): void {
+    if (!this.usesStandalonePersistence()) return;
+    const rawApprovals = this.readAppSettingsValue(APP_SETTINGS_CLI_APPROVALS_KEY);
+    if (isPlainObject(rawApprovals) && Array.isArray(rawApprovals.drivers)) {
+      for (const item of rawApprovals.drivers) {
+        if (!isPlainObject(item)) continue;
+        const driverId = typeof item.driverId === 'string' ? item.driverId : '';
+        if (!(CLI_AGENT_MODES as readonly string[]).includes(driverId)) continue;
+        const executablePath =
+          typeof item.executablePath === 'string' ? item.executablePath.trim() : '';
+        if (
+          !executablePath ||
+          executablePath.length > 1024 ||
+          CLI_CONTROL_CHARS_RE.test(executablePath) ||
+          CLI_SHELL_METACHARS_RE.test(executablePath)
+        ) {
+          continue;
+        }
+        const rawName = typeof item.displayName === 'string' ? item.displayName : '';
+        const args =
+          Array.isArray(item.args) && item.args.every((arg): arg is string => typeof arg === 'string')
+            ? item.args.slice(0, 32)
+            : undefined;
+        this.approvedCliDrivers.set(driverId as CliAgentMode, {
+          executablePath,
+          displayName: sanitizeApprovedCliDisplayName(
+            driverId as CliAgentMode,
+            rawName,
+            executablePath
+          ),
+          ...(args ? { args } : {}),
+        });
+      }
+    }
+    const rawVerification = this.readAppSettingsValue(APP_SETTINGS_VERIFICATION_KEY);
+    if (isPlainObject(rawVerification) && isPlainObject(rawVerification.entries)) {
+      for (const [userId, entry] of Object.entries(rawVerification.entries)) {
+        const cleanUserId = userId.trim();
+        if (!cleanUserId || !isPlainObject(entry)) continue;
+        const fingerprint = typeof entry.fingerprint === 'string' ? entry.fingerprint : '';
+        const verifiedAt =
+          typeof entry.verifiedAt === 'number' && Number.isFinite(entry.verifiedAt)
+            ? entry.verifiedAt
+            : 0;
+        if (!/^[0-9a-f]{64}$/.test(fingerprint) || verifiedAt <= 0) continue;
+        this.verifiedByUser.set(cleanUserId, { fingerprint, verifiedAt });
+      }
+    }
+  }
+
+  private persistApprovedCliDrivers(): void {
+    if (!this.usesStandalonePersistence()) return;
+    const drivers = [...this.approvedCliDrivers.entries()].map(([driverId, entry]) => ({
+      driverId,
+      executablePath: entry.executablePath,
+      displayName: entry.displayName,
+      ...(entry.args ? { args: entry.args } : {}),
+    }));
+    this.writeAppSettingsValue(
+      APP_SETTINGS_CLI_APPROVALS_KEY,
+      drivers.length > 0 ? { version: 1, drivers } : null
+    );
+  }
+
+  private persistVerificationState(): void {
+    if (!this.usesStandalonePersistence()) return;
+    const entries: Record<string, { fingerprint: string; verifiedAt: number }> = {};
+    for (const [userId, entry] of this.verifiedByUser.entries()) {
+      entries[userId] = { fingerprint: entry.fingerprint, verifiedAt: entry.verifiedAt };
+    }
+    this.writeAppSettingsValue(
+      APP_SETTINGS_VERIFICATION_KEY,
+      Object.keys(entries).length > 0 ? { version: 1, entries } : null
+    );
   }
 
   getPolicy(): LocalAgentDeploymentPolicy {
@@ -2276,6 +2453,7 @@ export class LocalAgentBridge {
       }
       if (isTestingSavedConfig && currentCfg) {
         this.recordVerification(decision.ownerUserId, currentCfg);
+        this.notifyChannelOnline(decision.ownerUserId, 'local_test_ok');
       }
       return { ok: true, reply: reply.slice(0, 200), latencyMs: latencyMs(), agent };
     } catch (err) {

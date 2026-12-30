@@ -414,11 +414,27 @@ export function resolveAssistantHistoryRecheckAction(input: {
   return null;
 }
 
+export const ASSISTANT_CHANNEL_POLL_INTERVAL_MS = 20_000;
+
+export function shouldPollAssistantChannel(
+  channel: Pick<AssistantChannelSnapshot, 'online' | 'unconfirmed'>,
+  options: { hidden?: boolean } = {}
+): boolean {
+  if (options.hidden) return false;
+  return !isTrustedAiChannelOnline(channel);
+}
+
+export function isAiChannelStatusEvent(input: { type?: unknown; online?: unknown }): boolean {
+  return input.type === 'ai.channel_status' && input.online !== false;
+}
+
 export function resolveSseConnectEffects(isReconnect: boolean): {
   refreshAiChannel: boolean;
   notifyJobRecovery: boolean;
 } {
-  return { refreshAiChannel: isReconnect, notifyJobRecovery: isReconnect };
+  // First connect and reconnects both read back the authoritative channel state; job recovery
+  // remains reconnect-only so cold start does not duplicate active-job discovery.
+  return { refreshAiChannel: true, notifyJobRecovery: isReconnect };
 }
 
 export const ASSISTANT_TEST_QUESTION = '今天有哪些重点任务或待跟进事项？';

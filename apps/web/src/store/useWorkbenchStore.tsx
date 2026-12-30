@@ -29,12 +29,15 @@ import {
 import { getDesktopModeInfo, sendDesktopNotification } from '../lib/desktop';
 import { nextRecoveryDelayMs } from '../lib/assistant-job-recovery';
 import {
+  ASSISTANT_CHANNEL_POLL_INTERVAL_MS,
   createAiChannelGuard,
   DEFAULT_ASSISTANT_CHANNEL_SNAPSHOT,
+  isAiChannelStatusEvent,
   mergeAssistantChannelSnapshot,
   resolveAiConnectionView,
   resolveReadbackFailureSnapshot,
   resolveSseConnectEffects,
+  shouldPollAssistantChannel,
   type AiChannelReadbackOptions,
   type AiChannelReceipt,
   type AiChannelReceiptInput,
@@ -959,6 +962,53 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [readbackAiChannel]
   );
 
+  // Low-frequency (20_000ms / 20s) self-healing poll while the right-sidebar channel is offline,
+  // unverified, or pending confirmation. Hidden tabs pause; visibility/focus checks once immediately.
+  const assistantChannelNeedsPoll = shouldPollAssistantChannel(aiChannel);
+  useEffect(() => {
+    if (!actor || !assistantChannelNeedsPoll) return;
+    let disposed = false;
+    let pollTimer: number | null = null;
+    let pollInFlight = false;
+    const stopPoll = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+    const pollOnce = () => {
+      if (disposed || pollInFlight || document.hidden) return;
+      pollInFlight = true;
+      void readbackAiChannel({ affectedSource: 'active', markUnconfirmedOnFailure: false }).finally(() => {
+        pollInFlight = false;
+      });
+    };
+    const startPoll = () => {
+      if (disposed || pollTimer !== null || document.hidden) return;
+      pollTimer = window.setInterval(pollOnce, ASSISTANT_CHANNEL_POLL_INTERVAL_MS);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopPoll();
+        return;
+      }
+      pollOnce();
+      startPoll();
+    };
+    const onWindowFocus = () => {
+      if (!document.hidden) pollOnce();
+    };
+    startPoll();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      disposed = true;
+      stopPoll();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [actor, assistantChannelNeedsPoll, readbackAiChannel]);
+
   const refreshAll = useCallback(async () => {
     const gen = accountGenerationRef.current;
     const signal = accountAbortRef.current.signal;
@@ -1420,10 +1470,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       resetWatchdog();
       let parsed: {
         entityType?: string;
+        entityId?: string;
         actionName?: string;
         batchId?: string;
         clientMutationId?: string;
         actorId?: string;
+        settingKey?: string;
       } = {};
       try {
         parsed = JSON.parse(evt.data) as typeof parsed;
@@ -1441,12 +1493,29 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       for (const sl of loadedSlicesRef.current) loadedSlices.add(sl as RefreshSliceKey);
       if (activeViewRef.current === 'notes') loadedSlices.add('notes');
 
+      const derivedSettingKey =
+        typeof parsed.settingKey === 'string'
+          ? parsed.settingKey
+          : parsed.actionName === 'user.settings.update' && typeof parsed.entityId === 'string'
+            ? (() => {
+                const sep = parsed.entityId!.indexOf(':');
+                return sep >= 0 && sep < parsed.entityId!.length - 1
+                  ? parsed.entityId!.slice(sep + 1)
+                  : undefined;
+              })()
+            : undefined;
+      if (parsed.actionName === 'ai.channel_status') {
+        void readbackAiChannel({ affectedSource: 'active' });
+        return;
+      }
+
       const slices = new Set<RefreshSliceKey>();
       if (parsed.actionName) {
         for (const sl of classifyActionSlices(parsed.actionName, {
           loadedSlices,
           hasBatchReceipt: Boolean(parsed.batchId),
           involvesCapture: parsed.entityType === 'capture' || parsed.actionName.startsWith('capture.'),
+          settingKey: derivedSettingKey,
         })) {
           slices.add(sl);
         }
@@ -1555,6 +1624,18 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    const onAiChannelStatus = (evt: MessageEvent) => {
+      resetWatchdog();
+      let parsed: { type?: unknown; online?: unknown } = {};
+      try {
+        parsed = JSON.parse(evt.data) as typeof parsed;
+      } catch {
+        return;
+      }
+      if (!isAiChannelStatusEvent(parsed)) return;
+      void readbackAiChannel({ affectedSource: 'active' });
+    };
+
     const makeAiJobListener = (eventName: string) => (evt: MessageEvent) => {
       let data: Record<string, unknown> = {};
       try {
@@ -1589,6 +1670,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       es.addEventListener('connected', onConnected);
       es.addEventListener('ping', onPing);
       es.addEventListener('mutation', onMutation);
+      es.addEventListener('ai.channel_status', onAiChannelStatus);
       es.addEventListener('patrol.eod_ready', onPatrolEodReady);
       es.addEventListener('patrol.morning_ready', onPatrolMorningReady);
       es.addEventListener('calendar.reminder', onCalendarReminder);
