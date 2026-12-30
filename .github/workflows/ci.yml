@@ -24,6 +24,8 @@ jobs:
         run: python3 -m pip install lxml pillow requests pyyaml
       - name: Typecheck workspaces
         run: npm run typecheck
+      - name: Build API and Web
+        run: npm run build
       - name: Test workspaces
         run: npm run test
       - name: Test scripts and release packaging contracts
@@ -34,8 +36,6 @@ jobs:
         run: |
           node scripts/check-release-inputs.mjs
           node scripts/runtime-manifest.mjs --check
-      - name: Build API and Web
-        run: npm run build
       - name: Build skill ZIP
         run: npm run build:skill-zip
       - name: Validate Docker Compose example
