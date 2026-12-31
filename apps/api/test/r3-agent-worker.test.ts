@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -599,6 +599,9 @@ test('R3 item 4: independent worker registers 1.1, chats, answers article, fails
   }
 });
 
+// Both slow default-window checks use isolated harnesses and can share wall-clock time; keeping the
+// file well below --test-timeout=120000 ensures the per-file runner timeout never trips on real waits.
+describe('R3 item 4: default watchdog and learning timeout windows (concurrent isolated harnesses)', { concurrency: 2 }, () => {
 test(
   'R3 item 4: worker heartbeats keep a default 40s watchdog chat alive beyond 55s and renew catalog during long reasoning',
   { timeout: 90000 },
@@ -655,6 +658,50 @@ test(
     }
   }
 );
+
+test(
+  'R3 item 4: learning generation timeout caps at 55s with a hanging model response body',
+  { timeout: 80000 },
+  async () => {
+    const h = await startHarness();
+    const worker = startWorker(workerEnv(h, { WB_AGENT_LEARNING_TIMEOUT_MS: '90000' }));
+    try {
+      const online = await waitFor(async () => {
+        const s = await h.status();
+        return s.body.online === true ? s.body : null;
+      }, 5000);
+      assert.ok(online);
+      h.model.setHang(true);
+      const started = Date.now();
+      const res = await runDailyLearningTick({
+        db: h.db,
+        relayBridge: h.bridge,
+        now: new Date('2026-12-28T10:00:00+08:00'),
+        env: {},
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(res.executed, true);
+      assert.equal(res.generated, 0);
+      assert.match(String(res.error ?? ''), /超时|timed out/i);
+      assert.ok(elapsed >= 54_000, `learning timeout fired too early: ${elapsed}ms`);
+      assert.ok(elapsed < 59_000, `learning timeout must precede server 60s deadline: ${elapsed}ms`);
+      assert.equal(h.model.requests.length, 1);
+      await waitFor(() => (h.model.requests[0]!.aborted === true ? true : null), 1500);
+      await sleep(300);
+      assert.equal(h.model.requests.length, 1);
+      const row = h.db
+        .prepare('SELECT article_json FROM learning_days WHERE user_id = ? AND day = ?')
+        .get(h.owner.id, '2026-12-28') as { article_json:string } | undefined;
+      assert.equal(row, undefined);
+      assert.equal(worker.getOutput().includes(MODEL_KEY), false);
+      assert.equal(worker.getOutput().includes(RELAY_TOKEN), false);
+    } finally {
+      await worker.stop();
+      await h.close();
+    }
+  }
+);
+});
 
 test('R3 item 4: worker retries lease conflict with backoff and enforces learning timeout below 60s', async () => {
   const h = await startHarness({ bridge: { onlineWindowMs: 300 } });
@@ -992,49 +1039,6 @@ test('R3 item 4: worker refreshes health timestamp on 409 re-registration', asyn
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test(
-  'R3 item 4: learning generation timeout caps at 55s with a hanging model response body',
-  { timeout: 80000 },
-  async () => {
-    const h = await startHarness();
-    const worker = startWorker(workerEnv(h, { WB_AGENT_LEARNING_TIMEOUT_MS: '90000' }));
-    try {
-      const online = await waitFor(async () => {
-        const s = await h.status();
-        return s.body.online === true ? s.body : null;
-      }, 5000);
-      assert.ok(online);
-      h.model.setHang(true);
-      const started = Date.now();
-      const res = await runDailyLearningTick({
-        db: h.db,
-        relayBridge: h.bridge,
-        now: new Date('2026-12-28T10:00:00+08:00'),
-        env: {},
-      });
-      const elapsed = Date.now() - started;
-      assert.equal(res.executed, true);
-      assert.equal(res.generated, 0);
-      assert.match(String(res.error ?? ''), /超时|timed out/i);
-      assert.ok(elapsed >= 54_000, `learning timeout fired too early: ${elapsed}ms`);
-      assert.ok(elapsed < 59_000, `learning timeout must precede server 60s deadline: ${elapsed}ms`);
-      assert.equal(h.model.requests.length, 1);
-      await waitFor(() => (h.model.requests[0]!.aborted === true ? true : null), 1500);
-      await sleep(300);
-      assert.equal(h.model.requests.length, 1);
-      const row = h.db
-        .prepare('SELECT article_json FROM learning_days WHERE user_id = ? AND day = ?')
-        .get(h.owner.id, '2026-12-28') as { article_json:string } | undefined;
-      assert.equal(row, undefined);
-      assert.equal(worker.getOutput().includes(MODEL_KEY), false);
-      assert.equal(worker.getOutput().includes(RELAY_TOKEN), false);
-    } finally {
-      await worker.stop();
-      await h.close();
-    }
-  }
-);
 
 test('R3 item 4: worker without configuration exits cleanly and defaults learning timeout below 60s', async () => {
   const mod = (await import(pathToFileURL(WORKER_PATH).href)) as {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -51,12 +51,50 @@ async function startModelFixture() {
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, close: () => closeServer(server) };
+}
+
+function childExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function closeServer(server: {
+  close(callback: () => void): unknown;
+  closeAllConnections?: () => void;
+}): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
 }
 
 function spawnWorker(env: Record<string, string>) {
-  const child = spawn(process.execPath, [WORKER], { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir(), ...env }, stdio: ['ignore', 'ignore', 'ignore'] });
-  return { async stop(): Promise<number | null> { if (child.exitCode !== null) return child.exitCode; const p = new Promise<number | null>((r) => child.once('exit', (c) => r(c))); child.kill('SIGTERM'); return p; } };
+  const isWin = process.platform === 'win32';
+  const child = spawn(process.execPath, [WORKER], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir(), ...env },
+    stdio: isWin ? ['ignore', 'ignore', 'ignore', 'ipc'] : ['ignore', 'ignore', 'ignore'],
+  });
+  child.on('error', () => { /* surfaced via exit/timeout below */ });
+  return {
+    async stop(): Promise<number | null> {
+      if (childExited(child)) return child.exitCode;
+      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      if (isWin) {
+        // Windows has no POSIX signals; deliver the same graceful worker stop via IPC.
+        if (typeof child.send === 'function' && child.connected) child.send('stop', () => {});
+      } else {
+        child.kill('SIGTERM');
+      }
+      const stopped = await Promise.race([exited.then(() => true), sleep(4_000).then(() => false)]);
+      if (!stopped && !childExited(child)) {
+        child.kill('SIGKILL');
+        await Promise.race([exited, sleep(2_000)]);
+      }
+      if (child.connected) child.disconnect();
+      return child.exitCode;
+    },
+  };
 }
 
 test('default-window unregister after reply and idle fails fast offline and recovers within 2s without 409', async (t) => {
@@ -82,7 +120,7 @@ test('default-window unregister after reply and idle fails fast offline and reco
   const workers: Array<ReturnType<typeof spawnWorker>> = [];
   t.after(async () => {
     for (const w of workers) await w.stop();
-    await bridge.close(); await new Promise<void>((r) => server.close(() => r())); await model.close(); db.close(); rmSync(dir, { recursive: true, force: true });
+    await bridge.close(); await closeServer(server); await model.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const status = async () => (await (await fetch(`${baseUrl}/api/relay/status`, { headers: { authorization: `Bearer ${RELAY_TOKEN}` } })).json()) as { online?: boolean; connectedAgent?: unknown; catalog?: { protocolVersion?: string } };
   const startAndAwait = async () => {
@@ -422,7 +460,7 @@ test('round2: idle and post-reply SIGTERM produce fast offline 503s, zero-409 re
   const workers: Array<ReturnType<typeof spawnWorker>> = [];
   t.after(async () => {
     for (const w of workers) await w.stop();
-    await bridge.close(); await new Promise<void>((r) => server.close(() => r())); await model.close(); db.close(); rmSync(dir, { recursive: true, force: true });
+    await bridge.close(); await closeServer(server); await model.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const status = async () => (await (await fetch(`${baseUrl}/api/relay/status`, { headers: { authorization: `Bearer ${RELAY_TOKEN}` } })).json()) as { online?: boolean; connectedAgent?: unknown; catalog?: { protocolVersion?: string } };
   type StartedWorker = ReturnType<typeof spawnWorker>;

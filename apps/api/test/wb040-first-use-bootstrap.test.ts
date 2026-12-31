@@ -103,7 +103,7 @@ test('FIRST-01/03/06: standalone empty onboarding -> mismatch 400 -> create -> r
     assert.equal(tasksBody.tasks.some((t) => t.title === '首日持久化任务'), true);
     db2.close();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -295,7 +295,7 @@ test('startServer cloud empty: 0 users until bootstrap, auto 0600 deployer code,
         assert.deepEqual({ needsBootstrap: status.needsBootstrap, mode: status.mode, state: status.state, users: countUsers(started.db) }, { needsBootstrap: true, mode: 'cloud', state: 'needs_bootstrap', users: 0 });
         const code = /^code=(.+)$/m.exec(readFileSync(codePath, 'utf8'))?.[1];
         assert.ok(code);
-        assert.equal(statSync(codePath).mode & 0o777, 0o600);
+        if (process.platform !== 'win32') assert.equal(statSync(codePath).mode & 0o777, 0o600);
         assert.equal(logs.some((line) => line.includes(codePath)), true);
         assert.equal(logs.join('\n').includes(code), false);
         assert.equal(statusText.includes(code), false);
@@ -320,7 +320,7 @@ test('startServer cloud empty: 0 users until bootstrap, auto 0600 deployer code,
         if (started) await started.shutdown();
       }
     });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 test('startServer cloud empty with explicit WB_DEPLOYER_CODE verifies and bootstraps without auto code file', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wb040-start-cloud-explicit-'));
@@ -349,7 +349,7 @@ test('startServer cloud empty with explicit WB_DEPLOYER_CODE verifies and bootst
         if (started) await started.shutdown();
       }
     });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 test('startServer standalone empty: 0 users until bootstrap, no deployer file, 1 bound owner, restart initialized', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wb040-start-standalone-'));
@@ -383,7 +383,7 @@ test('startServer standalone empty: 0 users until bootstrap, no deployer file, 1
         if (started) await started.shutdown();
       }
     });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('FIRST-06.005/011: two processes on one SQLite file allow one owner (manual/manual & manual/assisted)', async () => {
@@ -414,15 +414,19 @@ test('FIRST-06.005/011: two processes on one SQLite file allow one owner (manual
     });
     let out = '';
     let resolveReady!: () => void;
+    child.stderr.on('data', (chunk: Buffer) => { out += chunk.toString('utf8'); });
     const ready = new Promise<void>((resolve, reject) => {
-      resolveReady = resolve;
-      child.once('error', reject);
-      child.once('exit', (code) => { if (!out.includes('READY\n')) reject(new Error(`child exited early code=${code}`)); });
+      const timer = setTimeout(() => reject(new Error(`child ready timeout for ${via}`)), 20_000);
+      resolveReady = () => { clearTimeout(timer); resolve(); };
+      child.once('error', (err) => { clearTimeout(timer); reject(err); });
+      child.once('exit', (code) => { if (!out.includes('READY\n')) { clearTimeout(timer); reject(new Error(`child exited early code=${code}`)); } });
     });
     child.stdout.on('data', (chunk: Buffer) => { out += chunk.toString('utf8'); if (out.includes('READY\n')) resolveReady(); });
     const result = new Promise<{ status: number; code?: string }>((resolve, reject) => {
-      child.once('error', reject);
+      const timer = setTimeout(() => reject(new Error(`child result timeout for ${via}`)), 20_000);
+      child.once('error', (err) => { clearTimeout(timer); reject(err); });
       child.once('close', (code) => {
+        clearTimeout(timer);
         const line = out.split('\n').find((l) => l.startsWith('{'));
         if (line) resolve(JSON.parse(line) as { status: number; code?: string });
         else reject(new Error(`no result code=${code} stderr=${out}`));
@@ -445,14 +449,19 @@ test('FIRST-06.005/011: two processes on one SQLite file allow one owner (manual
       const check = openDatabase(dbPath, { initSchema: false });
       try { assert.equal(countUsers(check), 1); } finally { check.close(); }
     } finally {
-      for (const entry of children) if (entry.child.exitCode === null) entry.child.kill('SIGKILL');
+      for (const entry of children) {
+        if (entry.child.exitCode !== null || entry.child.signalCode !== null) continue;
+        const exited = new Promise<void>((r) => entry.child.once('exit', () => r()));
+        entry.child.kill('SIGKILL');
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 2_000))]);
+      }
     }
   };
   try {
     await runRound(join(dir, 'manual.sqlite'), ['manual', 'manual']);
     await runRound(join(dir, 'mixed.sqlite'), ['manual', 'assisted']);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -465,11 +474,12 @@ test('startup creates missing nested data dir as 0700 with 0600 deployer code, a
       let started: ReturnType<typeof startServer> | null = null;
       try {
         started = await startListening();
-        assert.deepEqual([statSync(dataDir).mode & 0o777, statSync(codePath).mode & 0o777, countUsers(started.db)], [0o700, 0o600, 0]);
+        assert.equal(countUsers(started.db), 0);
+        if (process.platform !== 'win32') assert.deepEqual([statSync(dataDir).mode & 0o777, statSync(codePath).mode & 0o777], [0o700, 0o600]);
         await started.shutdown(); started = null;
       } finally { if (started) await started.shutdown(); }
     });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   const legacyDir = mkdtempSync(join(tmpdir(), 'wb040-start-legacy-seed-'));
   const legacyDbPath = join(legacyDir, 'nested', 'workbench.sqlite');
   try {
@@ -626,7 +636,7 @@ test('release desktop runtime: widget/me handshakes leave empty DB uninitialized
       }
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -694,7 +704,7 @@ test('release desktop runtime: agent-setup first-use, restart, login with one-ti
       }
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -778,6 +788,6 @@ test('release desktop runtime: existing/preconfigured DBs preserve users, tasks 
       });
     } finally { rmSync(legacyDir, { recursive: true, force: true }); }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

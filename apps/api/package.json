@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node --import tsx --test --test-timeout=120000 --test-force-exit test/*.test.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --external:node:* --minify --keep-names --outfile=dist/server.mjs && node -e \"require('node:fs').copyFileSync('src/db/schema.sql','dist/schema.sql')\""
   },
   "dependencies": {

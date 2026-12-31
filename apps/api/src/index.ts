@@ -205,9 +205,16 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
     void shutdown();
   };
 
+  // IPC graceful shutdown channel for Windows tests where POSIX SIGTERM is unavailable.
+  const onIpcMessage = (message: unknown): void => {
+    if (message === 'shutdown') onSignal();
+  };
+
   const detachSignals = (): void => {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
+    process.removeListener('message', onIpcMessage);
+    if (typeof process.disconnect === 'function' && process.connected) process.disconnect();
   };
 
   const shutdown = (): Promise<void> => {
@@ -421,6 +428,7 @@ export function startServer(options: { exitOnFatal?: boolean } = {}): StartedSer
 
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  if (typeof process.send === 'function') process.on('message', onIpcMessage);
 
   return {
     server,

@@ -22,6 +22,17 @@ const CONTROL_HEADER = 'x-workbench-control';
 const STANDALONE_HEADER = 'x-workbench-standalone';
 const makeSecret = (label: string) => `${label}-${randomBytes(16).toString('hex')}`;
 
+function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p.finally(() => { if (timer) clearTimeout(timer); }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      timer.unref?.();
+    }),
+  ]);
+}
+
 const getFreePort = () =>
   new Promise<number>((resolve, reject) => {
     const srv = createServer();
@@ -216,7 +227,7 @@ test('Standalone lifecycle: busy reader keeps WAL safe, integrity_check ok after
     } finally { reopened.close(); }
   } finally {
     try { reader.close(); } catch { /* closed */ }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -229,7 +240,7 @@ test('Standalone lifecycle: real child process rejects invalid startup and shuts
 
   // 1. Rejects identical web & control secrets
   const badChild = spawnApiChild({ WB_PORT: String(port), WB_DB_PATH: dbPath, WB_STANDALONE_DESKTOP: '1', WB_STANDALONE_SECRET: webSecret, WB_STANDALONE_CONTROL_SECRET: webSecret });
-  assert.notEqual(await new Promise<number | null>((resolve) => badChild.once('exit', resolve)), 0);
+  assert.notEqual(await withDeadline(new Promise<number | null>((resolve) => badChild.once('exit', resolve)), 15_000, 'badChild exit'), 0);
 
     // 2. Starts cleanly with distinct secrets, emits bounded ready JSON on stdout, serves root version on /health, drains cleanly on POST /api/internal/shutdown
   const child = spawnApiChild({ WB_PORT: String(port), WB_DB_PATH: dbPath, WB_STANDALONE_DESKTOP: '1', WB_STANDALONE_SECRET: webSecret, WB_STANDALONE_CONTROL_SECRET: controlSecret });
@@ -285,8 +296,8 @@ test('Standalone lifecycle: real child process rejects invalid startup and shuts
       assert.equal(reopened.prepare('PRAGMA foreign_key_check').all().length, 0);
     } finally { reopened.close(); }
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    rmSync(tmpDir, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -326,7 +337,7 @@ test('P1-1: slow in-flight request tracked, draining blocks new AI jobs, relay d
       if (prevEnv[k] === undefined) delete process.env[k]; else process.env[k] = prevEnv[k];
     }
     try { started?.db.close(); } catch { /* ignore */ }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -354,7 +365,7 @@ test('P1-2: stopping news tick preserves undispatched items instead of marking t
       assert.equal(rows.length, 3);
       for (const r of rows) assert.notEqual(JSON.parse(r.ai_cache_json).status, 'failed');
     } finally { reopened.close(); }
-  } finally { rmSync(tmpDir, { recursive: true, force: true }); }
+  } finally { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('P1-3: AI job terminal DB write failure is reported via persistFailures without unhandledRejection', async () => {
@@ -398,8 +409,8 @@ test('P1-4: standalone startup rejects trimmed-duplicate, whitespace-padded, rel
     let output = '';
     child.stdout.on('data', (c: Buffer) => { output += c.toString('utf8'); });
     child.stderr.on('data', (c: Buffer) => { output += c.toString('utf8'); });
-    const code = await new Promise<number | null>((resolve) => child.once('exit', resolve));
-    rmSync(tmpDir, { recursive: true, force: true });
+    const code = await withDeadline(new Promise<number | null>((resolve) => child.once('exit', resolve)), 15_000, 'startup reject child exit');
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     assert.notEqual(code, 0);
     assert.equal(output.includes(base), false);
     assert.equal(output.includes(other), false);
@@ -454,12 +465,12 @@ test('B2: standalone EADDRINUSE falls back once to ephemeral port, updates shutd
       headers: { [CONTROL_HEADER]: controlSecret },
     });
     assert.equal(shutRes.status, 202);
-    const code = await exitPromise;
+    const code = await withDeadline(exitPromise, 10_000, 'fallback EADDRINUSE shutdown exit');
     assert.equal(code, 0, `expected exit 0, stderr=${stderr}`);
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await new Promise((r) => blocker.close(r));
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -513,17 +524,21 @@ test('B2: active SSE stream receives clean EOF before forceTimer during shutdown
     });
     assert.equal(shutRes.status, 202);
     let eofClean = false;
-    while (Date.now() - startedAt < 2_500) {
-      const chunk = await reader.read();
-      if (chunk.done) { eofClean = true; break; }
+    try {
+      while (Date.now() - startedAt < 2_500) {
+        const chunk = await withDeadline(reader.read(), 2_000, 'SSE EOF read');
+        if (chunk.done) { eofClean = true; break; }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
     }
     const elapsed = Date.now() - startedAt;
     assert.equal(eofClean, true, `expected SSE EOF before forceTimer, elapsed=${elapsed}ms`);
     assert.ok(elapsed < 2_500, `expected SSE EOF well under 3s forceTimer, got ${elapsed}ms`);
-    assert.equal(await exitPromise, 0);
+    assert.equal(await withDeadline(exitPromise, 10_000, 'SSE child shutdown exit'), 0);
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    rmSync(tmpDir, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -574,7 +589,7 @@ test('B2: hanging relayBridge.close() times out within shutdown budget and skips
       if (prevEnv[k] === undefined) delete process.env[k]; else process.env[k] = prevEnv[k];
     }
     try { started?.db.close(); } catch { /* ignore */ }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -624,8 +639,8 @@ test('B2-R2: standalone child with hanging relayBridge.close() waits for drain t
     assert.ok(stderr.includes('skipping db.close()'), `missing skip db.close diagnostic, stderr=${stderr}`);
     assert.equal(stderr.includes('DB_CLOSE_CALLED'), false, `db.close() must not be called when relay hangs, stderr=${stderr}`);
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    rmSync(tmpDir, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -852,7 +867,7 @@ test('B3-R2 P1-1: real startServer survives ambiguous/disabled legacy DB without
       if (prevEnv[k] === undefined) delete process.env[k];
       else process.env[k] = prevEnv[k];
     }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -1042,7 +1057,7 @@ test('B3-R2: production default CLI approve/save/readback/test/revoke and custom
   } finally {
     if (prevDisable === undefined) delete process.env.WB_DISABLE_LOCAL_CLI;
     else process.env.WB_DISABLE_LOCAL_CLI = prevDisable;
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     db.close();
   }
 });

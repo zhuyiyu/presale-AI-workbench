@@ -619,11 +619,17 @@ async function main() {
   const stop = () => controller.abort();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  // Cross-platform graceful stop channel for child_process tests on Windows (no POSIX signals).
+  const onIpcMessage = (message) => { if (message === 'stop') stop(); };
+  if (typeof process.send === 'function') process.on('message', onIpcMessage);
   try {
     await runWorker(config, { signal: controller.signal });
   } catch (err) {
     console.error(`[agent-worker] fatal: ${safeReason(err)}`);
     process.exitCode = 1;
+  } finally {
+    process.removeListener('message', onIpcMessage);
+    if (typeof process.disconnect === 'function' && process.connected) process.disconnect();
   }
 }
 

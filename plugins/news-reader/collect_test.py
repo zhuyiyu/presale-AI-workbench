@@ -1,6 +1,19 @@
-import collect as c, tempfile, http.client, shutil, pathlib, unittest, sys, datetime as dt, json, errno, threading
-import file_lock
+import datetime as dt
+import errno
+import http.server
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
 from unittest.mock import patch
+
+import collect as c
+import file_lock
+
+
 # Disallow all SSH or child process delivery from unit tests.
 def setUpModule():
  global blocked
@@ -26,7 +39,7 @@ class Feed(unittest.TestCase):
  def test_retry_keeps_cache(self):
   slot=int(dt.datetime(2026,12,23,10,0,tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())
   with patch.object(c,'now',slot),tempfile.TemporaryDirectory() as t,patch.object(c,'root',pathlib.Path(t)),patch.object(c,'feed',pathlib.Path(t)),patch.object(c,'feeds',[('source',c.A,15,'https://invalid.example.org')]),patch.object(c,'sys',argv=['collect.py']),patch.object(c,'pull',return_value=('source',[],'timeout')),patch.object(c,'publish'):
-   pk=c.root/'sources.json';data=c.item('source',c.A,'test','https://invalid.example.org/page',c.stamp(slot-1000));data['checked']=slot;c.save(pk,{'source':dict(time=slot-1000,ok=slot-1000,rows=[data])});c.main();r=c.load(c.feed/'current.json');self.assertEqual(r['updatedAt'],c.stamp(slot-1000));self.assertEqual(r['errors'],['source']);self.assertEqual(r['items'][0]['id'],data['id'])
+   pk=c.root/'sources.json';data=c.item('source',c.A,'test','https://invalid.example.org/page',c.stamp(slot-1000));data['checked']=slot;c.save(pk,{'source':{'time':slot-1000,'ok':slot-1000,'rows':[data]}});c.main();r=c.load(c.feed/'current.json');self.assertEqual(r['updatedAt'],c.stamp(slot-1000));self.assertEqual(r['errors'],['source']);self.assertEqual(r['items'][0]['id'],data['id'])
  def test_beijing_collection_schedule(self):
   tz=dt.timezone(dt.timedelta(hours=8))
   allowed=[(0,0),(4,0),(8,0),(9,0),(10,0),(10,30),(11,0),(11,30),(12,0),(12,30),(13,0),(13,30),(14,0),(14,30),(15,0),(15,30),(16,0),(16,30),(17,0),(19,0),(21,0)]
@@ -35,7 +48,7 @@ class Feed(unittest.TestCase):
   for h,m in [(0,30),(1,0),(3,30),(4,30),(5,0),(7,30),(8,30),(9,30),(10,15),(10,45),(16,45),(17,30),(18,0),(20,0),(21,30),(22,0),(23,59)]:
    ts=int(dt.datetime(2026,12,23,h,m,tzinfo=tz).timestamp());self.assertFalse(c.is_collection_time(ts),(h,m));self.assertEqual(c.collection_slot(ts),'')
   # UTC date differs from Beijing date.
-  self.assertTrue(c.is_collection_time(int(dt.datetime(2026,12,22,16,0,tzinfo=dt.timezone.utc).timestamp())))
+  self.assertTrue(c.is_collection_time(int(dt.datetime(2026,12,22,16,0,tzinfo=dt.timezone.utc).timestamp())))  # noqa: UP017
  def test_auto_collection_gated_by_beijing_schedule_and_manual_bypasses(self):
   tz=dt.timezone(dt.timedelta(hours=8))
   off=int(dt.datetime(2026,12,23,3,0,tzinfo=tz).timestamp())
@@ -54,9 +67,7 @@ class Feed(unittest.TestCase):
      self.assertTrue((feed/'current.json').exists())
      c.run_cycle()
      self.assertEqual(pull.call_count,1)
-    # Metadata persisted in sources.json keeps the slot idempotent.
     self.assertEqual(c.load(root/'sources.json').get('_collect_slot'),'2026-12-23 10:00')
-    # Manual refresh works outside schedule.
     req={'id':'rf_night','requestId':'rf_night','requestedAt':c.stamp(off-5),'raw':'{"id":"rf_night"}'}
     with patch.object(c,'now',off):
      with patch.object(c,'read_refresh_request',return_value=None):
@@ -68,10 +79,10 @@ class Feed(unittest.TestCase):
  def test_collector_never_calls_ai(self):
   self.assertFalse(hasattr(c,'ai'));self.assertFalse(hasattr(c,'enrich'))
   response={'results':[{'title':f'新闻{i}','url':f'https://example.org/{i}','content':'内容','publishedDate':'2026-12-23T00:00:00Z'} for i in range(6)]}
-  with tempfile.TemporaryDirectory() as t,patch.dict(c.os.environ,{'WB_SEARCH_URL':'https://search.example.test/search'}),patch.object(c,'now',int(dt.datetime(2026,12,23,10,0,tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())),patch.object(c,'requests') as req:
+  with tempfile.TemporaryDirectory(),patch.dict(c.os.environ,{'WB_SEARCH_URL':'https://search.example.test/search'}),patch.object(c,'now',int(dt.datetime(2026,12,23,10,0,tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())),patch.object(c,'requests') as req:
    req.get.return_value.json.return_value=response
    name,rows,err=c.pull(('主动搜索',c.A,480,''))
-   self.assertEqual((name,err),( '主动搜索',''))
+   self.assertEqual((name,err),('主动搜索',''))
    self.assertEqual(len(rows),4)
    req.get.assert_called_once();req.post.assert_not_called();req.Session.assert_not_called()
  def test_formats(self):
@@ -87,11 +98,12 @@ class Feed(unittest.TestCase):
    root=pathlib.Path(t)/'state';feed=pathlib.Path(t)/'feed';root.mkdir();feed.mkdir()
    row=c.item('source',c.A,'新文章','https://example.org/new',c.stamp(c.now));row['checked']=c.now;row['titleZh']='新文章'
    req={'id':'rf_1','requestId':'rf_1','requestedAt':c.stamp(c.now-5),'raw':'{"id":"rf_1"}'}
-   c.save(root/'sources.json',{'manual':c.now-10,'source':dict(time=c.now-100,ok=c.now-100,rows=[])})
+   c.save(root/'sources.json',{'manual':c.now-10,'source':{'time':c.now-100,'ok':c.now-100,'rows':[]}})
    events=[]
    def fake_publish():
     events.append('publish')
     snapshot=c.load(feed/'current.json')
+    self.assertIsInstance(snapshot,dict)
     self.assertFalse(ack.called)
    with patch.object(c.sys,'argv',['collect.py','--tick']),patch.object(c,'root',root),patch.object(c,'feed',feed),patch.object(c,'feeds',[('source',c.A,15,'https://example.org/feed')]),patch.object(c,'read_refresh_request',return_value=req),patch.object(c,'ack_refresh_request') as ack,patch.object(c,'publish',side_effect=fake_publish),patch.object(c,'pull',return_value=('source',[row],'')) as pull:
     c.run_cycle()
@@ -109,10 +121,9 @@ class Feed(unittest.TestCase):
    root=pathlib.Path(t)/'state';feed=pathlib.Path(t)/'feed';root.mkdir();feed.mkdir()
    row=c.item('source',c.A,'重试文章','https://example.org/retry',c.stamp(c.now));row['checked']=c.now;row['titleZh']='重试文章'
    req={'id':'rf_retry','requestId':'rf_retry','requestedAt':c.stamp(c.now-5),'raw':'{"id":"rf_retry"}'}
-   c.save(root/'sources.json',{'source':dict(time=c.now-100,ok=c.now-100,rows=[])})
+   c.save(root/'sources.json',{'source':{'time':c.now-100,'ok':c.now-100,'rows':[]}})
    with patch.object(c.sys,'argv',['collect.py','--tick']),patch.object(c,'root',root),patch.object(c,'feed',feed),patch.object(c,'feeds',[('source',c.A,15,'https://example.org/feed')]),patch.object(c,'read_refresh_request',return_value=req),patch.object(c,'ack_refresh_request') as ack,patch.object(c,'pull',return_value=('source',[row],'')):
-    with patch.object(c,'publish',side_effect=RuntimeError('network down')):
-     with self.assertRaises(RuntimeError): c.run_cycle()
+    with patch.object(c,'publish',side_effect=RuntimeError('network down')),self.assertRaises(RuntimeError):c.run_cycle()
     self.assertFalse(ack.called)
     self.assertNotIn('refresh_receipt',c.load(root/'sources.json'))
     with patch.object(c,'publish') as retried:c.run_cycle()
@@ -128,7 +139,7 @@ class Feed(unittest.TestCase):
    root=pathlib.Path(t)/'state';feed=pathlib.Path(t)/'feed';root.mkdir();feed.mkdir()
    req={'id':'rf_partial','requestId':'rf_partial','requestedAt':c.stamp(c.now-5),'raw':'{"id":"rf_partial"}'}
    old=c.item('source',c.A,'旧文章','https://example.org/old',c.stamp(c.now-1000));old['checked']=c.now;old['titleZh']='旧文章'
-   c.save(root/'sources.json',{'source':dict(time=c.now-100,ok=c.now-100,rows=[old])})
+   c.save(root/'sources.json',{'source':{'time':c.now-100,'ok':c.now-100,'rows':[old]}})
    with patch.object(c.sys,'argv',['collect.py','--tick']),patch.object(c,'root',root),patch.object(c,'feed',feed),patch.object(c,'feeds',[('source',c.A,15,'https://example.org/feed')]),patch.object(c,'read_refresh_request',return_value=req),patch.object(c,'ack_refresh_request') as ack,patch.object(c,'publish'),patch.object(c,'pull',return_value=('source',[],'timeout')):
     c.run_cycle()
     self.assertEqual(ack.call_count,1)
@@ -136,6 +147,92 @@ class Feed(unittest.TestCase):
    self.assertEqual(snapshot['refreshReceipt']['status'],'partial')
    self.assertEqual(snapshot['refreshReceipt']['failedSources'],['source'])
    self.assertEqual(snapshot['errors'],['source'])
+
+
+class StdlibParserFallbackTest(unittest.TestCase):
+ def test_html_markdown_structures_and_safety(self):
+  self.assertEqual(c.plain('<ul><li>one<li>two <b>bold</b></ul><ol><li>first</li><li>second</li></ol>'),'- one\n- two **bold**\n\n1. first\n2. second')
+  self.assertEqual(c.plain('<a href="https://example.com/a">link</a> <a href="javascript:alert(1)">bad</a>'),'[link](https://example.com/a) bad')
+  self.assertEqual(c.plain('<div>a<script>x</script>tail</div><svg><circle/></svg>svg<noscript>ns</noscript><form>f</form>end'),'atail\n\nsvgend')
+  out=c.plain('<pre><code>a < b &amp; c\nline2</code></pre><p>x <code>y`z</code> tail</p>')
+  self.assertIn('```\na < b & c\nline2\n```',out)
+  self.assertEqual(c.plain('<p><code>plaincode</code></p>'),'`plaincode`')
+  self.assertEqual(c.plain('<p>unclosed <b>bold <i>italic</p>'),'unclosed **bold *italic***')
+  self.assertEqual(len(c.plain('x'*34000)),32000)
+ def test_rss_namespaced_parsing_and_dtd_rejection(self):
+  rss_xml=b'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>T</title><item><title>One &amp; More</title><link>https://example.org/news/1</link><pubDate>Fri, 31 Dec 2026 03:00:00 GMT</pubDate><description><![CDATA[<p>sum</p>]]></description><content:encoded><![CDATA[<p>body</p>]]></content:encoded><media:thumbnail url="https://cdn.example.com/t.jpg"/></item><item><title>Two</title><link href="https://example.org/news/2"/><summary>sum2</summary></item></channel></rss>'
+  with patch.object(c,'fetch',return_value=rss_xml):
+   rows=c.rss('Feed',c.A,'https://example.org/feed',8)
+   self.assertEqual(len(rows),2)
+   self.assertEqual(rows[0]['title'],'One & More')
+   self.assertEqual(rows[0]['url'],'https://example.org/news/1')
+   self.assertEqual(rows[0]['_src'],'https://cdn.example.com/t.jpg')
+   self.assertEqual(rows[1]['url'],'https://example.org/news/2')
+   self.assertEqual(len(c.rss('Feed',c.A,'https://example.org/feed',1)),1)
+  atom_xml=b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Atom</title><link rel="alternate" href="https://example.org/atom/1"/><updated>2026-12-31T03:00:00Z</updated><summary>a</summary></entry></feed>'
+  with patch.object(c,'fetch',return_value=atom_xml):
+   arows=c.rss('Atom',c.A,'https://example.org/atom',5)
+   self.assertEqual(len(arows),1);self.assertEqual(arows[0]['url'],'https://example.org/atom/1')
+  bad_xml=b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss><channel><item><title>&xxe;</title></item></channel></rss>'
+  with patch.object(c,'fetch',return_value=bad_xml),self.assertRaises(ValueError):
+   c.rss('Evil',c.A,'https://example.org/evil',5)
+ def test_import_and_run_without_third_party_packages(self):
+  script="""
+import sys
+class Blocker:
+ def find_spec(self, fullname, path=None, target=None):
+  if fullname.split('.')[0] in ('lxml', 'PIL', 'requests'):
+   raise ModuleNotFoundError('blocked third-party import: ' + fullname)
+  return None
+sys.meta_path.insert(0, Blocker())
+import collect as c
+assert c.requests is None and c.Image is None
+assert c.plain('<p>ok <b>fine</b></p><script>bad()</script>') == 'ok **fine**'
+c.fetch = lambda u: b"<rss><channel><item><title>T1</title><link>https://example.org/1</link><description>d</description></item></channel></rss>"
+rows = c.rss('S', c.A, 'https://example.org/feed', 5)
+assert len(rows) == 1 and rows[0]['title'] == 'T1'
+c.image({'id': 'x', '_src': ''})
+"""
+  # setUpModule blocks subprocess.run only; Popen runs a clean stdlib-only interpreter.
+  proc=subprocess.Popen([sys.executable,'-B','-c',script],cwd=str(pathlib.Path(c.__file__).resolve().parent),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+  out,err=proc.communicate(timeout=20)
+  self.assertEqual(proc.returncode,0,out+'\n'+err)
+ def test_stdlib_urllib_fallback_fetch_and_search(self):
+  feed_bytes=b'<rss><channel><item><title>U1</title><link>https://example.org/u1</link><description>d</description></item></channel></rss>'
+  search_bytes=json.dumps({'results':[{'title':'S1','url':'https://example.org/s1','content':'c','publishedDate':'2026-12-31T00:00:00Z'}]}).encode()
+  big_payload=b'x'*(5_600_000)
+  class Handler(http.server.BaseHTTPRequestHandler):
+   def log_message(self,*args):
+    return
+   def do_GET(self):
+    if self.path=='/feed':
+     self.send_response(200);self.end_headers();self.wfile.write(feed_bytes)
+    elif self.path.startswith('/search'):
+     self.send_response(200);self.end_headers();self.wfile.write(search_bytes)
+    elif self.path=='/redirect':
+     self.send_response(302);self.send_header('Location','/feed');self.end_headers()
+    elif self.path=='/missing':
+     self.send_response(404);self.end_headers()
+    elif self.path=='/big':
+     self.send_response(200);self.end_headers()
+     try:self.wfile.write(big_payload)
+     except (BrokenPipeError,ConnectionResetError):return
+    else:
+     self.send_response(500);self.end_headers()
+  srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+  thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
+  base=f'http://127.0.0.1:{srv.server_address[1]}'
+  try:
+   with patch.object(c,'requests',None):
+    self.assertEqual(c.fetch(base+'/feed'),feed_bytes)
+    for path,code in [('/redirect','http302'),('/missing','http404'),('/big','size')]:
+     with self.assertRaises(ValueError) as ctx:c.fetch(base+path)
+     self.assertEqual(str(ctx.exception),code)
+    with patch.dict(c.os.environ,{'WB_SEARCH_URL':base+'/search'}):
+     name,rows,err=c.pull(('主动搜索',c.A,480,''))
+     self.assertEqual((name,err,len(rows)),('主动搜索','',1));self.assertEqual(rows[0]['title'],'S1')
+  finally:
+   srv.shutdown();srv.server_close();thread.join(2)
 
 
 class FileLockRegression(unittest.TestCase):

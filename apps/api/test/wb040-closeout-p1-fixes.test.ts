@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +56,12 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
   try {
     return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout waiting ${label}`)), ms); })]);
   } finally { if (timer) clearTimeout(timer); }
+}
+const IS_WIN = process.platform === 'win32';
+function gracefulChildStopSignal(child: ChildProcess): void {
+  // Windows kill('SIGTERM') force-terminates; send the same graceful shutdown request over IPC.
+  if (IS_WIN) { if (child.connected && typeof child.send === 'function') child.send('shutdown', () => {}); }
+  else child.kill('SIGTERM');
 }
 
 test('P1-1 (AC-AI-INBOX-02.001/.004): inbox.update custom summaryZh survives GET /api/inbox and refresh', async (t) => {
@@ -181,7 +187,7 @@ test('P1-2 (ADMIN-01.003): WB_EDITION=enterprise member aiPolicy.dailyLimit=1 en
     if (started) await started.shutdown();
     for (const k of envKeys) { const v = savedEnv.get(k); if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     process.exitCode = savedExitCode;
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -200,7 +206,7 @@ test('P1-3 (BACKUP-02.001): draining rejects new business & task pull but delive
   };
   delete childEnv.WB_RELAY_PORT;
   delete childEnv.WB_STANDALONE_DESKTOP;
-  const child = spawn(process.execPath, ['--import', 'tsx', 'apps/api/src/index.ts'], { cwd: V3_ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', 'tsx', 'apps/api/src/index.ts'], { cwd: V3_ROOT, env: childEnv, stdio: IS_WIN ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr?.on('data', (c: Buffer) => { stderr += c.toString('utf8'); });
   const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => { child.once('exit', (code, signal) => resolve({ code, signal })); });
@@ -261,7 +267,7 @@ test('P1-3 (BACKUP-02.001): draining rejects new business & task pull but delive
     await withTimeout(takenP, 10_000, 'worker take in-flight task');
     await sleep(150);
     sigSent = true;
-    child.kill('SIGTERM');
+    gracefulChildStopSignal(child);
     await sleep(120);
     // New business requests during drain must be rejected (503 server_draining or closed listener, never 2xx).
     for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/ai/chat']] as const) {
@@ -288,7 +294,7 @@ test('P1-3 (BACKUP-02.001): draining rejects new business & task pull but delive
     workerAgent.destroy();
     bizAgent.destroy();
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await Promise.race([exitPromise, sleep(2_000)]); }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // Deterministic drain-gate checks on app instance (exact 503 server_draining codes; reply passes).
@@ -395,7 +401,7 @@ test('P1-2b (ADMIN-01.003): concurrent sync chats respect dailyLimit=1 and upstr
     if (started) await started.shutdown();
     for (const k of envKeys) { const v = savedEnv.get(k); if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     process.exitCode = savedExitCode;
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -413,7 +419,21 @@ test('P1-3b (BACKUP-02.001): packaged server.mjs ONE_TASK=1 SIGNAL_MS=300 REPLY_
     WB_NEWS_DELIVERY: 'disabled', WB_DISABLE_PATROL: '1', WB_ALLOW_INSECURE_LOOPBACK_HTTP: '1', WB_OUTBOUND_ALLOWED_HOSTS: '127.0.0.1,localhost',
   };
   delete childEnv.WB_RELAY_PORT; delete childEnv.WB_STANDALONE_DESKTOP;
-  const child = spawn(process.execPath, ['apps/api/dist/server.mjs'], { cwd: V3_ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const distDir = join(V3_ROOT, 'apps/api/dist');
+  const distServer = join(distDir, 'server.mjs');
+  const distSchema = join(distDir, 'schema.sql');
+  if (!existsSync(distServer) || !existsSync(distSchema)) {
+    // Release desktop workflow runs API tests before its build step.
+    mkdirSync(distDir, { recursive: true });
+    const { build } = await import('esbuild');
+    await build({
+      entryPoints: [join(V3_ROOT, 'apps/api/src/index.ts')],
+      bundle: true, platform: 'node', target: 'node22', format: 'esm',
+      external: ['node:*'], minify: true, keepNames: true, outfile: distServer,
+    });
+    copyFileSync(join(V3_ROOT, 'apps/api/src/db/schema.sql'), distSchema);
+  }
+  const child = spawn(process.execPath, ['apps/api/dist/server.mjs'], { cwd: V3_ROOT, env: childEnv, stdio: IS_WIN ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr?.on('data', (c: Buffer) => { stderr += c.toString('utf8'); });
   const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => { child.once('exit', (code, signal) => resolve({ code, signal })); });
@@ -441,7 +461,7 @@ test('P1-3b (BACKUP-02.001): packaged server.mjs ONE_TASK=1 SIGNAL_MS=300 REPLY_
     assert.equal(taken.status, 200, taken.text);
     const task = { id: String(taken.body.id), session: String(taken.body.session) };
     const replyP = sleep(1_200).then(() => nodeHttpJson(port, 'POST', '/api/relay/reply', { ...task, text: replyText }, workerHeaders, freshAgent));
-    await sleep(300); child.kill('SIGTERM'); await sleep(150);
+    await sleep(300); gracefulChildStopSignal(child); await sleep(150);
     for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/ai/chat']] as const) {
       const nr = await nodeHttpJson(port, method, path, method === 'POST' ? { scopeId: 'global', message: '排空期新请求' } : undefined, authHeaders(tok.plainToken), freshAgent);
       assert.equal(nr.status, 503, `${method} ${path} expected 503 during drain, got ${nr.status}`); assert.equal(nr.body.code, 'server_draining');
@@ -456,6 +476,6 @@ test('P1-3b (BACKUP-02.001): packaged server.mjs ONE_TASK=1 SIGNAL_MS=300 REPLY_
   } finally {
     freshAgent.destroy();
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await Promise.race([exitPromise, sleep(2_000)]); }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
