@@ -248,7 +248,10 @@ test('V2.5 Parity: Daily Learning GET/progress/vault/ask/retry + capability rest
   }
 });
 
-test('V2.5 Parity: News list/detail/state/archive-note/chat/refresh + 4-tile stats', async () => {
+test('V2.5 Parity: News list/detail/state/archive-note/chat/refresh + 4-tile stats', async (t) => {
+  // Pin clock to 20:00 Beijing time (outside 10:00-17:00 news AI window) so the
+  // refresh contract never depends on the wall clock or runner timezone.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-29T12:00:00.000Z') });
   const db = openDatabase(':memory:', { initSchema: true });
   const sa = createUser(db, { username: 'sa', password: 'pass-sa-123', role: 'super_admin' });
   const tokSa = createUserApiToken(db, { userId: sa.id, name: 'sa-full', scopes: ['full'], allowDirectWrite: true });

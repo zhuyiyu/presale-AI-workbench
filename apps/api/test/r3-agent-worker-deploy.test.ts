@@ -5,13 +5,57 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMPOSE_EXAMPLE, composeEnv, dockerComposeConfig } from './docker-compose-helper.js';
+import { COMPOSE_EXAMPLE, composeEnv, dockerComposeConfig, type ComposeRunner } from './docker-compose-helper.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 test('docker compose config probe returns null instead of false-positive when docker is unavailable', () => {
   const env = composeEnv({ PATH: join(tmpdir(), 'wb-missing-docker-bin') });
   assert.equal(dockerComposeConfig([], env), null);
+});
+
+test('docker compose probe skips only when docker binary or compose plugin is unavailable', () => {
+  const calls: string[][] = [];
+  const pluginMissing: ComposeRunner = (args) => {
+    calls.push(args);
+    if (args[1] === 'version') {
+      return { status: 1, stdout: '', stderr: "docker: 'compose' is not a docker command." };
+    }
+    throw new Error('config must not run when compose plugin is missing');
+  };
+  assert.equal(dockerComposeConfig([], composeEnv(), pluginMissing), null);
+  assert.deepEqual(calls, [['compose', 'version']]);
+
+  const binaryMissing: ComposeRunner = () => ({
+    status: null,
+    stdout: '',
+    stderr: '',
+    error: new Error('spawnSync docker ENOENT'),
+  });
+  assert.equal(dockerComposeConfig([], composeEnv(), binaryMissing), null);
+
+  const nonComposeShim: ComposeRunner = () => ({
+    status: 0,
+    stdout: 'Usage:  docker [OPTIONS] COMMAND [ARG...]',
+    stderr: '',
+  });
+  assert.equal(dockerComposeConfig([], composeEnv(), nonComposeShim), null);
+});
+
+test('docker compose probe hard-fails on config errors once compose plugin is available', () => {
+  const calls: string[][] = [];
+  const configBroken: ComposeRunner = (args) => {
+    calls.push(args);
+    if (args[1] === 'version') {
+      return { status: 0, stdout: 'Docker Compose version v2.40.3', stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: "unknown shorthand flag: 'f' in -f" };
+  };
+  assert.throws(
+    () => dockerComposeConfig([], composeEnv(), configBroken),
+    /docker compose config failed.*unknown shorthand flag/s
+  );
+  assert.equal(calls.length, 2);
 });
 
 test('R3 deploy: Dockerfile worker entry, compose profile isolation, and empty-env expansion', (t) => {
