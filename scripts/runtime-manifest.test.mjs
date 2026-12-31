@@ -161,7 +161,7 @@ test('manifest --check CLI passes against real repository with host docker envir
     timeout: 60_000,
   });
   assert.equal(r.status, 0, r.stderr || r.stdout);
-  assert.match(r.stdout, /Runtime manifest check PASSED \(version=0\.4\.4/);
+  assert.match(r.stdout, /Runtime manifest check PASSED \(version=0\.4\.5/);
 });
 
 test('manifest compose version probe hard-fails on timeout, signal kill, or other anomalies instead of skipping', () => {

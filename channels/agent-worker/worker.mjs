@@ -13,7 +13,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const WORKER_VERSION = '0.4.4';
+export const WORKER_VERSION = '0.4.5';
 export const INSTANCE_ID_RE = /^[A-Za-z0-9._-]{16,64}$/;
 
 export class ConfigError extends Error {}

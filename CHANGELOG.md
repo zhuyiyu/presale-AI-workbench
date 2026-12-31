@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.5
+
+- 修复 Windows Release 打包检查 `runtime-manifest --check` 误报：严格探测 `docker compose version`（识别 exit 0 通用 Docker CLI 假 shim），仅在 Docker/Compose 插件明确缺失时跳过展开并打印 SKIP 说明；插件可用时配置错误与探测超时等异常仍硬失败，`--env-file` 改用跨平台临时空文件。
 ## 0.4.4
 
 - 修复 Windows Release 新闻采集状态与快照读写编码：统一显式使用 UTF-8，避免 Windows 默认 cp1252 读取中文状态报 charmap 错而误判状态损坏。

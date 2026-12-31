@@ -12,7 +12,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const CLI_VERSION = '0.4.4';
+export const CLI_VERSION = '0.4.5';
 
 export const EXIT = Object.freeze({
   OK: 0,
