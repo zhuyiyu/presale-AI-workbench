@@ -176,6 +176,22 @@ class StdlibParserFallbackTest(unittest.TestCase):
   bad_xml=b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss><channel><item><title>&xxe;</title></item></channel></rss>'
   with patch.object(c,'fetch',return_value=bad_xml),self.assertRaises(ValueError):
    c.rss('Evil',c.A,'https://example.org/evil',5)
+ def test_rss_gbk_gb2312_gb18030_and_utf8_bom(self):
+  for label,codec in [('GBK','gbk'),('gb2312','gb2312'),('GB18030','gb18030')]:
+   xml=f'<?xml version="1.0" encoding="{label}"?><rss version="2.0"><channel><title>中文源</title><item><title>科技中文标题{label}</title><link>https://example.org/{codec}</link><description><![CDATA[<p>摘要正文内容</p>]]></description></item></channel></rss>'.encode(codec)
+   with patch.object(c,'fetch',return_value=xml):
+    name,rows,err=c.pull(('Feed',c.A,60,'https://example.org/feed'))
+    self.assertEqual((name,err,len(rows)),('Feed','',1),codec)
+    self.assertEqual(rows[0]['title'],f'科技中文标题{label}')
+    self.assertIn('摘要正文内容',rows[0]['excerpt'])
+  bom_xml=b'\xef\xbb\xbf'+('<?xml version="1.0" encoding="UTF-8"?><rss><channel><item><title>带BOM标题</title><link>https://example.org/bom</link></item></channel></rss>').encode()
+  with patch.object(c,'fetch',return_value=bom_xml):
+   rows=c.rss('Bom',c.A,'https://example.org/bom',5)
+   self.assertEqual(len(rows),1);self.assertEqual(rows[0]['title'],'带BOM标题')
+  corrupt=b'<?xml version="1.0" encoding="GBK"?><rss><channel><item><title>bad\xff\xff</title></item></channel></rss>'
+  with self.assertRaises(ValueError):c._parse_xml(corrupt)
+  dtd_gbk=('<?xml version="1.0" encoding="GBK"?><!DOCTYPE rss [<!ENTITY x "y">]><rss><channel><item><title>中文</title></item></channel></rss>').encode('gbk')
+  with self.assertRaises(ValueError):c._parse_xml(dtd_gbk)
  def test_import_and_run_without_third_party_packages(self):
   script="""
 import sys

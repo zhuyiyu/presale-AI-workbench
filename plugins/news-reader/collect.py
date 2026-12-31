@@ -251,11 +251,27 @@ def fetch(u):
 def _localname(tag):
  if not isinstance(tag,str):return ''
  return tag.rsplit('}',1)[-1] if '}' in tag else tag
+_XML_DECL_RE=re.compile(r'^\s*<\?xml\s+[^>]*?\?>',re.IGNORECASE)
+_XML_DECL_ENC_BYTES_RE=re.compile(br'^\s*<\?xml\s+[^>]*?\bencoding\s*=\s*([\'"])([^\'"]+)\1',re.IGNORECASE)
+_XML_ENC_ATTR_RE=re.compile(r'\s+encoding\s*=\s*([\'"])[^\'"]*\1',re.IGNORECASE)
 def _parse_xml(raw):
- data=raw.encode('utf-8','ignore') if isinstance(raw,str) else bytes(raw)
- head=data[:16384].upper()
- if b'<!DOCTYPE' in head or b'<!ENTITY' in head:raise ValueError('dtd_disabled')
- return ET.fromstring(data)
+ if isinstance(raw,str):
+  text=raw.lstrip('\ufeff')
+ else:
+  data=bytes(raw)
+  data=data[3:] if data.startswith(b'\xef\xbb\xbf') else data
+  head=data[:16384].upper()
+  if b'<!DOCTYPE' in head or b'<!ENTITY' in head:raise ValueError('dtd_disabled')
+  m=_XML_DECL_ENC_BYTES_RE.search(data[:1024])
+  enc=m.group(2).decode('ascii') if m else 'utf-8'
+  try:text=data.decode(enc,'strict')
+  except (LookupError,UnicodeError) as e:raise ValueError('xml_decode_failed') from e
+  text=text.lstrip('\ufeff')
+ decl=_XML_DECL_RE.match(text)
+ if decl:text=text[:decl.start()]+_XML_ENC_ATTR_RE.sub('',decl.group(0),count=1)+text[decl.end():]
+ uhead=text[:65536].upper()
+ if '<!DOCTYPE' in uhead or '<!ENTITY' in uhead:raise ValueError('dtd_disabled')
+ return ET.fromstring(text)
 def rss(n,c,u,limit):
  tree=_parse_xml(fetch(u))
  entries=[e for e in tree.iter() if _localname(e.tag) in ('item','entry')][:limit]
