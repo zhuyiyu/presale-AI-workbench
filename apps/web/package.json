@@ -1,6 +1,6 @@
 {
   "name": "@workbench/web",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@workbench/shared": "0.4.2",
+    "@workbench/shared": "0.4.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

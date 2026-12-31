@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- 修复 Windows Release 新闻采集阻断：采集器移除 `lxml` 强依赖改用标准库解析（兼容 GBK/GB2312/GB18030 声明编码与 UTF-8 BOM），`PIL`/`requests` 缺失时优雅回退。
+- 修复 Windows API 测试在 `ok 148` 后挂死：新增子进程 IPC 优雅停止通道、有界子进程与 SSE 等待、临时目录清理重试及构建前 `dist` 按需构建，API 测试启用 120 秒超时与强制退出保护。
+
 ## 0.4.2
 
 - 修复 Windows Release 流水线阻塞：新闻采集器跨平台文件锁（POSIX fcntl / Windows msvcrt），Docker Compose 可用性探测与配置错误硬失败分离，修复 worker 测试子进程退出等待挂死并补充 60 分钟构建超时。

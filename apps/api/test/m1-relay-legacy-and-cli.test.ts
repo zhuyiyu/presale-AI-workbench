@@ -449,14 +449,14 @@ test('M1 Task 1.5: wb.mjs CLI & Skill copy have identical SHA-256, events/action
     // 6. wb status --human -> exit 0 (uses root product version)
     const statusRes = await run(['status', '--human'], tokNoDirect.plainToken);
     assert.equal(statusRes.code, EXIT.OK);
-    assert.match(statusRes.out, /Personal Workbench v0\.4\.2/);
+    assert.match(statusRes.out, /Personal Workbench v0\.4\.3/);
 
     // 7. schema keeps legacy version and exposes productVersion
     const schemaRes = await run(['schema'], tokNoDirect.plainToken);
     assert.equal(schemaRes.code, EXIT.OK);
     const schemaJson = JSON.parse(schemaRes.out) as { version: string; productVersion: string };
     assert.equal(schemaJson.version, '3.0.0-m1');
-    assert.equal(schemaJson.productVersion, '0.4.2');
+    assert.equal(schemaJson.productVersion, '0.4.3');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
     db.close();
