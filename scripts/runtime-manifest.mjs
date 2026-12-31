@@ -6,8 +6,9 @@
  * Usage: node scripts/runtime-manifest.mjs --check [--root <dir>] | --check-portable-dir <dir>
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const RUNTIME_MANIFEST = {
@@ -76,7 +77,12 @@ export function checkPortableDir(dir) {
   return { ok: failures.length === 0, dir: root, failures, checked };
 }
 const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export function checkRuntimeManifest(root = DEFAULT_ROOT) {
+const defaultDockerRun = (args, opts = {}) => {
+  const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 15_000, ...opts });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
+};
+export function checkRuntimeManifest(root = DEFAULT_ROOT, options = {}) {
+  const runDocker = options.run ?? defaultDockerRun;
   const failures = [];
   let checked = 0;
   const check = (name, ok, detail = '') => {
@@ -222,21 +228,47 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT) {
   check('compose healthcheck /health', /healthcheck:[\s\S]*\/health/.test(compose));
   check('compose no host app/legacy mount', !compose.includes(':/app/legacy:ro'));
   check('compose no SiYuan sync env or config', !/siyuan/i.test(compose));
-  if (spawnSync('docker', ['compose', 'version'], { stdio: 'ignore' }).status === 0) {
+  const skipped = [];
+  // Same strict probe standard as apps/api/test/docker-compose-helper.ts: skip compose config
+  // expansion only when docker or the compose plugin is unavailable (including exit-0 CLI shims);
+  // once `docker compose version` confirms Compose, any expansion error must hard-fail.
+  const version = runDocker(['compose', 'version'], { cwd: root, timeout: 15_000 });
+  const versionText = `${version.stdout ?? ''}\n${version.stderr ?? ''}`;
+  const composeMissing = Boolean(version.error) || version.status !== 0 ||
+    !/Docker Compose version/i.test(versionText) ||
+    /is not a docker command|unknown command/i.test(versionText);
+  if (composeMissing) {
+    const rawWhy = version.error?.message ?? `${version.stdout ?? ''} ${version.stderr ?? ''}`;
+    const why = rawWhy.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const note = `SKIP compose config variant 0-2 expansion (docker / compose plugin unavailable, probe status=${String(version.status)}${why ? `: ${why}` : ''}); static compose checks still enforced.`;
+    skipped.push(note);
+    console.log(note);
+  } else {
     const cf = full(M.cloudService.compose);
-    const variants = [
-      { args: [], env: {} },
-      { args: [], env: { WB_SYNC_HOST_DIR: '/tmp/fake-sync', SIYUAN_TOKEN: 'x' } },
-      { args: ['--profile', 'agent-worker'], env: { SIYUAN_BASE_URL: 'http://127.0.0.1:6806' } },
-    ];
-    variants.forEach((v, i) => {
-      const r = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', cf, ...v.args, 'config', '--format', 'json'], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...v.env } });
-      let cfg = null;
-      if (r.status === 0) { try { cfg = JSON.parse(r.stdout); } catch { cfg = null; } }
-      check(`compose config variant ${i} expands`, cfg !== null, (r.stderr || '').trim().slice(0, 160));
-      const keys = Object.values(cfg?.services ?? {}).flatMap((s) => Object.keys(s?.environment ?? {}));
-      check(`compose config variant ${i} has no SIYUAN_* env`, !keys.some((k) => /SIYUAN/i.test(k)));
-    });
+    // Windows has no /dev/null; use a real empty temp env file to isolate host .env files.
+    const envDir = mkdtempSync(join(tmpdir(), 'wb-manifest-env-'));
+    const emptyEnvFile = join(envDir, 'empty.env');
+    writeFileSync(emptyEnvFile, '');
+    try {
+      const variants = [
+        { args: [], env: {} },
+        { args: [], env: { WB_SYNC_HOST_DIR: '/tmp/fake-sync', SIYUAN_TOKEN: 'x' } },
+        { args: ['--profile', 'agent-worker'], env: { SIYUAN_BASE_URL: 'http://127.0.0.1:6806' } },
+      ];
+      variants.forEach((v, i) => {
+        const r = runDocker(['compose', '--env-file', emptyEnvFile, '-f', cf, ...v.args, 'config', '--format', 'json'], { cwd: root, env: { ...process.env, ...v.env }, timeout: 15_000 });
+        let cfg = null;
+        if (!r.error && r.status === 0 && typeof r.stdout === 'string') {
+          try { cfg = JSON.parse(r.stdout); } catch { cfg = null; }
+        }
+        const detail = (r.stderr || r.error?.message || (r.status !== 0 ? r.stdout : '') || 'docker compose config failed or returned invalid JSON').replace(/\s+/g, ' ').trim().slice(0, 200);
+        check(`compose config variant ${i} expands`, cfg !== null, detail);
+        const keys = Object.values(cfg?.services ?? {}).flatMap((s) => Object.keys(s?.environment ?? {}));
+        check(`compose config variant ${i} has no SIYUAN_* env`, !keys.some((k) => /SIYUAN/i.test(k)));
+      });
+    } finally {
+      rmSync(envDir, { recursive: true, force: true });
+    }
   }
   // CI / release entry contracts
   const ciText = wfs['.github/workflows/ci.yml'] ?? '';
@@ -251,7 +283,7 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT) {
     'scripts/check-release-inputs.mjs --strict-release', 'scripts/runtime-manifest.mjs --check',
     'uses: ./.github/workflows/build-desktop-exe.yml', 'GITHUB_REF_NAME', 'package.json', 'npm run build',
   ]);
-  return { ok: failures.length === 0, version: M.version, forms: ['standalone', 'cloud-thin', 'cloud-service'], failures, checked };
+  return { ok: failures.length === 0, version: M.version, forms: ['standalone', 'cloud-thin', 'cloud-service'], failures, checked, skipped };
 }
 function parseArgs(argv) {
   let check = false;
