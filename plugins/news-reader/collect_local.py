@@ -133,7 +133,7 @@ def _trusted_ts(value):
         return False
     try:
         c.stamp(value)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return True
 
@@ -235,11 +235,11 @@ def _parse_iso(value):
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except Exception:
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))  # noqa: FURB162
+    except Exception:  # noqa: BLE001
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)  # noqa: UP017
     return parsed.timestamp()
 
 
@@ -416,7 +416,7 @@ def _safe_pull(spec):
         if not isinstance(result, (tuple, list)) or len(result) < 3:
             return name, [], "invalid_result"
         rows, err = result[1], result[2]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return name, [], _error_category(exc)
     if err:
         return name, [], _error_category(err)
@@ -489,7 +489,7 @@ def _fresh_now():
     try:
         if c.now != _IMPORT_C_NOW:
             return int(c.now)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return int(time.time())
 
@@ -830,7 +830,7 @@ def _run_local(refresh=False, tick=False, public_feed=None):
         os.chmod(c.root, 0o700)
     lock_path = c.root / "lock"
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
-    with os.fdopen(lock_fd, "w") as lock:
+    with os.fdopen(lock_fd, "w", encoding="utf-8") as lock:
         file_lock.acquire_exclusive(lock, blocking=True)
         try:
             if public:

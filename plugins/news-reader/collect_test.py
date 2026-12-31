@@ -365,10 +365,14 @@ def _literal_open_mode(call):
     if isinstance(func, ast.Name) and func.id == "open":
         mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), call.args[1] if len(call.args) > 1 else None)
         return mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else "r"
-    if isinstance(func, ast.Attribute) and func.attr == "open" and call.args:
-        first = call.args[0]
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            return first.value
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os" and func.attr == "fdopen":
+        mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), call.args[1] if len(call.args) > 1 else None)
+        return mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else "r"
+    if isinstance(func, ast.Attribute) and func.attr == "open" and not (isinstance(func.value, ast.Name) and func.value.id in ("os", "Image")):
+        mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), call.args[0] if call.args else None)
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+            return mode.value
+        return None
     return None
 
 
@@ -384,23 +388,31 @@ class Utf8EncodingRegression(unittest.TestCase):
             self.assertEqual(path.read_bytes(), expected_bytes)
             self.assertEqual(c.load(path), data)
 
-    def test_production_modules_declare_utf8_for_text_io(self):
+    def test_all_news_reader_py_files_declare_utf8_for_text_io(self):
         base = pathlib.Path(c.__file__).resolve().parent
+        py_files = sorted(base.glob("*.py"))
+        expected = {
+            "collect.py", "collect_local.py", "file_lock.py",
+            "collect_test.py", "collect_local_test.py", "collect_local_cache_test.py",
+            "collect_local_public_test.py", "collect_local_r2_test.py", "collect_local_recovery_test.py",
+        }
+        self.assertTrue(expected.issubset({p.name for p in py_files}))
         checked = 0
-        for name in ("collect.py", "collect_local.py", "file_lock.py"):
-            tree = ast.parse((base / name).read_text(encoding="utf-8"), filename=name)
+        for path in py_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=path.name)
             for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
                 func = call.func
                 if isinstance(func, ast.Attribute) and func.attr in ("read_text", "write_text"):
                     checked += 1
-                    self.assertTrue(_has_utf8_encoding(call), f"{name}:{call.lineno} must pass encoding='utf-8'")
+                    self.assertTrue(_has_utf8_encoding(call), f"{path.name}:{call.lineno} must pass encoding='utf-8'")
                     continue
                 mode = _literal_open_mode(call)
                 if mode is None or "b" in mode:
                     continue
                 checked += 1
-                self.assertTrue(_has_utf8_encoding(call), f"{name}:{call.lineno} text open mode={mode}")
-        self.assertGreaterEqual(checked, 3)
+                self.assertTrue(_has_utf8_encoding(call), f"{path.name}:{call.lineno} text open mode={mode}")
+        self.assertGreaterEqual(len(py_files), 9)
+        self.assertGreaterEqual(checked, 40)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,13 @@
 # fmt: off
-import datetime as dt, io, json, os, pathlib, sys, tempfile, threading, unittest
+import datetime as dt
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
 from contextlib import contextmanager, redirect_stderr
 from unittest.mock import patch
 
@@ -22,11 +30,11 @@ def make_row(source, n, at, body=None, excerpt=None):
 
 
 def read_state(root):
-    return json.loads((root / "sources.json").read_text())
+    return json.loads((root / "sources.json").read_text(encoding="utf-8"))
 
 
 def read_snap(feed):
-    return json.loads((feed / "current.json").read_text())
+    return json.loads((feed / "current.json").read_text(encoding="utf-8"))
 
 
 @contextmanager
@@ -162,7 +170,7 @@ class LocalCacheSemanticsTest(unittest.TestCase):
             self.assertIsNotNone(call(root, feed, feeds, fake_pull, t2)); self.assertEqual((feed / "current.json").read_bytes(), snap_bytes)
             db = read_state(root)
             for name in ("A", "B"): self.assertEqual((db[name]["ok"], db[name]["time"], db[name]["fail"], db[name]["error"]), (0, t2, 1, "timeout"))
-            partial = json.loads(state_bytes); partial.pop("A"); (root / "sources.json").write_text(json.dumps(partial, ensure_ascii=False))
+            partial = json.loads(state_bytes); partial.pop("A"); (root / "sources.json").write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
             self.assertIsNotNone(call(root, feed, feeds, fake_pull, t3)); self.assertEqual((feed / "current.json").read_bytes(), snap_bytes)
             db = read_state(root)
             self.assertEqual((db["A"]["ok"], db["A"]["time"], db["A"]["fail"], db["A"]["error"]), (0, t3, 1, "timeout"))
@@ -189,7 +197,7 @@ class LocalCacheSemanticsTest(unittest.TestCase):
             def failing_replace(src, dst, *args, **kwargs):
                 if pathlib.Path(dst).name == "current.json": raise OSError("simulated public replace failure")
                 return real_replace(src, dst, *args, **kwargs)
-            with env(root, feed, feeds, fake_pull, t2), patch.object(local.os, "replace", side_effect=failing_replace):
+            with env(root, feed, feeds, fake_pull, t2), patch.object(local.os, "replace", side_effect=failing_replace):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
             self.assertEqual((feed / "current.json").read_bytes(), old_bytes); self.assertTrue((root / "pending").exists()); self.assertEqual(sorted(p.name for p in feed.iterdir()), ["current.json"])
             db = read_state(root)
@@ -220,19 +228,19 @@ class LocalCacheSemanticsTest(unittest.TestCase):
             def worker(at):
                 clocks[threading.get_ident()] = at
                 try: results.append(local.run_local(refresh=True))
-                except Exception as exc: errors.append(exc)
+                except Exception as exc: errors.append(exc)  # noqa: BLE001
             seen, reader_errors, stop_reader = [], [], threading.Event()
             def reader():
                 path = feed / "current.json"
                 while not stop_reader.is_set():
-                    try: raw = path.read_text()
+                    try: raw = path.read_text(encoding="utf-8")
                     except FileNotFoundError: stop_reader.wait(0.001); continue
-                    except Exception as exc: reader_errors.append(exc); break
+                    except Exception as exc: reader_errors.append(exc); break  # noqa: BLE001
                     try:
                         ids = tuple(x["id"] for x in json.loads(raw)["items"])
                         if ids not in (ids1, ids2): reader_errors.append(AssertionError(ids)); break
                         seen.append(ids)
-                    except Exception as exc: reader_errors.append(exc); break
+                    except Exception as exc: reader_errors.append(exc); break  # noqa: BLE001
                     stop_reader.wait(0.001)
             with patch.object(c, "root", root), patch.object(c, "feed", feed), patch.object(c, "feeds", feeds), \
                  patch.object(c, "pull", side_effect=fake_pull), patch.object(local.time, "time", side_effect=fake_time):
@@ -260,7 +268,7 @@ class LocalCacheSemanticsTest(unittest.TestCase):
             with self.assertRaises(local.LocalCollectError) as ctx: call(root, feed, feeds, fake_pull, earlier, refresh=True)
             self.assertIn("regression", str(ctx.exception)); self.assertEqual(((feed / "current.json").read_bytes(), (root / "sources.json").read_bytes()), (snap_bytes, state_bytes))
             untrusted = json.loads(state_bytes); untrusted["A"]["ok"] = 0; untrusted["B"]["ok"] = 0
-            (root / "sources.json").write_text(json.dumps(untrusted, ensure_ascii=False)); current["A"], current["B"] = ([], "timeout"), ([], "timeout")
+            (root / "sources.json").write_text(json.dumps(untrusted, ensure_ascii=False), encoding="utf-8"); current["A"], current["B"] = ([], "timeout"), ([], "timeout")
             with self.assertRaises(local.LocalCollectError) as ctx: call(root, feed, feeds, fake_pull, ts(10, 30), refresh=True)
             self.assertIn("untrusted", str(ctx.exception)); self.assertEqual((feed / "current.json").read_bytes(), snap_bytes)
             db = read_state(root)

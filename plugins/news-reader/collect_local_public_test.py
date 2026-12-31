@@ -1,5 +1,12 @@
 # fmt: off
-import io, json, os, pathlib, stat, sys, tempfile, unittest
+import io
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import unittest
 from contextlib import contextmanager, redirect_stderr
 from unittest.mock import patch
 
@@ -46,9 +53,9 @@ def private_fixture(base, at):
     root = base / "news-feed"; root.mkdir(); os.chmod(root, 0o700)
     feed = root / "feed"; feed.mkdir(); os.chmod(feed, 0o700)
     sync = root / "wb-sync"; sync.mkdir(); os.chmod(sync, 0o700)
-    sync_file = sync / "sync.json"; sync_file.write_text('{"siyuan":{"token":"SYNTHETIC_KEY_MARKER"}}'); os.chmod(sync_file, 0o600)
+    sync_file = sync / "sync.json"; sync_file.write_text('{"siyuan":{"token":"SYNTHETIC_KEY_MARKER"}}', encoding="utf-8"); os.chmod(sync_file, 0o600)
     old = feed / "current.json"
-    old.write_text(json.dumps({"updatedAt": c.stamp(at - 100), "errors": [], "items": [{"id": "old", "title": "old", "_src": "SYNTHETIC_KEY_MARKER", "checked": 1}]}))
+    old.write_text(json.dumps({"updatedAt": c.stamp(at - 100), "errors": [], "items": [{"id": "old", "title": "old", "_src": "SYNTHETIC_KEY_MARKER", "checked": 1}]}), encoding="utf-8")
     os.chmod(old, 0o600)
     return root, feed, sync, sync_file, old
 
@@ -69,7 +76,7 @@ class LocalPublicFeedTest(unittest.TestCase):
             self.assertEqual((mode(root), mode(feed), mode(feed / "current.json"), mode(root / "sources.json"), mode(root / "lock")), (0o700, 0o700, 0o600, 0o600, 0o600))
             self.assertEqual((info(root), info(sync), info(sync_file)), (root_info, sync_info, sync_file_info))
             self.assertNotEqual(info(feed / "current.json")[3], old_info[3])
-            raw = (feed / "current.json").read_text(); data = json.loads(raw)
+            raw = (feed / "current.json").read_text(encoding="utf-8"); data = json.loads(raw)
             self.assertEqual(sorted(p.name for p in feed.iterdir()), ["current.json"])
             self.assertTrue(set(data["items"][0]) <= PUBLIC_KEYS)
             self.assertNotIn("SYNTHETIC_KEY_MARKER", raw); self.assertNotIn("_src", raw); self.assertNotIn("checked", raw)
@@ -79,7 +86,7 @@ class LocalPublicFeedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t); t1, t2 = ts(10, 0), ts(10, 30)
             root, feed, sync, sync_file, old = private_fixture(base, t1)
-            old_fd = open(old, "rb")
+            old_fd = open(old, "rb")  # noqa: SIM115
             old_info, sync_info, root_info, sync_file_info = info(old), info(sync), info(root), info(sync_file)
             row1, row2 = make_row(1, t1), make_row(2, t2)
             current = {"row": row1}
@@ -112,7 +119,7 @@ class LocalPublicFeedTest(unittest.TestCase):
                 self.assertEqual((stat.S_IMODE(old_st.st_mode), old_st.st_ino), (0o600, old_info[3]))
                 self.assertEqual((info(root), info(sync), info(sync_file)), (root_info, sync_info, sync_file_info))
                 self.assertEqual(mode(sync), 0o700); self.assertEqual(mode(sync_file), 0o600)
-                raw1 = (feed / "current.json").read_text()
+                raw1 = (feed / "current.json").read_text(encoding="utf-8")
                 self.assertNotIn("SYNTHETIC_KEY_MARKER", raw1); self.assertNotIn("_src", raw1); self.assertNotIn("checked", raw1)
                 self.assertTrue(set(json.loads(raw1)["items"][0]) <= PUBLIC_KEYS)
                 self.assertEqual(sorted(p.name for p in feed.iterdir()), ["current.json"]); self.assertFalse((root / "pending").exists())
@@ -126,7 +133,7 @@ class LocalPublicFeedTest(unittest.TestCase):
                 self.assertEqual((mode(feed), new_info2[0]), (0o755, 0o644))
                 self.assertEqual((mode(root), mode(root / "sources.json"), mode(root / "lock"), mode(sync), mode(sync_file)), (0o700, 0o600, 0o600, 0o700, 0o600))
                 self.assertEqual(sorted(p.name for p in feed.iterdir()), ["current.json"])
-                raw2 = (feed / "current.json").read_text()
+                raw2 = (feed / "current.json").read_text(encoding="utf-8")
                 self.assertNotIn(row1["id"], raw2); self.assertNotIn("SYNTHETIC_KEY_MARKER", raw2)
                 self.assertEqual(stat.S_IMODE(os.fstat(old_fd.fileno()).st_mode), 0o600)
             finally:
@@ -142,8 +149,8 @@ class LocalPublicFeedTest(unittest.TestCase):
             self.assertEqual((code, out.getvalue()), (0, ""))
             self.assertEqual((mode(root), mode(feed), mode(feed / "current.json"), mode(root / "sources.json"), mode(root / "lock")), (0o700, 0o755, 0o644, 0o600, 0o600))
             self.assertEqual(sorted(p.name for p in feed.iterdir()), ["current.json"])
-            self.assertNotIn("SYNTHETIC_KEY_MARKER", (feed / "current.json").read_text())
-            self.assertEqual(json.loads((feed / "current.json").read_text())["items"][0]["id"], row["id"])
+            self.assertNotIn("SYNTHETIC_KEY_MARKER", (feed / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(json.loads((feed / "current.json").read_text(encoding="utf-8"))["items"][0]["id"], row["id"])
 
             base2 = base / "private"; root2, feed2 = base2 / "news-feed", base2 / "news-feed" / "feed"
             out2 = io.StringIO()
@@ -169,7 +176,7 @@ class LocalPublicFeedTest(unittest.TestCase):
             # Symlinked current.json inside an otherwise dedicated directory.
             root = base / "curroot"; root.mkdir(); os.chmod(root, 0o700)
             feed = root / "feed"; feed.mkdir(); os.chmod(feed, 0o700)
-            ext = base / "external.json"; ext.write_text('{"secret":"SYNTHETIC_KEY_MARKER"}'); os.chmod(ext, 0o600)
+            ext = base / "external.json"; ext.write_text('{"secret":"SYNTHETIC_KEY_MARKER"}', encoding="utf-8"); os.chmod(ext, 0o600)
             (feed / "current.json").symlink_to(ext)
             ext_info = info(ext)
             with env(root, feed, FEEDS, pull_ok, at, public="1") as pull:
@@ -181,14 +188,14 @@ class LocalPublicFeedTest(unittest.TestCase):
             # Mixed private file next to the snapshot.
             root = base / "mixroot"; root.mkdir(); os.chmod(root, 0o700)
             feed = root / "feed"; feed.mkdir(); os.chmod(feed, 0o700)
-            old = feed / "current.json"; old.write_text('{"updatedAt":"2026-12-23T01:00:00+00:00","errors":[],"items":[]}'); os.chmod(old, 0o600)
-            secret = feed / "sync.json"; secret.write_text('{"token":"SYNTHETIC_KEY_MARKER"}'); os.chmod(secret, 0o600)
+            old = feed / "current.json"; old.write_text('{"updatedAt":"2026-12-23T01:00:00+00:00","errors":[],"items":[]}', encoding="utf-8"); os.chmod(old, 0o600)
+            secret = feed / "sync.json"; secret.write_text('{"token":"SYNTHETIC_KEY_MARKER"}', encoding="utf-8"); os.chmod(secret, 0o600)
             old_bytes, entries_before = old.read_bytes(), sorted(p.name for p in feed.iterdir())
             with env(root, feed, FEEDS, pull_ok, at, public="1") as pull:
                 with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
                 pull.assert_not_called()
             self.assertEqual((old.read_bytes(), sorted(p.name for p in feed.iterdir()), mode(feed), mode(old)), (old_bytes, entries_before, 0o700, 0o600))
-            self.assertIn("SYNTHETIC_KEY_MARKER", secret.read_text())
+            self.assertIn("SYNTHETIC_KEY_MARKER", secret.read_text(encoding="utf-8"))
 
             # Private search subscription disables the public feed before any pull.
             root = base / "subroot"; root.mkdir(); os.chmod(root, 0o700)
@@ -205,15 +212,14 @@ class LocalPublicFeedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t); at = ts(10, 0); row = make_row(1, at)
             root, feed, sync, sync_file, old = private_fixture(base, at)
-            old_fd = open(old, "rb"); old_bytes, old_info = old.read_bytes(), info(old)
+            old_fd = open(old, "rb"); old_bytes, old_info = old.read_bytes(), info(old)  # noqa: SIM115
             real_replace = os.replace
             def failing_replace(src, dst, *args, **kwargs):
                 if pathlib.Path(dst).name == "current.json": raise OSError("simulated public replace failure")
                 return real_replace(src, dst, *args, **kwargs)
             try:
-                with env(root, feed, FEEDS, lambda spec: (spec[0], [row], ""), at, public="1"), \
-                     patch.object(local.os, "replace", side_effect=failing_replace):
-                    with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
+                with env(root, feed, FEEDS, lambda spec: (spec[0], [row], ""), at, public="1"), patch.object(local.os, "replace", side_effect=failing_replace), self.assertRaises(local.LocalCollectError):
+                    local.run_local(tick=True)
                 self.assertEqual((old.read_bytes(), mode(old), info(old)), (old_bytes, 0o600, old_info))
                 self.assertEqual((mode(root), mode(feed), sorted(p.name for p in feed.iterdir()), mode(root / "pending"), mode(root / "sources.json")), (0o700, 0o700, ["current.json"], 0o600, 0o600))
                 self.assertEqual(stat.S_IMODE(os.fstat(old_fd.fileno()).st_mode), 0o600)
@@ -226,7 +232,7 @@ class LocalPublicFeedTest(unittest.TestCase):
                 self.assertNotEqual(new_info[3], old_info[3])
                 self.assertEqual((mode(feed), new_info[0], mode(root), mode(root / "sources.json"), mode(sync), mode(sync_file)), (0o755, 0o644, 0o700, 0o600, 0o700, 0o600))
                 self.assertEqual((sorted(p.name for p in feed.iterdir()), (root / "pending").exists()), (["current.json"], False))
-                raw = (feed / "current.json").read_text()
+                raw = (feed / "current.json").read_text(encoding="utf-8")
                 self.assertNotIn("SYNTHETIC_KEY_MARKER", raw); self.assertNotIn("_src", raw); self.assertNotIn("checked", raw)
                 self.assertEqual(stat.S_IMODE(os.fstat(old_fd.fileno()).st_mode), 0o600)
             finally:

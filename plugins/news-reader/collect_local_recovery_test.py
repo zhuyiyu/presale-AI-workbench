@@ -1,5 +1,12 @@
 # fmt: off
-import datetime as dt, json, os, pathlib, stat, sys, tempfile, unittest
+import datetime as dt
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -56,7 +63,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
                 a10, a11, b11 = row("A", 10, t10), row("A", 11, t11), row("B", 11, t11)
                 cur = {"A": ([a10], ""), "B": ([], "timeout")}
-                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):
+                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):  # noqa: B023, SIM117
                     with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
                 self.assertEqual(((root / "sources.json").exists(), (root / "pending").exists(), (feed / "current.json").exists()), (True, True, False))
                 st_bytes = (root / "sources.json").read_bytes()
@@ -65,7 +72,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 self.assertEqual(([x["id"] for x in snap["items"]], snap["errors"], snap["updatedAt"]), ([a10["id"]], ["B"], c.stamp(t10)))
                 self.assertEqual(((root / "sources.json").read_bytes(), (root / "pending").exists()), (st_bytes, False))
                 cur["A"], cur["B"] = ([a11], ""), ([b11], "")
-                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t11) as pull:
+                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t11) as pull:  # noqa: B023
                     snap2 = local.run_local(tick=(mode == "cross_slot"), refresh=(mode == "manual")); self.assertEqual(pull.call_count, 2)
                 self.assertEqual(([x["id"] for x in snap2["items"]], snap2["errors"], snap2["updatedAt"]), ([a11["id"], b11["id"]], [], c.stamp(t11)))
 
@@ -78,7 +85,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 _, b9, cur = self.seed_six(root, feed, t9)
                 old_snap, a10 = (feed / "current.json").read_bytes(), row("A", 10, t10)
                 cur["A"], cur["B"] = ([a10], ""), ([], "timeout")
-                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):
+                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):  # noqa: B023, SIM117
                     with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
                 self.assertEqual((feed / "current.json").read_bytes(), old_snap)
                 before_retry = files_state(root, feed)
@@ -91,7 +98,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 self.assertEqual(([x["id"] for x in snap["items"]], snap["errors"], snap["updatedAt"], (root / "pending").exists()), ([a10["id"]] + [x["id"] for x in b9], ["B"], c.stamp(t10), False))
                 a11, b11 = row("A", 11, t11), row("B", 11, t11)
                 cur["A"], cur["B"] = ([a11], ""), ([b11], "")
-                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), max(t11, rec_ts)) as pull:
+                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), max(t11, rec_ts)) as pull:  # noqa: B023
                     snap2 = local.run_local(refresh=True); self.assertEqual(pull.call_count, 2)
                 self.assertEqual(([x["id"] for x in snap2["items"]], snap2["errors"]), ([a11["id"], b11["id"]], []))
 
@@ -109,11 +116,11 @@ class LocalRecoveryTest(unittest.TestCase):
                 with self.subTest(case=label, mode=mode), tempfile.TemporaryDirectory() as t:
                     root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
                     _, b9, cur = self.seed_six(root, feed, t9)
-                    db = json.loads((root / "sources.json").read_text()); mut(db)
-                    (root / "sources.json").write_text(json.dumps(db, ensure_ascii=False))
+                    db = json.loads((root / "sources.json").read_text(encoding="utf-8")); mut(db)
+                    (root / "sources.json").write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
                     before = files_state(root, feed)
                     cur["A"], cur["B"] = (([], "timeout") if mode == "double_fail" else ([row("A", 10, t10)], "")), ([], "timeout")
-                    with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10):
+                    with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10):  # noqa: B023
                         if mode == "a_ok_b_fail" or raises_on_double:
                             with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
                             self.assertEqual(files_state(root, feed), before)
@@ -128,7 +135,7 @@ class LocalRecoveryTest(unittest.TestCase):
             before = files_state(root, feed)
             conflict = dict(b9[0], source="A", title="FORGED", body="FORGED")
             cur["A"], cur["B"] = ([conflict], ""), ([], "timeout")
-            with env(root, feed, rev_feeds, lambda s: (s[0], *cur[s[0]]), t10):
+            with env(root, feed, rev_feeds, lambda s: (s[0], *cur[s[0]]), t10):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
             self.assertEqual(files_state(root, feed), before)
             same, a10 = dict(b9[0], source="A"), row("A", 10, t10)
@@ -165,7 +172,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 self.assertEqual(((root / "sources.json").read_bytes(), (feed / "current.json").read_bytes()), (tampered, base_snap))
             db = json.loads(base_state); db["B"]["ok"] = 0
             zero_b = json.dumps(db, ensure_ascii=False).encode(); (root / "sources.json").write_bytes(zero_b)
-            with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t11):
+            with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t11):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
             self.assertEqual(((root / "sources.json").read_bytes(), (feed / "current.json").read_bytes(), (root / "pending").exists()), (zero_b, base_snap, False))
 
@@ -183,7 +190,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 a10, b10 = row("A", 10, t10), row("B", 10, t10)
                 cur = {"A": ([a10], ""), "B": ([b10], "")}
                 fault = patch.object(pathlib.Path, "unlink", fail_unlink) if stage == "unlink" else fail_replace(stage)
-                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fault:
+                with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fault:  # noqa: B023, SIM117
                     with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
                 if stage == "pending":
                     self.assertEqual(((root / "pending").exists(), (root / "sources.json").read_bytes(), (feed / "current.json").read_bytes()), (False, old_state, old_snap))
@@ -201,7 +208,7 @@ class LocalRecoveryTest(unittest.TestCase):
             root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
             _, _, cur = self.seed_six(root, feed, t9)
             cur["A"], cur["B"] = ([row("A", 10, t10)], ""), ([row("B", 10, t10)], "")
-            with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):
+            with env(root, feed, FEEDS, lambda s: (s[0], *cur[s[0]]), t10), fail_replace("current.json"):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
             before_mode = files_state(root, feed)
             with env(root, feed, FEEDS, no_pull, t11, public="1") as pull:
@@ -249,8 +256,8 @@ class LocalRecoveryTest(unittest.TestCase):
         ]}
         def write_legacy(dir_root, dir_feed, rows_map):
             dir_root.mkdir(); dir_feed.mkdir()
-            (dir_root / "sources.json").write_text(json.dumps(legacy_state(rows_map), ensure_ascii=False))
-            (dir_feed / "current.json").write_text(json.dumps(legacy_snap, ensure_ascii=False))
+            (dir_root / "sources.json").write_text(json.dumps(legacy_state(rows_map), ensure_ascii=False), encoding="utf-8")
+            (dir_feed / "current.json").write_text(json.dumps(legacy_snap, ensure_ascii=False), encoding="utf-8")
         def fake_pull(spec):
             return spec[0], (legacy_rows["A"] if spec[0] == "A" else []), ""
         with tempfile.TemporaryDirectory() as t:
@@ -260,7 +267,7 @@ class LocalRecoveryTest(unittest.TestCase):
                 snap = local.run_local(tick=True)
             self.assertEqual(pull.call_count, 2)
             self.assertEqual((snap["errors"], [x["id"] for x in snap["items"]]), ([], [x["id"] for x in legacy_snap["items"]]))
-            db = json.loads((root / "sources.json").read_text())
+            db = json.loads((root / "sources.json").read_text(encoding="utf-8"))
             self.assertEqual([x["id"] for x in db["主动搜索"]["rows"]], [x["id"] for x in legacy_rows["主动搜索"]])
             self.assertEqual(db["_published_sources"]["主动搜索"], [x["id"] for x in legacy_rows["主动搜索"]])
 
@@ -268,7 +275,7 @@ class LocalRecoveryTest(unittest.TestCase):
             root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
             write_legacy(root, feed, {"A": legacy_rows["A"], "主动搜索": [search_row(1, t10), search_row(1, t10), search_row(3, t10)]})
             before = files_state(root, feed)
-            with env(root, feed, feeds, fake_pull, t11, search=""):
+            with env(root, feed, feeds, fake_pull, t11, search=""):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError) as ctx:
                     local.run_local(tick=True)
             self.assertIn("coverage", str(ctx.exception))
@@ -278,7 +285,7 @@ class LocalRecoveryTest(unittest.TestCase):
             root, feed = pathlib.Path(t) / "state", pathlib.Path(t) / "state" / "feed"
             write_legacy(root, feed, {"A": legacy_rows["A"]})
             before = files_state(root, feed)
-            with env(root, feed, feeds, fake_pull, t11, search=""):
+            with env(root, feed, feeds, fake_pull, t11, search=""):  # noqa: SIM117
                 with self.assertRaises(local.LocalCollectError) as ctx:
                     local.run_local(tick=True)
             self.assertIn("coverage", str(ctx.exception))
