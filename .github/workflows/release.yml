@@ -16,7 +16,7 @@ jobs:
       contents: read
 
   release-version:
-    name: Validate 0.4.1 Release Inputs
+    name: Validate 0.4.2 Release Inputs
     runs-on: ubuntu-latest
     permissions:
       contents: read

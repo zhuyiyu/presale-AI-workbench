@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- 修复 Windows Release 流水线阻塞：新闻采集器跨平台文件锁（POSIX fcntl / Windows msvcrt），Docker Compose 可用性探测与配置错误硬失败分离，修复 worker 测试子进程退出等待挂死并补充 60 分钟构建超时。
+- 固定资讯刷新契约测试时钟到新闻窗口外，消除北京时间窗口时段对 CI/Release 的时段性阻塞。
+
 ## 0.4.1
 
 - 修复侧边栏助手通道状态不同步：首次连接/重连回读权威状态，SSE `ai.channel_status` 与 20 秒离线自愈轮询保持连接状态及时刷新。
