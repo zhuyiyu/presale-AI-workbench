@@ -142,3 +142,38 @@ test('NEWS-VAULT-01: archive-note adds a note and marks archived without writing
     assert.equal((await fx.api.app.request('http://127.0.0.1/api/news/news_c/vault/saved', { headers: auth(fx.owner) })).status, 404);
   } finally { if (prevVault === undefined) delete process.env.WB_VAULT_DRAFT_DIR; else process.env.WB_VAULT_DRAFT_DIR = prevVault; await fx.dispose(); }
 });
+test('NEWS-VAULT-01: Windows backslash separators read back safely while traversal stays blocked', async () => {
+  const fx = await fixture(); const prevVault = process.env.WB_VAULT_DRAFT_DIR; const vaultDir = join(fx.tmp, 'vault-drafts');
+  process.env.WB_VAULT_DRAFT_DIR = vaultDir;
+  try {
+    const base = 'http://127.0.0.1/api/news/news_a';
+    const draft = '# 标题\n\n正文内容';
+    const confirmRes = await fx.api.app.request(`${base}/vault/confirm`, { method: 'POST', headers: auth(fx.owner), body: JSON.stringify({ confirmed: true, draft }) });
+    assert.equal(confirmRes.status, 200);
+    const confirmed = await readJson<{ path: string; relativePath: string; state: { vaultSavedAt: string } }>(confirmRes);
+    const absBackslash = confirmed.path.replace(/\//g, '\\');
+    const relBackslash = confirmed.relativePath.replace(/\//g, '\\');
+    let slashIdx = 0; const mixed = confirmed.path.replace(/\//g, () => (slashIdx++ % 2 === 0 ? '\\' : '/'));
+    for (const good of [confirmed.path, absBackslash, mixed, relBackslash]) {
+      const resolved = resolveVaultDraftPath(good, vaultDir);
+      assert.ok(resolved, `expected safe resolution for ${good}`);
+      assert.equal(readFileSync(resolved, 'utf8'), draft);
+    }
+    fx.db.prepare('UPDATE news_user_states SET state_json = ? WHERE user_id = (SELECT id FROM users WHERE username = ?) AND item_id = ?').run(JSON.stringify({ archived: true, vaultDraftPath: absBackslash, vaultSavedAt: confirmed.state.vaultSavedAt }), 'news-owner', 'news_a');
+    const savedRes = await fx.api.app.request(`${base}/vault/saved`, { headers: auth(fx.owner) });
+    assert.equal(savedRes.status, 200);
+    const saved = await readJson<{ path: string; content: string }>(savedRes);
+    assert.deepEqual([saved.path, saved.content], [absBackslash, draft]);
+    const secretFile = join(fx.tmp, 'outside-secret.md'); writeFileSync(secretFile, 'OUTSIDE_SECRET');
+    const backslashOutside = secretFile.replace(/\//g, '\\');
+    const traversal = ['..\\outside-secret.md', '..\\..\\outside-secret.md', 'u-test\\..\\..\\outside-secret.md', backslashOutside, `${vaultDir.replace(/\//g, '\\')}\\..\\outside-secret.md`, `..\\${String.fromCharCode(0)}escape.md`, '', '   '];
+    for (const bad of traversal) assert.equal(resolveVaultDraftPath(bad, vaultDir), null, bad);
+    let symlinked = false; try { symlinkSync(secretFile, join(vaultDir, 'escape.md')); symlinked = true; } catch { /* symlink unavailable */ }
+    if (symlinked) assert.equal(resolveVaultDraftPath(join(vaultDir, 'escape.md').replace(/\//g, '\\'), vaultDir), null);
+    for (const badPath of ['..\\outside-secret.md', backslashOutside]) {
+      fx.db.prepare('UPDATE news_user_states SET state_json = ? WHERE user_id = (SELECT id FROM users WHERE username = ?) AND item_id = ?').run(JSON.stringify({ archived: true, vaultDraftPath: badPath, vaultSavedAt: confirmed.state.vaultSavedAt }), 'news-owner', 'news_a');
+      const blocked = await fx.api.app.request(`${base}/vault/saved`, { headers: auth(fx.owner) });
+      assert.ok([400, 403, 404].includes(blocked.status)); assert.equal((await blocked.text()).includes('OUTSIDE_SECRET'), false);
+    }
+  } finally { if (prevVault === undefined) delete process.env.WB_VAULT_DRAFT_DIR; else process.env.WB_VAULT_DRAFT_DIR = prevVault; await fx.dispose(); }
+});

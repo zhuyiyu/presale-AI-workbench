@@ -1,5 +1,11 @@
 # fmt: off
-import datetime as dt, json, os, pathlib, sys, tempfile, unittest
+import datetime as dt
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -58,9 +64,9 @@ class LocalR2PendingTest(unittest.TestCase):
             call(root, feed, feeds, fake_pull, t9)
             old_bytes = (feed / "current.json").read_bytes()
             current["row"] = a10
-            with env(root, feed, feeds, fake_pull, t10), replace_failer():
-                with self.assertRaises(local.LocalCollectError): local.run_local(tick=True)
-            db = json.loads((root / "sources.json").read_text())
+            with env(root, feed, feeds, fake_pull, t10), replace_failer(), self.assertRaises(local.LocalCollectError):
+                local.run_local(tick=True)
+            db = json.loads((root / "sources.json").read_text(encoding="utf-8"))
             self.assertEqual(db["A"]["rows"][0]["id"], a10["id"])
             self.assertTrue((root / "pending").exists())
             self.assertEqual((feed / "current.json").read_bytes(), old_bytes)
@@ -88,8 +94,8 @@ class LocalR2PendingTest(unittest.TestCase):
                 return spec[0], [current["row"]], ""
             call(root, feed, feeds, fake_pull, t9, refresh=True)
             current["row"] = a10
-            with env(root, feed, feeds, fake_pull, t10), replace_failer():
-                with self.assertRaises(local.LocalCollectError): local.run_local(refresh=True)
+            with env(root, feed, feeds, fake_pull, t10), replace_failer(), self.assertRaises(local.LocalCollectError):
+                local.run_local(refresh=True)
             self.assertTrue((root / "pending").exists())
             current["row"] = a11
             with env(root, feed, feeds, fake_pull, t10) as pull:
@@ -115,7 +121,7 @@ class LocalR2CacheTest(unittest.TestCase):
             t1, t2 = ts(10), ts(10, 30)
             _, current, fake_pull = self.seed_six(root, feed, t1)
             snap_bytes = (feed / "current.json").read_bytes()
-            bad = json.loads((root / "sources.json").read_text()); bad["B"]["rows"][1] = {}
+            bad = json.loads((root / "sources.json").read_text(encoding="utf-8")); bad["B"]["rows"][1] = {}
             bad_bytes = json.dumps(bad, ensure_ascii=False).encode(); (root / "sources.json").write_bytes(bad_bytes)
             current["A"], current["B"] = ([], "timeout"), ([], "timeout")
             with self.assertRaises(local.LocalCollectError) as ctx:
@@ -123,7 +129,7 @@ class LocalR2CacheTest(unittest.TestCase):
             self.assertIn("corrupt", str(ctx.exception))
             self.assertEqual((feed / "current.json").read_bytes(), snap_bytes)
             self.assertEqual((root / "sources.json").read_bytes(), bad_bytes)
-            self.assertEqual(len(json.loads((feed / "current.json").read_text())["items"]), 6)
+            self.assertEqual(len(json.loads((feed / "current.json").read_text(encoding="utf-8"))["items"]), 6)
 
     def test_deleted_failed_source_cache_refuses_shrink(self):
         with tempfile.TemporaryDirectory() as t:
@@ -131,14 +137,14 @@ class LocalR2CacheTest(unittest.TestCase):
             t1, t2 = ts(10), ts(10, 30)
             _, current, fake_pull = self.seed_six(root, feed, t1)
             snap_bytes = (feed / "current.json").read_bytes()
-            db = json.loads((root / "sources.json").read_text()); db.pop("B")
-            (root / "sources.json").write_text(json.dumps(db, ensure_ascii=False))
+            db = json.loads((root / "sources.json").read_text(encoding="utf-8")); db.pop("B")
+            (root / "sources.json").write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
             current["A"], current["B"] = ([make_row("A", 10, t2)], ""), ([], "timeout")
             with self.assertRaises(local.LocalCollectError) as ctx:
                 call(root, feed, FEEDS, fake_pull, t2, refresh=True)
             self.assertIn("cache", str(ctx.exception))
             self.assertEqual((feed / "current.json").read_bytes(), snap_bytes)
-            self.assertEqual(len(json.loads((feed / "current.json").read_text())["items"]), 6)
+            self.assertEqual(len(json.loads((feed / "current.json").read_text(encoding="utf-8"))["items"]), 6)
 
     def test_new_source_without_history_can_fail_without_blocking_publish(self):
         with tempfile.TemporaryDirectory() as t:

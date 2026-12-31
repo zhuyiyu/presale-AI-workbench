@@ -1,6 +1,9 @@
+import ast
+import contextlib
 import datetime as dt
 import errno
 import http.server
+import io
 import json
 import pathlib
 import subprocess
@@ -255,13 +258,13 @@ class FileLockRegression(unittest.TestCase):
     def test_nonblocking_rejects_and_blocking_waits_until_release(self):
         with tempfile.TemporaryDirectory() as t:
             path = pathlib.Path(t) / "lock"
-            holder = path.open("w")
+            holder = path.open("w", encoding="utf-8")
             waiter_acquired = threading.Event()
             errors = []
 
             def waiter():
                 try:
-                    with path.open("a") as handle:
+                    with path.open("a", encoding="utf-8") as handle:
                         file_lock.acquire_exclusive(handle, blocking=True)
                         waiter_acquired.set()
                         file_lock.release(handle)
@@ -272,7 +275,7 @@ class FileLockRegression(unittest.TestCase):
             thread = None
             released = False
             try:
-                with path.open("a") as other, self.assertRaises(BlockingIOError):
+                with path.open("a", encoding="utf-8") as other, self.assertRaises(BlockingIOError):
                     file_lock.acquire_exclusive(other, blocking=False)
                 thread = threading.Thread(target=waiter)
                 thread.start()
@@ -293,7 +296,7 @@ class FileLockRegression(unittest.TestCase):
     def test_collect_main_refuses_when_lock_held(self):
         with tempfile.TemporaryDirectory() as t:
             root = pathlib.Path(t)
-            with patch.object(c, "root", root), (root / "lock").open("w") as held:
+            with patch.object(c, "root", root), (root / "lock").open("w", encoding="utf-8") as held:
                 file_lock.acquire_exclusive(held, blocking=False)
                 try:
                     with self.assertRaises(BlockingIOError):
@@ -323,7 +326,7 @@ class FileLockRegression(unittest.TestCase):
                 patch.object(file_lock, "fcntl", None),
                 patch.object(file_lock, "msvcrt", fake),
                 patch.object(file_lock.time, "sleep", return_value=None) as sleep,
-                path.open("w") as handle,
+                path.open("w", encoding="utf-8") as handle,
             ):
                 file_lock.acquire_exclusive(handle, blocking=True)
                 self.assertEqual(fake.calls, [(fake.LK_NBLCK, 1)] * 3)
@@ -334,11 +337,70 @@ class FileLockRegression(unittest.TestCase):
             with (
                 patch.object(file_lock, "fcntl", None),
                 patch.object(file_lock, "msvcrt", busy),
-                path.open("w") as handle,
+                path.open("w", encoding="utf-8") as handle,
                 self.assertRaises(BlockingIOError),
             ):
                 file_lock.acquire_exclusive(handle, blocking=False)
             self.assertEqual(busy.calls, [(busy.LK_NBLCK, 1)])
+
+
+@contextlib.contextmanager
+def simulated_cp1252_locale():
+    real_text_encoding = io.text_encoding
+
+    def fake_text_encoding(encoding=None):
+        return "cp1252" if encoding in (None, "locale") else real_text_encoding(encoding)
+
+    with patch.object(io, "text_encoding", fake_text_encoding), patch("locale.getpreferredencoding", return_value="cp1252"):
+        yield
+
+
+def _has_utf8_encoding(call):
+    enc = next((kw.value for kw in call.keywords if kw.arg == "encoding"), None)
+    return isinstance(enc, ast.Constant) and enc.value == "utf-8"
+
+
+def _literal_open_mode(call):
+    func = call.func
+    if isinstance(func, ast.Name) and func.id == "open":
+        mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), call.args[1] if len(call.args) > 1 else None)
+        return mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else "r"
+    if isinstance(func, ast.Attribute) and func.attr == "open" and call.args:
+        first = call.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            return first.value
+    return None
+
+
+class Utf8EncodingRegression(unittest.TestCase):
+    def test_save_and_load_roundtrip_utf8_under_cp1252_locale(self):
+        data = {"主动搜索": {"rows": [{"id": "r1", "title": "货币公开新闻", "body": "中文正文摘要"}]}}
+        expected_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        with tempfile.TemporaryDirectory() as t, simulated_cp1252_locale():
+            path = pathlib.Path(t) / "sources.json"
+            path.write_bytes(expected_bytes)
+            self.assertEqual(c.load(path), data)
+            c.save(path, data)
+            self.assertEqual(path.read_bytes(), expected_bytes)
+            self.assertEqual(c.load(path), data)
+
+    def test_production_modules_declare_utf8_for_text_io(self):
+        base = pathlib.Path(c.__file__).resolve().parent
+        checked = 0
+        for name in ("collect.py", "collect_local.py", "file_lock.py"):
+            tree = ast.parse((base / name).read_text(encoding="utf-8"), filename=name)
+            for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+                func = call.func
+                if isinstance(func, ast.Attribute) and func.attr in ("read_text", "write_text"):
+                    checked += 1
+                    self.assertTrue(_has_utf8_encoding(call), f"{name}:{call.lineno} must pass encoding='utf-8'")
+                    continue
+                mode = _literal_open_mode(call)
+                if mode is None or "b" in mode:
+                    continue
+                checked += 1
+                self.assertTrue(_has_utf8_encoding(call), f"{name}:{call.lineno} text open mode={mode}")
+        self.assertGreaterEqual(checked, 3)
 
 
 if __name__ == "__main__":

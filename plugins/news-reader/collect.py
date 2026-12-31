@@ -105,9 +105,9 @@ def ack_refresh_request(req):
   return r.stdout==b'1'
  except Exception as e:  # noqa: BLE001
   print('refresh ack',type(e).__name__,flush=True);return False
-def load(p):return json.loads(p.read_text()) if p.exists() else {}
+def load(p):return json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
 def save(p,d):
- tmp=p.with_suffix('.next');tmp.write_text(json.dumps(d,ensure_ascii=False));tmp.replace(p)
+ tmp=p.with_suffix('.next');tmp.write_text(json.dumps(d,ensure_ascii=False),encoding='utf-8');tmp.replace(p)
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()[:24]
 def stamp(t):return dt.datetime.fromtimestamp(t,utc).isoformat()
 def date(s):
@@ -328,7 +328,7 @@ def publish():
  subprocess.run(['rsync','-rt','--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r','--exclude=*.next','--exclude=current.json','-e',' '.join(ssh),str(feed)+'/',target+':'+dest+'/'],check=True,timeout=65)
  subprocess.run(['rsync','-rt','--chmod=Fu=rw,Fgo=r','-e',' '.join(ssh),str(feed/'current.json'),target+':'+dest+'/current.json'],check=True,timeout=35)
 def main():
- with (root/'lock').open('w') as lock:
+ with (root/'lock').open('w',encoding='utf-8') as lock:
   file_lock.acquire_exclusive(lock,blocking=False);run_cycle()
 def run_cycle():
  path=root/'sources.json';db=load(path);start=time.time()

@@ -79,12 +79,13 @@ export function parseKnowledgeValueReply(reply: string): KnowledgeValueResult | 
 }
 export function resolveVaultDraftPath(candidatePath: string, vaultDir: string): string | null {
   const raw = String(candidatePath ?? '').trim();
-  if (!raw || raw.length > 4096 || raw.includes('\0') || raw.includes('\\')) return null;
+  if (!raw || raw.length > 4096 || raw.includes('\0')) return null;
+  const unified = raw.replace(/\\/g, '/');
   const root = resolve(vaultDir);
   try {
     if (!existsSync(root) || !statSync(root).isDirectory()) return null;
     const realRoot = realpathSync(root);
-    const target = isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
+    const target = isAbsolute(unified) ? resolve(unified) : resolve(root, unified);
     if (!target.startsWith(`${root}${sep}`) || !existsSync(target) || !statSync(target).isFile()) return null;
     const realTarget = realpathSync(target);
     return realTarget.startsWith(`${realRoot}${sep}`) ? realTarget : null;
