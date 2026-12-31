@@ -10,6 +10,7 @@ permissions:
 jobs:
   build-windows-desktop:
     runs-on: windows-latest
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
