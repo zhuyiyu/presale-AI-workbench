@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+
+- 修复 Windows Release 新闻采集状态与快照读写编码：统一显式使用 UTF-8，避免 Windows 默认 cp1252 读取中文状态报 charmap 错而误判状态损坏。
+- 修复 Windows 知识库草稿回读 404：草稿路径校验兼容反斜杠分隔符，同时保留根目录前缀与 realpath 防路径穿越保护。
+
 ## 0.4.3
 
 - 修复 Windows Release 新闻采集阻断：采集器移除 `lxml` 强依赖改用标准库解析（兼容 GBK/GB2312/GB18030 声明编码与 UTF-8 BOM），`PIL`/`requests` 缺失时优雅回退。

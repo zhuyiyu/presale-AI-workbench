@@ -438,7 +438,7 @@ test('R3 item 4: independent worker registers 1.1, chats, answers article, fails
     assert.equal(agent.protocolVersion, '1.1');
     assert.match(String(agent.instanceId), /^[A-Za-z0-9._-]{16,64}$/);
     assert.deepEqual(agent.capabilities, { memory: false, hostDocs: false, structuredOutput: false });
-    assert.equal(agent.version, '0.4.3');
+    assert.equal(agent.version, '0.4.4');
     const catalog = online.catalog as { defaultModel: string; models: Array<{ id: string }> };
     assert.equal(catalog.defaultModel, 'mock-model');
     assert.deepEqual(catalog.models.map((m) => m.id).sort(), ['mock-learning-model', 'mock-model']);

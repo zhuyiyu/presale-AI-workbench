@@ -77,13 +77,13 @@ test('R1 CI runs real typecheck, tests, builds, release checks, manifest check a
   }
   assert.doesNotMatch(ci, /\.wb-login/);
 });
-test('runtime manifest --check validates all three 0.4.3 delivery forms and rejects broken workflow refs', (t) => {
+test('runtime manifest --check validates all three 0.4.4 delivery forms and rejects broken workflow refs', (t) => {
   assert.ok(existsSync(join(ROOT, 'scripts/runtime-manifest.mjs')));
   const ok = run(['scripts/runtime-manifest.mjs', '--check']);
   assert.equal(ok.status, 0, ok.stderr || ok.stdout);
-  assert.match(ok.stdout, /0\.4\.3/);
+  assert.match(ok.stdout, /0\.4\.4/);
   for (const form of ['standalone', 'cloud-thin', 'cloud-service']) assert.ok(ok.stdout.includes(form));
-  assert.equal(JSON.parse(read('package.json')).version, '0.4.3');
+  assert.equal(JSON.parse(read('package.json')).version, '0.4.4');
   assert.equal(run(['scripts/check-release-inputs.mjs', '--strict-release']).status, 0);
   const dir = copyFixture(t);
   const ciPath = join(dir, '.github/workflows/ci.yml');

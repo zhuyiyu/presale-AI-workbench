@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const SERVER_INFO = Object.freeze({ name: 'personal-workbench-mcp', version: '0.4.3' });
+const SERVER_INFO = Object.freeze({ name: 'personal-workbench-mcp', version: '0.4.4' });
 const PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_BASE_URL = 'http://127.0.0.1:18097';
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
