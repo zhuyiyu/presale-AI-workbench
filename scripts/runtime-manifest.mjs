@@ -229,15 +229,25 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT, options = {}) {
   check('compose no host app/legacy mount', !compose.includes(':/app/legacy:ro'));
   check('compose no SiYuan sync env or config', !/siyuan/i.test(compose));
   const skipped = [];
-  // Same strict probe standard as apps/api/test/docker-compose-helper.ts: skip compose config
-  // expansion only when docker or the compose plugin is unavailable (including exit-0 CLI shims);
-  // once `docker compose version` confirms Compose, any expansion error must hard-fail.
+  // Skip ONLY confirmed missing docker (ENOENT) / missing compose plugin / generic Docker CLI
+  // usage; probe timeouts (ETIMEDOUT, signal kill) and other anomalies must hard-fail.
   const version = runDocker(['compose', 'version'], { cwd: root, timeout: 15_000 });
   const versionText = `${version.stdout ?? ''}\n${version.stderr ?? ''}`;
-  const composeMissing = Boolean(version.error) || version.status !== 0 ||
-    !/Docker Compose version/i.test(versionText) ||
-    /is not a docker command|unknown command/i.test(versionText);
-  if (composeMissing) {
+  const errorCode = version.error?.code;
+  const dockerUsageOnly = /Usage:\s+docker\b/i.test(versionText) && !/Docker Compose version/i.test(versionText);
+  const pluginMissingText = /is not a docker command|unknown command/i.test(versionText);
+  let probeState;
+  if (version.error && errorCode !== 'ENOENT') probeState = 'fail';
+  else if (errorCode === 'ENOENT') probeState = 'skip';
+  else if (version.status === null) probeState = 'fail';
+  else if (pluginMissingText || dockerUsageOnly) probeState = 'skip';
+  else if (version.status !== 0) probeState = 'fail';
+  else if (/Docker Compose version/i.test(versionText)) probeState = 'ok';
+  else probeState = 'fail';
+  if (probeState === 'fail') {
+    const rawDetail = version.error?.message || `${version.stderr ?? ''} ${version.stdout ?? ''}` || 'no output';
+    check('docker compose version probe', false, `status=${String(version.status)}, detail=${rawDetail.replace(/\s+/g, ' ').trim().slice(0, 160)}`);
+  } else if (probeState === 'skip') {
     const rawWhy = version.error?.message ?? `${version.stdout ?? ''} ${version.stderr ?? ''}`;
     const why = rawWhy.replace(/\s+/g, ' ').trim().slice(0, 120);
     const note = `SKIP compose config variant 0-2 expansion (docker / compose plugin unavailable, probe status=${String(version.status)}${why ? `: ${why}` : ''}); static compose checks still enforced.`;
@@ -248,8 +258,8 @@ export function checkRuntimeManifest(root = DEFAULT_ROOT, options = {}) {
     // Windows has no /dev/null; use a real empty temp env file to isolate host .env files.
     const envDir = mkdtempSync(join(tmpdir(), 'wb-manifest-env-'));
     const emptyEnvFile = join(envDir, 'empty.env');
-    writeFileSync(emptyEnvFile, '');
     try {
+      writeFileSync(emptyEnvFile, '');
       const variants = [
         { args: [], env: {} },
         { args: [], env: { WB_SYNC_HOST_DIR: '/tmp/fake-sync', SIYUAN_TOKEN: 'x' } },

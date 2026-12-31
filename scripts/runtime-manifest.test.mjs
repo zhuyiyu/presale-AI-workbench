@@ -163,3 +163,30 @@ test('manifest --check CLI passes against real repository with host docker envir
   assert.equal(r.status, 0, r.stderr || r.stdout);
   assert.match(r.stdout, /Runtime manifest check PASSED \(version=0\.4\.4/);
 });
+
+test('manifest compose version probe hard-fails on timeout, signal kill, or other anomalies instead of skipping', () => {
+  const anomalies = [
+    { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync docker ETIMEDOUT'), { code: 'ETIMEDOUT' }) },
+    { status: null, stdout: 'Usage:  docker [OPTIONS] COMMAND [ARG...]', stderr: '', error: Object.assign(new Error('spawnSync docker ETIMEDOUT'), { code: 'ETIMEDOUT' }) },
+    { status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: undefined },
+    { status: 2, stdout: '', stderr: 'panic: compose plugin crashed' },
+    { status: 1, stdout: '', stderr: 'permission denied while executing compose plugin' },
+    { status: 0, stdout: '', stderr: '' },
+  ];
+  for (const versionResult of anomalies) {
+    const calls = [];
+    const { result, lines } = captureLogs(() => checkRuntimeManifest(ROOT, {
+      run: (args) => {
+        calls.push(args);
+        assert.deepEqual(args, ['compose', 'version'], 'config must not run when probe fails abnormally');
+        return versionResult;
+      },
+    }));
+    assert.equal(result.ok, false, `probe anomaly must fail manifest check: ${JSON.stringify(versionResult)}`);
+    assert.deepEqual(result.skipped, []);
+    assert.equal(result.failures.length, 1, result.failures.join('; '));
+    assert.match(result.failures[0], /^docker compose version probe: status=/);
+    assert.equal(calls.length, 1);
+    assert.ok(!lines.some((l) => l.includes('SKIP compose')), 'timeout/anomaly must not print SKIP');
+  }
+});
