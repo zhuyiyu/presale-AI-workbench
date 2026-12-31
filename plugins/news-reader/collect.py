@@ -1,6 +1,7 @@
 """Public sources only. No business database, credentials or chat history in the exported snapshot."""
-import os, sys, json, hashlib, re, subprocess, time, io, socket, ipaddress, urllib.parse as url, concurrent.futures as cf, email.utils, datetime as dt, fcntl, html, shlex
+import os, sys, json, hashlib, re, subprocess, time, io, socket, ipaddress, urllib.parse as url, concurrent.futures as cf, email.utils, datetime as dt, html, shlex
 from pathlib import Path
+import file_lock
 from lxml import etree as ET,html as HT
 from PIL import Image,ImageOps
 import requests
@@ -190,7 +191,7 @@ def publish():
  subprocess.run(['rsync','-rt','--chmod=Fu=rw,Fgo=r','-e',' '.join(ssh),str(feed/'current.json'),target+':'+dest+'/current.json'],check=True,timeout=35)
 def main():
  with (root/'lock').open('w') as lock:
-  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);run_cycle()
+  file_lock.acquire_exclusive(lock,blocking=False);run_cycle()
 def run_cycle():
  path=root/'sources.json';db=load(path);start=time.time()
  force_cli='--refresh' in sys.argv

@@ -1,4 +1,5 @@
-import collect as c, tempfile, http.client, shutil, pathlib, unittest, sys, datetime as dt, json
+import collect as c, tempfile, http.client, shutil, pathlib, unittest, sys, datetime as dt, json, errno, threading
+import file_lock
 from unittest.mock import patch
 # Disallow all SSH or child process delivery from unit tests.
 def setUpModule():
@@ -135,4 +136,97 @@ class Feed(unittest.TestCase):
    self.assertEqual(snapshot['refreshReceipt']['status'],'partial')
    self.assertEqual(snapshot['refreshReceipt']['failedSources'],['source'])
    self.assertEqual(snapshot['errors'],['source'])
-if __name__=='__main__':unittest.main()
+
+
+class FileLockRegression(unittest.TestCase):
+    def test_nonblocking_rejects_and_blocking_waits_until_release(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = pathlib.Path(t) / "lock"
+            holder = path.open("w")
+            waiter_acquired = threading.Event()
+            errors = []
+
+            def waiter():
+                try:
+                    with path.open("a") as handle:
+                        file_lock.acquire_exclusive(handle, blocking=True)
+                        waiter_acquired.set()
+                        file_lock.release(handle)
+                except OSError as exc:
+                    errors.append(exc)
+
+            file_lock.acquire_exclusive(holder, blocking=False)
+            thread = None
+            released = False
+            try:
+                with path.open("a") as other, self.assertRaises(BlockingIOError):
+                    file_lock.acquire_exclusive(other, blocking=False)
+                thread = threading.Thread(target=waiter)
+                thread.start()
+                self.assertFalse(waiter_acquired.wait(0.15))
+                file_lock.release(holder)
+                released = True
+                self.assertTrue(waiter_acquired.wait(2))
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+            finally:
+                if not released:
+                    file_lock.release(holder)
+                holder.close()
+                if thread is not None:
+                    thread.join(2)
+
+    def test_collect_main_refuses_when_lock_held(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            with patch.object(c, "root", root), (root / "lock").open("w") as held:
+                file_lock.acquire_exclusive(held, blocking=False)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        c.main()
+                finally:
+                    file_lock.release(held)
+
+    def test_windows_msvcrt_backend_retries_and_maps_nonblocking_contention(self):
+        class FakeMsvcrt:
+            LK_NBLCK = 1
+            LK_UNLCK = 2
+
+            def __init__(self, busy_attempts):
+                self.busy_attempts = busy_attempts
+                self.calls = []
+
+            def locking(self, fd, mode, nbytes):
+                self.calls.append((mode, nbytes))
+                if mode == self.LK_NBLCK and self.busy_attempts > 0:
+                    self.busy_attempts -= 1
+                    raise OSError(errno.EACCES, "locked")
+
+        with tempfile.TemporaryDirectory() as t:
+            path = pathlib.Path(t) / "lock"
+            fake = FakeMsvcrt(busy_attempts=2)
+            with (
+                patch.object(file_lock, "fcntl", None),
+                patch.object(file_lock, "msvcrt", fake),
+                patch.object(file_lock.time, "sleep", return_value=None) as sleep,
+                path.open("w") as handle,
+            ):
+                file_lock.acquire_exclusive(handle, blocking=True)
+                self.assertEqual(fake.calls, [(fake.LK_NBLCK, 1)] * 3)
+                self.assertEqual(sleep.call_count, 2)
+                file_lock.release(handle)
+                self.assertEqual(fake.calls[-1], (fake.LK_UNLCK, 1))
+            busy = FakeMsvcrt(busy_attempts=99)
+            with (
+                patch.object(file_lock, "fcntl", None),
+                patch.object(file_lock, "msvcrt", busy),
+                path.open("w") as handle,
+                self.assertRaises(BlockingIOError),
+            ):
+                file_lock.acquire_exclusive(handle, blocking=False)
+            self.assertEqual(busy.calls, [(busy.LK_NBLCK, 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()

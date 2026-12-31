@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +22,42 @@ const MODEL_KEY = 'test-model-key';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
+}
+
+function childExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function stopChildProcess(child: ChildProcess, graceMs = 2000): Promise<void> {
+  if (childExited(child)) return;
+  const exitPromise = new Promise<void>((resolve) => {
+    if (childExited(child)) {
+      resolve();
+      return;
+    }
+    child.once('exit', () => resolve());
+  });
+  child.kill('SIGTERM');
+  const stopped = await Promise.race([
+    exitPromise.then(() => true),
+    sleep(graceMs).then(() => false),
+  ]);
+  if (stopped || childExited(child)) return;
+  child.kill('SIGKILL');
+  await Promise.race([exitPromise, sleep(graceMs)]);
+  if (!childExited(child)) {
+    throw new Error('child process did not exit after SIGKILL');
+  }
+}
+
+function closeServer(server: {
+  close(callback: () => void): unknown;
+  closeAllConnections?: () => void;
+}): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
 }
 
 async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 5000): Promise<T> {
@@ -165,7 +201,7 @@ async function startModelServer() {
     setMode(next: 'ok' | 'error' | 'empty') {
       mode = next;
     },
-    close: () => new Promise<void>((done) => server.close(() => done())),
+    close: () => closeServer(server),
   };
 }
 
@@ -209,7 +245,7 @@ async function startHarness(options: { bridge?: Partial<RelayBridgeOptions> } = 
     },
     async close() {
       await bridge.close();
-      await new Promise<void>((done) => server.close(() => done()));
+      await closeServer(server);
       await model.close();
       db.close();
     },
@@ -233,17 +269,7 @@ function startWorker(env: Record<string, string>) {
     child,
     getOutput: () => output,
     async stop() {
-      if (child.exitCode !== null) return;
-      child.kill('SIGTERM');
-      await Promise.race([
-        new Promise<void>((done) => child.once('exit', () => done())),
-        sleep(2000).then(() => {
-          if (child.exitCode === null) child.kill('SIGKILL');
-        }),
-      ]);
-      if (child.exitCode === null) {
-        await new Promise<void>((done) => child.once('exit', () => done()));
-      }
+      await stopChildProcess(child);
     },
   };
 }
@@ -394,12 +420,12 @@ async function startScriptedRelay(options: {
     async close() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeServer(server);
     },
   };
 }
 
-test('R3 item 4: independent worker registers 1.1, chats, answers article, fails fast, cancels, and generates learning cards', async () => {
+test('R3 item 4: independent worker registers 1.1, chats, answers article, fails fast, cancels, and generates learning cards', { timeout: 90_000 }, async () => {
   const h = await startHarness();
   const worker = startWorker(workerEnv(h));
   try {
@@ -1074,4 +1100,17 @@ test('R3 item 4: worker without configuration exits cleanly and defaults learnin
   assert.equal(code, 2);
   assert.match(out, /WB_RELAY_BASE_URL/);
   assert.equal(out.includes('placeholder-token'), false);
+});
+
+test('worker stop helper resolves for signal-terminated children and is idempotent', { timeout: 10_000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir() },
+    stdio: 'ignore',
+  });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  await stopChildProcess(child);
+  await exited;
+  assert.ok(childExited(child), 'child must be marked exited via exitCode or signalCode');
+  await stopChildProcess(child);
 });

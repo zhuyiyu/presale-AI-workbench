@@ -3,7 +3,6 @@ Run: WB_NEWS_STATE_DIR=./news-feed python3 plugins/news-reader/collect_local.py 
 """
 
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import math
@@ -16,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collect as c
+import file_lock
 
 _IMPORT_C_NOW = c.now
 PENDING_VERSION = 1
@@ -56,6 +56,13 @@ def _public_enabled(override=None):
     )
 
 
+def _owned_by_current_user(st):
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None:
+        return True
+    return st.st_uid == geteuid()
+
+
 def _validate_public_target(feeds):
     if os.environ.get("WB_SEARCH_URL", "").strip():
         raise LocalCollectError(
@@ -74,7 +81,7 @@ def _validate_public_target(feeds):
             raise LocalCollectError(
                 "public feed refused: state root is not a directory"
             )
-        if st.st_uid != os.geteuid():
+        if not _owned_by_current_user(st):
             raise LocalCollectError(
                 "public feed refused: state root is not owned by collector"
             )
@@ -91,7 +98,7 @@ def _validate_public_target(feeds):
     st = os.lstat(feed)
     if not stat.S_ISDIR(st.st_mode):
         raise LocalCollectError("public feed path is not a directory")
-    if st.st_uid != os.geteuid():
+    if not _owned_by_current_user(st):
         raise LocalCollectError("public feed directory is not owned by collector")
     try:
         entries = list(feed.iterdir())
@@ -107,7 +114,7 @@ def _validate_public_target(feeds):
         est = os.lstat(entry)
         if not stat.S_ISREG(est.st_mode):
             raise LocalCollectError("public feed snapshot is not a regular file")
-        if est.st_uid != os.geteuid():
+        if not _owned_by_current_user(est):
             raise LocalCollectError("public feed snapshot is not owned by collector")
 
 
@@ -153,7 +160,11 @@ def _atomic_write_bytes(path, data, mode=0o600, prefix=".tmp."):
             handle.flush()
             os.fsync(handle.fileno())
             if mode != 0o600:
-                os.fchmod(handle.fileno(), mode)
+                fchmod = getattr(os, "fchmod", None)
+                if fchmod is not None:
+                    fchmod(handle.fileno(), mode)
+                else:
+                    os.chmod(tmp, mode)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -820,13 +831,13 @@ def _run_local(refresh=False, tick=False, public_feed=None):
     lock_path = c.root / "lock"
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
     with os.fdopen(lock_fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        file_lock.acquire_exclusive(lock, blocking=True)
         try:
             if public:
                 _validate_public_target(list(c.feeds))
             return _run_locked(refresh=refresh, tick=tick, public=public)
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            file_lock.release(lock)
 
 
 def run_local(refresh=False, tick=False, public_feed=None):

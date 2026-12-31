@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -13,6 +13,7 @@ import { createUser, createUserApiToken } from '../src/auth/service.js';
 import { openDatabase } from '../src/db/client.js';
 import { runSiyuanSyncTick } from '../src/jobs/scheduler.js';
 import { SseHub } from '../src/sse/hub.js';
+import { COMPOSE_EXAMPLE, composeEnv, dockerComposeConfig } from './docker-compose-helper.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -93,12 +94,12 @@ test('R2 item 1: real legacy SiYuan modules sync non-empty data and keep missing
 });
 
 test('R2 item 2: compose expands paired WB_SYNC_FILE, omits frozen SiYuan env, and keeps read-only sync mount with empty env', (t) => {
-  if (spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status !== 0) {
+  if (dockerComposeConfig() === null) {
     t.skip('docker compose CLI unavailable');
     return;
   }
-  const out = execFileSync('docker', ['compose', '-f', join(ROOT, 'deploy/compose.v3.example.yaml'), 'config', '--format', 'json'], {
-    cwd: ROOT, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir() },
+  const out = execFileSync('docker', ['compose', '-f', COMPOSE_EXAMPLE, 'config', '--format', 'json'], {
+    cwd: ROOT, encoding: 'utf8', env: composeEnv(),
   });
   const svc = (JSON.parse(out) as { services: Record<string, { environment: Record<string, string>; volumes: Array<Record<string, unknown>> }> }).services['workbench-v3'];
   assert.ok(svc, 'workbench-v3 service missing');

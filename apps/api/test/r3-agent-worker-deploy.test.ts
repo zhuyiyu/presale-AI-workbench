@@ -5,8 +5,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { COMPOSE_EXAMPLE, composeEnv, dockerComposeConfig } from './docker-compose-helper.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+test('docker compose config probe returns null instead of false-positive when docker is unavailable', () => {
+  const env = composeEnv({ PATH: join(tmpdir(), 'wb-missing-docker-bin') });
+  assert.equal(dockerComposeConfig([], env), null);
+});
 
 test('R3 deploy: Dockerfile worker entry, compose profile isolation, and empty-env expansion', (t) => {
   const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -16,16 +22,15 @@ test('R3 deploy: Dockerfile worker entry, compose profile isolation, and empty-e
   for (const key of ['WB_MODEL_BASE_URL', 'WB_MODEL_KEY', 'WB_MODEL=', 'WB_AGENT_KEY', 'WB_AGENT_RELAY_BASE_URL']) {
     assert.ok(envExample.includes(key), `.env.example missing ${key}`);
   }
-  const probe = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
-  if (probe.status !== 0) {
+  if (dockerComposeConfig(['--profile', 'agent-worker']) === null || dockerComposeConfig() === null) {
     t.skip('docker compose CLI unavailable');
     return;
   }
-  const env = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir() };
+  const env = composeEnv();
   const cfg = JSON.parse(
     execFileSync(
       'docker',
-      ['compose', '-f', join(ROOT, 'deploy/compose.v3.example.yaml'), '--profile', 'agent-worker', 'config', '--format', 'json'],
+      ['compose', '-f', COMPOSE_EXAMPLE, '--profile', 'agent-worker', 'config', '--format', 'json'],
       { cwd: ROOT, encoding: 'utf8', env }
     )
   ) as {
@@ -104,7 +109,7 @@ test('R3 deploy: Dockerfile worker entry, compose profile isolation, and empty-e
     'default server host mapping 18088:8080 must remain'
   );
   const defaultCfg = JSON.parse(
-    execFileSync('docker', ['compose', '-f', join(ROOT, 'deploy/compose.v3.example.yaml'), 'config', '--format', 'json'], {
+    execFileSync('docker', ['compose', '-f', COMPOSE_EXAMPLE, 'config', '--format', 'json'], {
       cwd: ROOT,
       encoding: 'utf8',
       env,
@@ -129,7 +134,7 @@ test('R3 deploy: Dockerfile worker entry, compose profile isolation, and empty-e
   const independentCfg = JSON.parse(
     execFileSync(
       'docker',
-      ['compose', '-f', join(ROOT, 'deploy/compose.v3.example.yaml'), '--profile', 'agent-worker', 'config', '--format', 'json'],
+      ['compose', '-f', COMPOSE_EXAMPLE, '--profile', 'agent-worker', 'config', '--format', 'json'],
       {
         cwd: ROOT,
         encoding: 'utf8',

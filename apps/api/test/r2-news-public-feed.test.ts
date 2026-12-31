@@ -1,22 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiApp } from '../src/app.js';
 import { openDatabase } from '../src/db/client.js';
 import { runNewsQueueTick } from '../src/jobs/scheduler.js';
+import { COMPOSE_EXAMPLE, composeEnv, dockerComposeConfig } from './docker-compose-helper.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 test('R2 news B: compose and env expose only a read-only public feed with correct sync overrides', (t) => {
-  if (spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status !== 0) {
+  if (dockerComposeConfig() === null) {
     t.skip('docker compose CLI unavailable');
     return;
   }
   const absolute = mkdtempSync(join(tmpdir(), 'wb-news-sync-'));
+  const emptyEnvFile = join(absolute, 'empty.env');
+  writeFileSync(emptyEnvFile, '');
   const feed = resolve(ROOT, 'news-feed/feed');
   const defaultSync = resolve(ROOT, 'news-feed/wb-sync');
   try {
@@ -24,11 +27,11 @@ test('R2 news B: compose and env expose only a read-only public feed with correc
       const expected = override === absolute ? absolute : defaultSync;
       const out = execFileSync(
         'docker',
-        ['compose', '--env-file', '/dev/null', '-f', join(ROOT, 'deploy/compose.v3.example.yaml'), 'config', '--format', 'json'],
+        ['compose', '--env-file', emptyEnvFile, '-f', COMPOSE_EXAMPLE, 'config', '--format', 'json'],
         {
           cwd: ROOT,
           encoding: 'utf8',
-          env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? tmpdir(), WB_SYNC_HOST_DIR: override },
+          env: composeEnv({ WB_SYNC_HOST_DIR: override }),
         }
       );
       const services = (
@@ -93,8 +96,10 @@ test('R2 news B: public snapshots feed scheduler imports two new batches once', 
         env: { ...process.env, WB_NEWS_PUBLIC_FEED: '1', WB_SEARCH_URL: '' },
       });
     publish(1, '公开新闻一');
-    assert.equal(statSync(feedDir).mode & 0o777, 0o755);
-    assert.equal(statSync(join(feedDir, 'current.json')).mode & 0o777, 0o644);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(feedDir).mode & 0o777, 0o755);
+      assert.equal(statSync(join(feedDir, 'current.json')).mode & 0o777, 0o644);
+    }
     api = createApiApp({ db, edition: 'personal' });
     const first = await runNewsQueueTick({
       db,
@@ -104,7 +109,9 @@ test('R2 news B: public snapshots feed scheduler imports two new batches once', 
     });
     assert.equal(first.ingested, 1);
     publish(2, '公开新闻二');
-    assert.equal(statSync(join(feedDir, 'current.json')).mode & 0o777, 0o644);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(feedDir, 'current.json')).mode & 0o777, 0o644);
+    }
     const second = await runNewsQueueTick({
       db,
       relayBridge: api.relayBridge,
